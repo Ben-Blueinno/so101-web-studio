@@ -26,29 +26,32 @@ In **Calibration**, use **Calibrate new** to capture the midpoint and usable ran
 
 The packed geometry and joint frames are adapted from the [SO-101 ROS 2 project](https://github.com/adoodevv/so101_ros2/tree/3fb5182614b8e672ab8784b2a10b50656f976c9c). The browser model quantizes the mesh coordinates and removes degenerate or duplicate triangles. See the [geometry licenses](LICENSE-so101-ros2.txt) and [mesh license](LICENSE-meshes.txt).
 
-## USB trajectory controller
+## USB direct-target controller
 
-Joint targets follow a timed trajectory at up to approximately 5 degrees/second
-(or 5 percentage points/second for the gripper), with at least 2.5 seconds per
-step. A target already within the half-unit arrival tolerance may be commanded
-directly. The old one-degree command-lead cap is removed. A separate following
-error limit stops a route before a commanded trajectory would exceed 5 degrees
-(or 5 gripper percentage points) from the measured pose. No progress for three
-seconds also fails the move; all moves have a deadline.
+Each reviewed route step sends the complete target positions once in one
+synchronized write, using the same goal-position command approach as Bambot.
+There is no software ramp or command-lead cap. The existing servo speed and
+acceleration settings determine physical speed; this update does not write
+those settings, PID gains, torque limits or protection parameters. Multi-joint
+targets start together, but servos may reach their targets at different times.
+The simulation illustrates the route and does not guarantee physical timing.
 
-The exact final target is written and read back independently of whether the
-encoder has reached it. Success still requires the measured position to stay
-within the existing half-unit tolerance for 500 milliseconds. Command acceptance
-alone is not success. Calibrated limits and stationary-joint checks remain active.
-On Stop or failure, the controller tries to read and hold the moving joints at
-their measured positions, keeping torque enabled. If USB communication prevents
-that holding command, it reports that the hold could not be established.
-No gain, power-supply or calibration changes are part of this controller update.
+Encoder readings remain authoritative. All moving joints must stay within the
+existing half-unit tolerance for 500 milliseconds before the next step. Sending
+a command successfully does not count as reaching its target. Calibrated limits,
+reviewed starting pose, stationary-joint checks, three-second no-progress checks,
+and an overall timeout remain active. Active joints must remain within their
+individual start-to-target intervals plus a five-unit margin (degrees, or gripper
+percentage points); this is not collision checking or a speed/force limit.
+
+Stop and failure attempt to replace active goals with fresh measured positions
+and read the goal registers back, keeping torque enabled. If communication
+prevents verification, Studio reports that it could not establish the hold.
+Software monitoring cannot guarantee an immediate mechanical stop.
 
 These behaviours have software regression coverage. They do not establish that
 a physical servo can achieve the requested accuracy; supervised hardware testing
 is still required before classroom deployment.
-
 
 ### Drive diagnostics
 
