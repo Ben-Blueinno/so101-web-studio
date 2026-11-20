@@ -25,3 +25,26 @@ Preview with your teacher, then select **Prepare deployment** and review each fo
 In **Calibration**, use **Calibrate new** to capture the midpoint and usable range on an assembled SO-101. Studio assigns the verified file to that follower. Servo settings are read from the motors during connection. The selected JSON calibration file is shown separately. To restore calibration, use that arm’s Calibration files card to import, save, and assign its JSON. Open the arm’s calibration actions menu and choose Restore saved calibration. **Settings** holds each follower’s LeRobot ID and joint directions.
 
 The packed geometry and joint frames are adapted from the [SO-101 ROS 2 project](https://github.com/adoodevv/so101_ros2/tree/3fb5182614b8e672ab8784b2a10b50656f976c9c). The browser model quantizes the mesh coordinates and removes degenerate or duplicate triangles. See the [geometry licenses](LICENSE-so101-ros2.txt) and [mesh license](LICENSE-meshes.txt).
+
+## USB trajectory controller
+
+Joint targets follow a timed trajectory at up to approximately 5 degrees/second
+(or 5 percentage points/second for the gripper), with at least 2.5 seconds per
+step. A target already within the half-unit arrival tolerance may be commanded
+directly. The old one-degree command-lead cap is removed. A separate following
+error limit stops a route before a commanded trajectory would exceed 5 degrees
+(or 5 gripper percentage points) from the measured pose. No progress for three
+seconds also fails the move; all moves have a deadline.
+
+The exact final target is written and read back independently of whether the
+encoder has reached it. Success still requires the measured position to stay
+within the existing half-unit tolerance for 500 milliseconds. Command acceptance
+alone is not success. Calibrated limits and stationary-joint checks remain active.
+On Stop or failure, the controller tries to read and hold the moving joints at
+their measured positions, keeping torque enabled. If USB communication prevents
+that holding command, it reports that the hold could not be established.
+No gain, power-supply or calibration changes are part of this controller update.
+
+These behaviours have software regression coverage. They do not establish that
+a physical servo can achieve the requested accuracy; supervised hardware testing
+is still required before classroom deployment.
