@@ -18,6 +18,7 @@ function controller(options = {}) {
   const targets = options.targets ?? {elbow_flex: 2040};
   const context = vm.createContext({
     JOINTS: Object.fromEntries(joints.map(joint => [joint, joint])),
+    LIMITS: Object.fromEntries(joints.map(joint => [joint, joint === 'gripper' ? [0, 100] : [-180, 180]])),
     performance: {now: () => now},
     setTimeout: (callback, delay) => {
       now += delay;
@@ -51,7 +52,7 @@ function controller(options = {}) {
     },
   };
   const calibration = Object.fromEntries(joints.map(joint => [joint, {range_min: 1000, range_max: 3000}]));
-  arm = new context.Controller(bus, 'A', calibration, {}, {...pose});
+  arm = new context.Controller(bus, 'A', calibration, Object.fromEntries(joints.map(joint => [joint, 1])), {...pose});
   arm.holding = options.holding ?? true;
   return {arm, commands, samples, targets, expected: {...pose}, clock: () => now, exactAt: () => exactAt};
 }
@@ -238,4 +239,71 @@ test('detects an ignored abort holding command even when the USB write succeeds'
   });
   await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /following error.*Could not hold the measured position/);
   assert.equal(run.commands.at(-1).values.elbow_flex, 2000);
+});
+
+test('reads position and drive feedback in a single read-only block per motor', async () => {
+  const context = vm.createContext({JOINTS: Object.fromEntries(joints.map(j => [j, j])), performance: {now: () => 123}});
+  vm.runInContext(source + '\nthis.Serial = ServoSerial;', context);
+  const serial = Object.create(context.Serial.prototype);
+  const reads = [];
+  serial.read = async (id, address, count) => {
+    reads.push([id, address, count]);
+    return Uint8Array.of(208, 7, 0, 0, 188, 6, 73, 31, 0, 0, 1, 0, 0, 20, 0);
+  };
+  const pose = await serial.positions();
+  assert.equal(pose.elbow_flex, 2000);
+  assert.ok(reads.every(([, address, count]) => address === 56 && count === 15));
+  assert.equal(reads.length, 6);
+  assert.equal(serial.feedback.elbow_flex.drive_pct, 70);
+  assert.equal(serial.feedback.elbow_flex.drive_direction, -1);
+  assert.equal(serial.feedback.elbow_flex.current_mA, 130);
+  assert.equal(serial.feedback.elbow_flex.voltage, 7.3);
+  assert.equal(serial.feedback.elbow_flex.status, 0);
+});
+
+test('retains a nonzero servo fault and rejects it before motion', async () => {
+  const context = vm.createContext({JOINTS: Object.fromEntries(joints.map(j => [j, j])), performance: {now: () => 123}});
+  vm.runInContext(source + '\nthis.Serial = ServoSerial;', context);
+  const serial = Object.create(context.Serial.prototype);
+  serial.read = async () => Uint8Array.of(208, 7, 0, 0, 0, 0, 73, 31, 0, 32, 0, 0, 0, 0, 0);
+  await assert.rejects(serial.positions(), /status 0x20/);
+  assert.equal(serial.feedback.shoulder_pan.status, 32);
+});
+
+test('retains drive peaks and reports measured target error when a move fails', async () => {
+  const run = controller({targets: {elbow_flex: 2020},
+    onSample({now, pose}) {
+      pose.elbow_flex = 2000;
+      run.arm.bus.feedback = {elbow_flex: {drive_pct: now < 1000 ? 80 : 20,
+        current_mA: now < 1000 ? 1000 : 200, voltage: now < 1000 ? 7.1 : 7.4, temperature: 31, status: 0}};
+    },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach.*measured.*target.*peak drive 80.*min voltage 7.10/);
+  const summary = run.arm.snapshot().motion_summary.elbow_flex;
+  assert.equal(summary.peak_drive_pct, 80);
+  assert.equal(summary.peak_current_mA, 1000);
+  assert.equal(summary.min_voltage, 7.1);
+});
+
+test('a persistent feedback fault still permits measured abort holds for all active joints', async () => {
+  let fault = false;
+  const run = controller({targets: {elbow_flex: 2040, shoulder_lift: 1960},
+    onWrite({register}) {
+      if (register === 42 && run.commands.at(-1).values.elbow_flex > 2000) fault = true;
+    },
+  });
+  const context = vm.createContext({JOINTS: Object.fromEntries(joints.map(j => [j, j])), performance: {now: run.clock}});
+  vm.runInContext(source + '\nthis.Serial = ServoSerial;', context);
+  const bus = run.arm.bus, readGoal = bus.read;
+  bus.read = async (id, address, count) => {
+    if (address === 42) return readGoal(id, address, count);
+    assert.equal(address, 56);
+    assert.equal(count, 15);
+    return Uint8Array.of(208, 7, 0, 0, 0, 0, 73, 31, 0, fault && id === 3 ? 32 : 0, 0, 0, 0, 10, 0);
+  };
+  bus.positions = options => context.Serial.prototype.positions.call(bus, options);
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), error =>
+    /status 0x20/.test(error.message) && !/Could not hold/.test(error.message));
+  assert.deepEqual(run.commands.at(-1).values, {elbow_flex: 2000, shoulder_lift: 2000});
+  assert.equal(bus.feedback.elbow_flex.status, 32);
 });

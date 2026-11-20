@@ -48,3 +48,19 @@ No gain, power-supply or calibration changes are part of this controller update.
 These behaviours have software regression coverage. They do not establish that
 a physical servo can achieve the requested accuracy; supervised hardware testing
 is still required before classroom deployment.
+
+
+### Drive diagnostics
+
+Each USB position scan reads the servo feedback block at addresses 56–70 in one
+read per motor. During deployment, live feedback adds drive duty, motor phase
+current, voltage, temperature and fault status. The controller retains the sampled
+peak duty/current, lowest sampled voltage and observed fault bits for each moving
+joint. Failed moves include these readings and measured target error in the error
+message before replacing the failed goal with a measured holding goal.
+
+Drive duty is a motor-control output, not a measurement of shaft torque. Motor
+phase current is not the bench supply's input-current reading. Minima and peaks
+are sampled, so they cannot exclude brief events between reads. Missing or stale
+feedback is not shown as a fresh reading. Any reported servo fault fails the read;
+no torque/protection/gain settings are changed by diagnostic reads.

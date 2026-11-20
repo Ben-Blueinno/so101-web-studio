@@ -519,8 +519,13 @@ function showRouteFeedback(pose, live) {
   const readings = actions.map(({follower, joint}) => ({
     follower, joint, target: (follower ? armSnapshots[follower]?.pose : pose)?.[joint + ".pos"],
   }));
+  const drive = actions.flatMap(({follower, joint}) => {
+    const feedback = armSnapshots[follower ?? "A"]?.feedback?.[joint];
+    if (!feedback || performance.now() - feedback.sampled_at > 1500) return [];
+    return [`${follower ?? "A"} · ${JOINTS[joint]} · drive duty ${feedback.drive_pct.toFixed(1)}% · phase current ${feedback.current_mA.toFixed(0)}mA · ${feedback.voltage.toFixed(2)}V · ${feedback.temperature}°C · status 0x${feedback.status.toString(16)}`];
+  });
   get("route-feedback").textContent = live && readings.every(({target}) => Number.isFinite(target))
-    ? `Live encoder readings · ${readings.map(targetText).join(" · ")}`
+    ? `Live encoder readings · ${readings.map(targetText).join(" · ")}${drive.length ? " · " + drive.join(" · ") : ""}`
     : "Waiting for live encoder feedback…";
 }
 
