@@ -29,7 +29,7 @@ function controller(options = {}) {
   const bus = {
     async positions() {
       for (const joint of joints) {
-        pose[joint] += Math.sign(goals[joint] - pose[joint]) * Math.min(3, Math.abs(goals[joint] - pose[joint]));
+        pose[joint] += Math.sign(goals[joint] - pose[joint]) * Math.min(options.stepTicks?.[joint] ?? 3, Math.abs(goals[joint] - pose[joint]));
       }
       options.onSample?.({now, pose, goals, exactAt, targets});
       samples.push({now, pose: {...pose}});
@@ -101,7 +101,7 @@ test('does not report success if the final goal cannot be held', async () => {
   assert.equal(run.arm.moving, false);
 });
 
-test('Stop interrupts settling and prevents further goal writes', async () => {
+test('Stop interrupts settling and replaces the outstanding goal with measured position', async () => {
   const run = controller({
     targets: {elbow_flex: 2003},
     onTick({now, arm, exactAt}) {
@@ -109,7 +109,8 @@ test('Stop interrupts settling and prevents further goal writes', async () => {
     },
   });
   await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /Movement stopped/);
-  assert.ok(run.commands.every(command => command.now < run.clock()));
+  assert.ok(run.commands.slice(0, -1).every(command => command.now < run.clock()));
+  assert.equal(run.commands.at(-1).values.elbow_flex, run.samples.at(-1).pose.elbow_flex);
   assert.equal(run.arm.moving, false);
 });
 
@@ -166,4 +167,75 @@ test('rejects a final target that the servo did not accept', async () => {
   });
   await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not accept its final target/);
   assert.equal(run.arm.moving, false);
+});
+
+test('overcomes a breakaway threshold larger than the old one-degree lead cap', async () => {
+  let released = false;
+  const run = controller({targets: {elbow_flex: 2060},
+    onSample({pose, goals}) {
+      released ||= goals.elbow_flex - 2000 >= 18;
+      if (!released) pose.elbow_flex = 2000;
+    },
+  });
+  await run.arm.moveTogether(run.targets, run.expected);
+  assert.ok(released);
+  assert.equal(run.commands.at(-1).values.elbow_flex, 2060);
+  assert.ok(run.clock() - run.exactAt() >= 500);
+});
+
+test('delivers the final target even when measured position never enters arrival tolerance', async () => {
+  const run = controller({targets: {elbow_flex: 2020},
+    onSample({pose}) { pose.elbow_flex = 2000; },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach the target/);
+  assert.notEqual(run.exactAt(), undefined);
+});
+
+test('aborts a blocked trajectory before commanding more than five degrees ahead', async () => {
+  const run = controller({targets: {elbow_flex: 2200},
+    onSample({pose}) { pose.elbow_flex = 2000; },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /following error/);
+  assert.ok(run.commands.every(c => c.register !== 42 ||
+    Math.abs((c.values.elbow_flex ?? 2000) - 2000) * 360 / 4095 <= 5));
+  assert.equal(run.commands.at(-1).values.elbow_flex, 2000);
+});
+
+test('ramps multiple axes in both directions within the configured speed and bounds', async () => {
+  const run = controller({targets: {elbow_flex: 2200, shoulder_lift: 1800, gripper: 2400}, stepTicks: {gripper: 6}});
+  await run.arm.moveTogether(run.targets, run.expected);
+  let previous = {now: 0, values: Object.fromEntries(Object.keys(run.targets).map(j => [j, 2000]))};
+  for (const command of run.commands.filter(c => c.register === 42)) {
+    for (const [joint, target] of Object.entries(command.values)) {
+      const scale = joint === 'gripper' ? 0.05 : 360 / 4095;
+      const delta = Math.abs(target - previous.values[joint]) * scale;
+      // One tick of rounding and the existing half-unit near-target snap are allowed.
+      assert.ok(delta <= 5 * (command.now - previous.now) / 1000 + 0.5 + scale);
+      assert.ok(target >= Math.min(2000, run.targets[joint]) && target <= Math.max(2000, run.targets[joint]));
+    }
+    previous = command;
+  }
+  assert.deepEqual(run.commands.at(-1).values, run.targets);
+});
+
+test('reports when a failure cannot be replaced with a measured holding goal', async () => {
+  let failedRead = false;
+  const run = controller({targets: {elbow_flex: 2003},
+    onRead({exactAt}) {
+      if (exactAt !== undefined) { failedRead = true; throw new Error('USB disconnected'); }
+    },
+    onSample() { if (failedRead) throw new Error('USB disconnected'); },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /USB disconnected.*Could not hold the measured position/);
+  assert.equal(run.arm.moving, false);
+  assert.equal(run.arm.stopped, true);
+});
+
+test('detects an ignored abort holding command even when the USB write succeeds', async () => {
+  const run = controller({targets: {elbow_flex: 2200},
+    onSample({pose}) { pose.elbow_flex = 2000; },
+    onRead({id}) { if (id === 3) return 2050; },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /following error.*Could not hold the measured position/);
+  assert.equal(run.commands.at(-1).values.elbow_flex, 2000);
 });

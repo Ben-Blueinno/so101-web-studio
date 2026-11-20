@@ -291,12 +291,13 @@ class BrowserFollower {
         const before = this.current[joint], scale = this.scale(joint);
         return {joint, target, before, scale, bestError: Math.abs(target - before),
                 tolerance: Math.max(1, Math.floor(0.5 / scale)),
-                maxLead: Math.max(1, Math.floor(1 / scale)), lastProgress: undefined};
+                maxFollowingError: Math.max(1, Math.floor(5 / scale)), lastProgress: undefined};
       });
       const start = performance.now();
       const duration = Math.max(2500, ...axes.map(axis => axis.bestError * axis.scale * 200));
       let finalCommanded = false;
       let settledSince;
+      let commanded = Object.fromEntries(axes.map(({joint, before}) => [joint, before]));
       while (true) {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         this.current = await this.bus.positions();
@@ -306,55 +307,68 @@ class BrowserFollower {
         this.verifyStartingPose(stationary, this.current);
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         const now = performance.now();
-        if (axes.every(({joint, target, tolerance}) => Math.abs(this.current[joint] - target) <= tolerance)) {
-          if (!finalCommanded) {
-            await this.holdCurrentPose();
-            if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
-            // Leave the servo holding the requested target, not an interpolation step.
-            await this.bus.write(SERIAL_REG.goal, targets, 2);
+        const progress = Math.min(1, (now - start) / duration);
+        const arrived = axes.every(({joint, target, tolerance}) => Math.abs(this.current[joint] - target) <= tolerance);
+        const goals = Object.fromEntries(axes.map(({joint, before, target}) => [joint,
+          finalCommanded || arrived ? target : before + Math.trunc((target - before) * progress)]));
+        for (const axis of axes) {
+          const {joint, target, tolerance, maxFollowingError} = axis;
+          const current = this.current[joint], error = Math.abs(target - current);
+          if (Math.max(Math.abs(commanded[joint] - current), Math.abs(goals[joint] - current)) > maxFollowingError) {
+            throw new Error(`${JOINTS[joint]} exceeded its following error limit (5${joint === "gripper" ? "%" : "°"}). Review the live pose.`);
+          }
+          if (error <= tolerance || error < axis.bestError) {
+            axis.bestError = error;
+            if (axis.lastProgress !== undefined) axis.lastProgress = now;
+          }
+          if (axis.lastProgress === undefined && Math.abs(goals[joint] - current) > tolerance) axis.lastProgress = now;
+          if (now - axis.lastProgress >= 3000 || now - start >= duration + 8000) {
+            throw new Error(`${JOINTS[joint]} did not reach the target. Review the live pose before trying again.`);
+          }
+        }
+        if (finalCommanded && arrived) {
+          settledSince ??= now;
+          if (now - settledSince >= 500) {
+            return axes.map(({joint, before, target}) => ({joint, before: this.units(joint, before),
+              measured: this.units(joint, this.current[joint]), target: this.units(joint, target)}));
+          }
+        } else {
+          settledSince = undefined;
+        }
+        if (!this.holding && !this.stopped) await this.holdCurrentPose();
+        if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
+        if (!finalCommanded) {
+          // Time controls speed; measured lag independently determines when to abort.
+          await this.bus.write(SERIAL_REG.goal, goals, 2);
+          commanded = goals;
+          if (progress === 1 || arrived) {
             for (const {joint, target} of axes) {
               if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
               const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));
               if (goal !== target) throw new Error(`${JOINTS[joint]} did not accept its final target.`);
             }
             finalCommanded = true;
-          } else {
-            settledSince ??= now;
-            if (now - settledSince >= 500) {
-              return axes.map(({joint, before, target}) => ({joint, before: this.units(joint, before),
-                measured: this.units(joint, this.current[joint]), target: this.units(joint, target)}));
-            }
-          }
-        } else {
-          settledSince = undefined;
-        }
-        if (!this.holding && !this.stopped) await this.holdCurrentPose();
-        const progress = Math.min(1, (now - start) / duration);
-        const goals = {};
-        for (const axis of axes) {
-          const {joint, before, target, tolerance, maxLead} = axis;
-          const current = this.current[joint], error = Math.abs(target - current);
-          if (error <= tolerance || error < axis.bestError) {
-            axis.bestError = error;
-            if (axis.lastProgress !== undefined) axis.lastProgress = now;
-          }
-          if (error <= tolerance) continue;
-          if (now - axis.lastProgress >= 3000 || now - start >= duration + 8000) {
-            throw new Error(`${JOINTS[joint]} did not reach the target. Review the live pose before trying again.`);
-          }
-          if (finalCommanded) continue;
-          const planned = before + Math.trunc((target - before) * progress);
-          const sign = Math.sign(target - current);
-          const available = Math.min(error, maxLead);
-          const lead = Math.min(available, (planned - current) * sign);
-          if (lead > 0) {
-            goals[joint] = current + sign * lead;
-            if (lead === available) axis.lastProgress ??= now;
           }
         }
-        if (Object.keys(goals).length && !this.stopped) await this.bus.write(SERIAL_REG.goal, goals, 2);
         await serialDelay(50);
       }
+    } catch (error) {
+      this.stopped = true;
+      if (this.holding) {
+        try {
+          this.current = await this.bus.positions();
+          this.validatePositions(this.current);
+          const hold = Object.fromEntries(Object.keys(targets).map(joint => [joint, this.current[joint]]));
+          await this.bus.write(SERIAL_REG.goal, hold, 2);
+          for (const [joint, target] of Object.entries(hold)) {
+            const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));
+            if (goal !== target) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
+          }
+        } catch {
+          throw new Error(`${error.message} Could not hold the measured position; use the power cutoff if motion continues.`);
+        }
+      }
+      throw error;
     } finally {
       this.moving = false;
       this.activeJoints = undefined;
