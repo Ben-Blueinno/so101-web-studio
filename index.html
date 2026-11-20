@@ -470,8 +470,8 @@ run_route(robot)</code></pre>
   <div data-mode="dual"><ol><li>Open Codebook and copy Move both arms and return to rest into the Python editor.</li><li>Every key starts with A. or B. Put targets for both arms in the same <code>send_action()</code> call for a simultaneous step.</li><li>Select Play and watch both labels and motor highlights. The example records the starting wrist angles and returns to them.</li><li>Name the program and use the save icon. Files → Saved programs reopens a copy; Download Python source keeps the full A/B route.</li><li>Generate LeRobot function exports one named arm per function. Preview after each code change before deploying.</li></ol></div>
 </template>
 <template id="help-deployment">
-  <div data-mode="single"><ol><li>In Robot, connect A and open Pose and rest. Read its current pose. Use Return to rest first if the route should begin at saved rest.</li><li>Preview the code in Simulation, then select the Prepare deployment icon beside Play in Simulation.</li><li>Review A’s targets and full path with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Watch the live 3D pose and position feedback. Stop route stops the run.</li></ol></div>
-  <div data-mode="dual"><ol><li>Connect both arms in Robot. Open each Pose and rest panel and read its pose. Return each arm to saved rest first if needed.</li><li>Preview the A/B route, then select the Prepare deployment icon beside Play in Simulation. Check the arm name on every target.</li><li>Review both full paths and the space between arms with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Targets in one call move together. Watch both labels and live feedback; each step finishes before the next begins. Stop route stops both arms.</li></ol></div>
+  <div data-mode="single"><ol><li>In Robot, connect A and open Pose and rest. Read its current pose. Use Return to rest first if the route should begin at saved rest.</li><li>Preview the code in Simulation, then select the Prepare deployment icon beside Play in Simulation.</li><li>Targets are sent directly at the servo’s configured speed, which can differ from preview playback. Review A’s targets and full path with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Watch the live 3D pose and position feedback. Stop route stops the run.</li></ol></div>
+  <div data-mode="dual"><ol><li>Connect both arms in Robot. Open each Pose and rest panel and read its pose. Return each arm to saved rest first if needed.</li><li>Preview the A/B route, then select the Prepare deployment icon beside Play in Simulation. Check the arm name on every target.</li><li>Direct targets start together, but servo speeds and arrival times can differ from the preview. Review both full paths and the space between arms with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Targets in one call move together. Watch both labels and live feedback; each step finishes before the next begins. Stop route stops both arms.</li></ol></div>
 </template>
 <template id="help-settings">
   <div data-mode="single"><ol><li>Settings shows A’s profile. Enter its LeRobot ID in the name field.</li><li>The name, save icon, and profile-actions icon stay on one row. Select the save icon to save A.</li><li>Advanced settings holds joint directions. Set them after comparing A’s real motion with the preview.</li><li>The profile-actions menu contains Remove profile and asks for confirmation. Calibration files are managed in Calibration.</li></ol></div>
@@ -540,7 +540,7 @@ run_route(robot)</code></pre>
 <script src="so101-route-settings.js?v=20261118-simultaneous"></script>
 <script src="so101-viewer.js?v=mode-workspaces"></script>
 <script src="pages-compiler.js?v=independent-cards"></script>
-<script src="pages-serial.js?v=2026.11.20-drive-feedback"></script>
+<script src="pages-serial.js?v=2026.11.20-direct-targets"></script>
 <script src="pages-arm.js?v=release-stages"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
@@ -548,5 +548,5 @@ run_route(robot)</code></pre>
 <script src="python-editor.js?v=independent-cards"></script>
 <script src="codebook.js?v=independent-cards"></script>
 <script src="studio-dropdowns.js?v=control-row"></script>
-<script src="studio.js?v=drive-feedback"></script>
+<script src="studio.js?v=direct-targets"></script>
 </html>

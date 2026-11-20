@@ -141,6 +141,15 @@ test('rejects out-of-range targets before any servo command', async () => {
   assert.equal(run.commands.length, 0);
 });
 
+test('rejects an out-of-range starting encoder before sending a direct target', async () => {
+  const run = controller({targets: {elbow_flex: 2900},
+    onSample({pose}) { pose.elbow_flex = 3001; },
+  });
+  run.expected.elbow_flex = 3000;
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /outside its calibrated limits/);
+  assert.equal(run.commands.length, 0);
+});
+
 test('checks stationary joints throughout settling', async () => {
   const run = controller({
     targets: {elbow_flex: 2003},
@@ -192,30 +201,20 @@ test('delivers the final target even when measured position never enters arrival
   assert.notEqual(run.exactAt(), undefined);
 });
 
-test('aborts a blocked trajectory before commanding more than five degrees ahead', async () => {
+test('sends a reviewed large target directly, then stops if the joint stays blocked', async () => {
   const run = controller({targets: {elbow_flex: 2200},
     onSample({pose}) { pose.elbow_flex = 2000; },
   });
-  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /following error/);
-  assert.ok(run.commands.every(c => c.register !== 42 ||
-    Math.abs((c.values.elbow_flex ?? 2000) - 2000) * 360 / 4095 <= 5));
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach the target/);
+  assert.equal(run.commands[0].values.elbow_flex, 2200);
   assert.equal(run.commands.at(-1).values.elbow_flex, 2000);
 });
 
-test('ramps multiple axes in both directions within the configured speed and bounds', async () => {
+test('sends multiple joint targets together once without intermediate ramp goals', async () => {
   const run = controller({targets: {elbow_flex: 2200, shoulder_lift: 1800, gripper: 2400}, stepTicks: {gripper: 6}});
   await run.arm.moveTogether(run.targets, run.expected);
-  let previous = {now: 0, values: Object.fromEntries(Object.keys(run.targets).map(j => [j, 2000]))};
-  for (const command of run.commands.filter(c => c.register === 42)) {
-    for (const [joint, target] of Object.entries(command.values)) {
-      const scale = joint === 'gripper' ? 0.05 : 360 / 4095;
-      const delta = Math.abs(target - previous.values[joint]) * scale;
-      // One tick of rounding and the existing half-unit near-target snap are allowed.
-      assert.ok(delta <= 5 * (command.now - previous.now) / 1000 + 0.5 + scale);
-      assert.ok(target >= Math.min(2000, run.targets[joint]) && target <= Math.max(2000, run.targets[joint]));
-    }
-    previous = command;
-  }
+  assert.equal(run.commands.filter(c => c.register === 42).length, 1);
+  assert.equal(run.exactAt(), 0);
   assert.deepEqual(run.commands.at(-1).values, run.targets);
 });
 
@@ -235,10 +234,18 @@ test('reports when a failure cannot be replaced with a measured holding goal', a
 test('detects an ignored abort holding command even when the USB write succeeds', async () => {
   const run = controller({targets: {elbow_flex: 2200},
     onSample({pose}) { pose.elbow_flex = 2000; },
-    onRead({id}) { if (id === 3) return 2050; },
+    onRead({id, goals}) { if (id === 3 && goals.elbow_flex === 2000) return 2050; },
   });
-  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /following error.*Could not hold the measured position/);
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach.*Could not hold the measured position/);
   assert.equal(run.commands.at(-1).values.elbow_flex, 2000);
+});
+
+test('aborts unexpected motion beyond the reviewed start-to-target corridor', async () => {
+  const run = controller({targets: {elbow_flex: 2040},
+    onSample({pose, exactAt}) { if (exactAt !== undefined) pose.elbow_flex = 1900; },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /left the reviewed movement path/);
+  assert.equal(run.commands.at(-1).values.elbow_flex, 1900);
 });
 
 test('reads position and drive feedback in a single read-only block per motor', async () => {

@@ -437,7 +437,7 @@ function showStep(step) {
       .map(action => action.follower ?? "A")));
     stepStatus.textContent = moving
       ? `Running step ${step.index + 1}/${step.count}.`
-      : `Follower ${[...labels].join(" and ")} will move. Check the full paths, including clearance between the arms. Keep hands clear before confirming.`;
+      : `Follower ${[...labels].join(" and ")} will move. Targets are sent directly at the servos’ configured speed. Check the full paths, including clearance between the arms. Keep hands clear before confirming.`;
     if (list.hidden && !moving) stepStatus.textContent = "Update and reconnect the Studio bridge to review and run a full route.";
   } else if (step?.done) {
     stepStatus.textContent = `Route complete. Verified ${step.count} of ${step.count} moves from encoder readings.`;
@@ -455,7 +455,7 @@ hook("deploy", async () => {
   try {
     get("move-result").textContent = "";
     showStep(await api("deploy", {preview_id: previewId}));
-    deploymentStatus.textContent = "Route ready for review.";
+    deploymentStatus.textContent = "Route ready. Servo speed can differ from the preview.";
   } finally {
     actionPending = false;
     updateControls();
