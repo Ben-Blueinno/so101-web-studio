@@ -181,10 +181,18 @@ class ServoSerial {
     }
   }
 
-  async positions() {
+  async positions({allowFaults = false} = {}) {
     const pose = {};
+    this.feedback ??= {};
     for (const [joint, id] of Object.entries(SERVO_ID)) {
-      const position = word(await this.read(id, SERIAL_REG.position, 2));
+      // Registers 56..70 contain position, drive duty, voltage, faults and current.
+      const data = await this.read(id, SERIAL_REG.position, 15);
+      const position = word(data), load = word(data, 4);
+      this.feedback[joint] = {sampled_at: performance.now(), position_raw: position,
+        drive_pct: (load & 1023) / 10, drive_direction: load & 1024 ? -1 : 1,
+        voltage: data[6] / 10, temperature: data[7], status: data[9],
+        moving: data[10], current_raw: word(data, 13), current_mA: word(data, 13) * 6.5};
+      if (data[9] && !allowFaults) throw new Error(`${JOINTS[joint]} reported status 0x${data[9].toString(16)}.`);
       if (position > 4095) throw new Error(`${JOINTS[joint]} returned an invalid position.`);
       pose[joint] = position;
     }
@@ -234,7 +242,32 @@ class BrowserFollower {
     return {label: this.label,
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
       model_pose: this.model(this.current), preview_start: this.model(this.initial),
-      at_rest: this.atRest()};
+      at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}};
+  }
+
+  recordDriveFeedback(joints) {
+    for (const joint of joints) {
+      const feedback = this.bus.feedback?.[joint];
+      if (!feedback) continue;
+      const previous = this.motionSummary[joint];
+      this.motionSummary[joint] = {
+        peak_drive_pct: Math.max(previous?.peak_drive_pct ?? 0, feedback.drive_pct),
+        peak_current_mA: Math.max(previous?.peak_current_mA ?? 0, feedback.current_mA),
+        min_voltage: Math.min(previous?.min_voltage ?? Infinity, feedback.voltage),
+        faults: (previous?.faults ?? 0) | feedback.status,
+        last: {...feedback},
+      };
+    }
+  }
+
+  driveFailureDetails(targets) {
+    return Object.entries(targets).map(([joint, raw]) => {
+      const unit = joint === "gripper" ? "%" : "°";
+      const measured = this.units(joint, this.current[joint]), target = this.units(joint, raw);
+      const summary = this.motionSummary[joint];
+      const position = `${JOINTS[joint]} measured ${measured.toFixed(2)}${unit}, target ${target.toFixed(2)}${unit}, error ${Math.abs(measured - target).toFixed(2)}${unit}`;
+      return summary ? `${position}; peak drive ${summary.peak_drive_pct.toFixed(1)}%, peak phase current ${summary.peak_current_mA.toFixed(0)}mA, min voltage ${summary.min_voltage.toFixed(2)}V, faults 0x${summary.faults.toString(16)}` : position;
+    }).join(" · ");
   }
 
   validatePositions(pose) {
@@ -284,6 +317,7 @@ class BrowserFollower {
     this.validatePositions(targets);
     this.moving = true;
     this.activeJoints = Object.keys(targets);
+    this.motionSummary = {};
     try {
       this.current = await this.bus.positions();
       this.verifyStartingPose(expected, this.current);
@@ -301,6 +335,7 @@ class BrowserFollower {
       while (true) {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         this.current = await this.bus.positions();
+        this.recordDriveFeedback(this.activeJoints);
         this.validatePositions(this.current);
         const stationary = {...expected};
         for (const {joint} of axes) stationary[joint] = this.current[joint];
@@ -353,10 +388,14 @@ class BrowserFollower {
         await serialDelay(50);
       }
     } catch (error) {
+      this.recordDriveFeedback(this.activeJoints);
+      error.message += ` ${this.driveFailureDetails(targets)}.`;
       this.stopped = true;
       if (this.holding) {
         try {
-          this.current = await this.bus.positions();
+          // A reported motor fault must not prevent stopping the other active joints.
+          // Packet integrity and encoder/calibration validation still apply.
+          this.current = await this.bus.positions({allowFaults: true});
           this.validatePositions(this.current);
           const hold = Object.fromEntries(Object.keys(targets).map(joint => [joint, this.current[joint]]));
           await this.bus.write(SERIAL_REG.goal, hold, 2);
