@@ -17,6 +17,8 @@ RUNNER = dedent('''
             raise ValueError("Connect and calibrate the SO-101 before running the route.")
         if not robot.config.use_degrees:
             raise ValueError("Configure your SO101Follower with use_degrees=True.")
+        if ARM_CONFIG["arms"].get(_ARM_LABEL):
+            verify_arm_config(robot)
         directions = {**_EXPORTED_DIRECTIONS, **(joint_directions or {})}
         start = robot.get_observation()
         def resolve_target(joint, field, value):
@@ -97,12 +99,103 @@ RUNNER = dedent('''
 ''').lstrip()
 
 
-def export_lerobot(source, directions):
+SETUP = dedent('''
+    def _arm_settings(robot, arm):
+        if not robot.is_connected:
+            raise ValueError("Connect the follower first.")
+        config = ARM_CONFIG["arms"].get(arm)
+        if not config:
+            raise ValueError("No verified arm configuration was exported. Read and save settings in Studio first.")
+        actual = robot.bus.read_calibration()
+        for joint, expected in config["calibration"].items():
+            if joint not in actual or any(getattr(actual[joint], field, None) != value for field, value in expected.items()):
+                raise ValueError(f"{joint}: connected arm calibration differs from the exported configuration.")
+            if robot.bus.motors[joint].model != "sts3215" or robot.bus.read("Operating_Mode", joint) != 0:
+                raise ValueError(f"{joint}: expected STS3215 in position mode.")
+        return config
+
+    def configure_arm(robot, *, arm=_ARM_LABEL):
+        """Explicit runtime setup using LeRobot; no motion, torque-enable or EEPROM writes.
+
+        Support the arm and disable motor torque before calling. Call after
+        robot.connect(), which may overwrite gains with its own defaults.
+        This function leaves torque off. Do not enable it until the path is clear.
+        """
+        config = _arm_settings(robot, arm)
+        for joint in config["motors"]:
+            if robot.bus.read("Torque_Enable", joint) != 0:
+                raise ValueError("All torques must be off before configuring.")
+        # LeRobot disable_torque() also unlocks EEPROM. Relock first so these
+        # explicit setup writes remain runtime-only and cannot persist accidentally.
+        for joint in config["motors"]:
+            if robot.bus.read("Lock", joint) != 1:
+                robot.bus.write("Lock", joint, 1)
+                if robot.bus.read("Lock", joint) != 1:
+                    raise ValueError(f"{joint}: could not lock EEPROM before runtime setup.")
+        fields = (("Max_Torque_Limit", "power_on_cap"), ("Torque_Limit", "active_cap"),
+                  ("P_Coefficient", "p"), ("D_Coefficient", "d"), ("I_Coefficient", "i"))
+        previous = {joint: {reg: robot.bus.read(reg, joint) for reg, _ in fields} for joint in config["motors"]}
+
+        def write(reg, joint, value):
+            if any(robot.bus.read("Torque_Enable", name) != 0 or robot.bus.read("Lock", name) != 1 for name in config["motors"]):
+                raise ValueError("Torque/EEPROM state changed during configuration.")
+            robot.bus.write(reg, joint, value)
+            if robot.bus.read(reg, joint) != value:
+                raise ValueError(f"{joint}: {reg} failed readback.")
+
+        try:
+            for joint in config["motors"]:
+                write("I_Coefficient", joint, 0)
+            for reg, field in fields:
+                for joint, motor in config["motors"].items():
+                    write(reg, joint, motor[field])
+        except Exception as error:
+            try:
+                for joint in previous:
+                    write("I_Coefficient", joint, 0)
+                for reg, _ in fields:
+                    for joint in previous:
+                        write(reg, joint, previous[joint][reg])
+            except Exception as restore_error:
+                raise RuntimeError("Tuning failed and restore could not be verified. Keep torque off and inspect settings.") from restore_error
+            raise RuntimeError("Tuning failed; original runtime settings restored, torque remains off.") from error
+        return config
+
+    def verify_arm_config(robot, *, arm=_ARM_LABEL):
+        """Read-only comparison before deployment; never applies settings."""
+        config = _arm_settings(robot, arm)
+        for reg, field in (("Max_Torque_Limit", "power_on_cap"), ("Torque_Limit", "active_cap"),
+                           ("P_Coefficient", "p"), ("D_Coefficient", "d"), ("I_Coefficient", "i")):
+            for joint, motor in config["motors"].items():
+                if robot.bus.read(reg, joint) != motor[field]:
+                    raise ValueError(f"{joint}: {reg} differs from exported settings. Support arm and run configure_arm with torque off.")
+''').lstrip()
+
+
+def validate_configs(configs):
+    names = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper")
+    for label, config in configs.items():
+        if label not in ("A", "B") or config.get("schema_version") != 1 or config.get("robot_model") != "so101_follower":
+            raise ValueError("Invalid exported arm configuration.")
+        if set(config.get("motors", {})) != set(names) or set(config.get("calibration", {})) != set(names):
+            raise ValueError("Configuration needs all six calibrated motors.")
+        for index, joint in enumerate(names, 1):
+            motor, cal = config["motors"][joint], config["calibration"][joint]
+            if any(type(motor.get(k)) is not int or not 0 <= motor[k] <= 254 for k in ("p", "i", "d")) or any(type(motor.get(k)) is not int or not 0 <= motor[k] <= 1000 for k in ("power_on_cap", "active_cap")) or motor["active_cap"] > motor["power_on_cap"]:
+                raise ValueError(f"{joint}: invalid gain or output cap.")
+            if cal.get("id") != index or cal.get("drive_mode") not in (0, 1) or any(type(cal.get(k)) is not int for k in ("homing_offset", "range_min", "range_max")) or abs(cal["homing_offset"]) > 2047 or not 0 <= cal["range_min"] < cal["range_max"] <= 4095:
+                raise ValueError(f"{joint}: invalid calibration identity.")
+    return configs
+
+
+def export_lerobot(source, directions, arm_configs=None):
+    arm_configs = validate_configs(arm_configs or {})
     route = compile_program(source)
     actions = [action for step in route["steps"] for action in step.get("actions", [step])]
     followers = {action["follower"] for action in actions if "follower" in action}
     if len(followers) > 1:
         raise ValueError("Generate a LeRobot function for one arm at a time. Download Python source for a two-arm route.")
+    arm_label = next(iter(followers), "A")
     for action in actions:
         action.pop("follower", None)
     groups = [tuple((action["joint"], key, value)
@@ -121,6 +214,8 @@ def export_lerobot(source, directions):
         "from time import monotonic, sleep\n\n"
         "from lerobot.robots.so_follower import SO101Follower\n\n\n"
         f"_ROUTE = (\n{entries})\n"
-        f"_EXPORTED_DIRECTIONS = {signs!r}\n\n\n"
-        + RUNNER
+        f"_EXPORTED_DIRECTIONS = {signs!r}\n"
+        f"_ARM_LABEL = {arm_label!r}\n"
+        f"ARM_CONFIG = {dict(schema_version=1, arms=arm_configs)!r}\n\n"
+        + SETUP + "\n\n" + RUNNER
     )
