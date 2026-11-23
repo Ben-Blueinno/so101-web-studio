@@ -40,7 +40,7 @@ function createMidpointReferenceUI({get, api, onPose, onClear}) {
       hasSample = true;
       panel.setAttribute("data-matched", String(value.matched));
       status.textContent = value.matched ? "Matches captured midpoint · all six within ±0.5% of calibrated travel"
-        : `${value.unreached.length} of 6 joints outside ±0.5% · highlighted motors need positioning by hand`;
+        : `${value.unreached.length} of 6 joints outside ±0.5% · highlighted motors are outside the captured midpoint`;
       for (const [joint, {row, values, state}] of rows) {
         const item = value.joints[joint];
         row.setAttribute("data-reached", String(item.reached));

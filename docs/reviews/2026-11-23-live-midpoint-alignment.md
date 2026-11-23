@@ -26,8 +26,9 @@ physical pose conversion, targets, gains, and saved rest semantics are unchanged
 
 ## Workflow and serial ownership
 
-While Calibration's Setup and test card is visible and the next action is
-Prepare arm or Save rest pose, the check reads automatically. The existing
+While Calibration's Setup and test card is visible and the arm is connected,
+the check reads automatically, including while holding or after saving rest.
+Other operations, previews and movement tests pause it. The existing
 measured viewer highlights all unreached motors; the separate manual guide
 continues to show the target reference. Six text rows give motor name, reached
 state, actual/target ticks and signed percentage error. No extra action is
@@ -68,3 +69,23 @@ renderer object format when alignment pauses for a test.
 Independent re-review approved the resolved changes with no P1/P2 findings;
 its 57 focused tests passed. Parent review also reran the full 151-test Node
 suite and checked the diff before authorizing browser loading.
+
+## Saved-rest browser acceptance correction
+
+The initial manual-stage-only visibility rule hid alignment after a user
+saved rest and reached Preview test. That blocked checking an already held
+rest posture. The check now stays available for any connected, idle arm on
+the visible Calibration card. Normal operation locks, previews and running
+tests still pause it. Out-of-band feedback uses neutral wording and never
+instructs hand positioning against holding torque; the note explicitly says
+not to force such joints. The separate manual target guide retains its
+existing manual-stage restrictions.
+
+A regression test reproduced the hidden-alignment failure while holding at
+saved rest, then passed after the visibility change. It also checks operation
+locks, resumed idle monitoring and disconnect. Browser loading remains under
+the separate test agent's control; no physical commands were sent by this fix.
+
+Follow-up verification: **152 Node tests and 10 Python tests passed**;
+`git diff --check` passed. No browser reload or hardware operation was performed
+by the implementation agent.
