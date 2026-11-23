@@ -1,0 +1,20 @@
+const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
+const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
+function fixture(){const nodes=new Map(),timers=new Map(),poses=[],clears=[];let next=0,now=10000,response,hidden=false;
+ const node=()=>({hidden:false,textContent:'',attrs:{},children:[],append(...v){this.children.push(...v);},setAttribute(k,v){this.attrs[k]=v;},removeAttribute(k){delete this.attrs[k];},closest(){return hidden?{}:null;}});
+ const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
+ const value={sampled_at:10000,matched:false,unreached:['elbow_flex'],model_pose:{elbow_flex:2},joints:Object.fromEntries(joints.map(j=>[j,{reached:j!=='elbow_flex',actual_raw:j==='elbow_flex'?2060:2047,target_raw:2047,error_percent:j==='elbow_flex'?.65:0}]))};
+ const ctx=vm.createContext({MIDPOINT_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node,visibilityState:'visible'},Date:{now:()=>now},setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id)});
+ vm.runInContext(fs.readFileSync(__dirname+'/../studio-midpoint-reference.js','utf8')+'\nthis.create=createMidpointReferenceUI;',ctx);
+ const calls=[];const ui=ctx.create({get,api:async action=>{calls.push(action);return response?await response():value;},onPose:(...v)=>poses.push(v),onClear:()=>clears.push(true)});
+ return {ui,get,poses,clears,calls,value,setResponse(fn){response=fn;},hide(){hidden=true;},setNow(v){now=v;},async tick(ms){const found=[...timers].find(([,v])=>v.ms===ms);assert.ok(found,'scheduled timer '+ms);timers.delete(found[0]);await found[1].fn();}};
+}
+test('visible manual stage automatically reads and highlights every unreached motor with accessible errors',async()=>{const f=fixture();f.ui.sync(true);await f.tick(400);assert.deepEqual(f.calls,['midpoint-reference']);assert.deepEqual(f.poses[0][1],['elbow_flex']);assert.match(f.get('midpoint-alignment-status').textContent,/1 of 6/);const row=f.get('midpoint-alignment-joints').children[2];assert.equal(row.attrs['data-reached'],'false');assert.match(row.children[2].textContent,/2060 \/ 2047 ticks.*0.650%/);});
+test('stale feedback clears matching and all row statuses without inventing success',async()=>{const f=fixture();f.value.matched=true;f.value.unreached=[];f.ui.sync(true);await f.tick(400);assert.equal(f.get('midpoint-alignment').attrs['data-matched'],'true');await f.tick(1500);assert.equal(f.get('midpoint-alignment').attrs['data-matched'],'false');assert.match(f.get('midpoint-alignment-status').textContent,/stale/);assert.ok(f.clears.length>=2);});
+test('hidden stage performs no reads and delayed read cannot restore matching after pause/disconnect',async()=>{const f=fixture();f.ui.sync(true);f.hide();await f.tick(400);assert.equal(f.calls.length,0);
+ const g=fixture();let resolve;g.setResponse(()=>new Promise(r=>{resolve=r;}));g.ui.sync(true);const pending=g.tick(400);await Promise.resolve();g.ui.sync(false);resolve(g.value);await pending;assert.equal(g.poses.length,0);assert.equal(g.get('midpoint-alignment').attrs['data-matched'],'false');});
+test('USB read failure clears previous highlights; future-dated or stale samples cannot claim a match',async()=>{const f=fixture();f.ui.sync(true);await f.tick(400);f.setResponse(async()=>{throw Error('motor missing');});await f.tick(400);assert.match(f.get('midpoint-alignment-status').textContent,/not verified.*motor missing/i);assert.equal(f.get('midpoint-alignment').attrs['data-matched'],'false');
+ const g=fixture();g.value.sampled_at=5000;g.ui.sync(true);await g.tick(400);assert.equal(g.poses.length,0);assert.match(g.get('midpoint-alignment-status').textContent,/stale/);
+});
+
+test('delayed but valid sample expires at its actual feedback age rather than receipt age',async()=>{const f=fixture();f.value.sampled_at=9000;f.ui.sync(true);await f.tick(400);await f.tick(500);assert.equal(f.get('midpoint-alignment').attrs['data-matched'],'false');assert.match(f.get('midpoint-alignment-status').textContent,/stale/);});

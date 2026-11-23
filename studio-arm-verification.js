@@ -4,6 +4,10 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
   const manualGuide = createManualPoseGuide(get, "verification-pose");
+  let referencePose;
+  const alignment = createMidpointReferenceUI({get, api,
+    onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); },
+    onClear() { if (referencePose && !running && !previewing) render(referencePose); }});
   const fields = ["amplitude", "tolerance", "hold_ms", "step_size", "endpoint_inset"];
   let nextAction = "connect", currentArm, previewing = false;
   function invalidate() {
@@ -65,7 +69,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     get("verification-viewer").hidden = false;
     get("verification-empty").hidden = true;
     draw ??= createViewer(get("verification-viewer"), SO101_MODEL, null);
-    draw(pose, joint);
+    draw(pose, typeof joint === "string" ? {joint, mode: running ? "physical" : "simulation"} : joint);
   }
   function show(value) {
     report = value.report ?? report;
@@ -76,7 +80,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     currentArm = value.arm ?? currentArm;
     hasSettings = Boolean(value.settings);
     if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed. Review the new small limits, then Preview test. Previous results are historical.";
-    if (value.arm?.model_pose && !previewing) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
+    if (value.arm?.model_pose && !previewing && !alignment.active()) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
     if (value.running) {
       const warning = value.warning, progress = value.progress;
       status.textContent = warning && value.phase !== "moving"
@@ -195,6 +199,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     nextAction = !connected ? "connect" : prerequisites.unsafe ? "tuning" : !prerequisites.holding ? "prepare"
       : !prerequisites.saved_rest ? "save-rest" : currentArm?.at_rest === false ? "rest"
       : !get("verification-name").value.trim() ? "name" : "preview";
+    alignment.sync(connected && !locked && !running && !previewing && ["prepare", "save-rest"].includes(nextAction));
     manualGuide.show(!running && !previewing && ["prepare", "save-rest"].includes(nextAction)
       ? nextAction === "prepare" ? "open" : "support" : null, currentArm?.model_pose);
     const labels = {connect: "Connect USB", tuning: "Review motor settings", prepare: "Prepare arm",
