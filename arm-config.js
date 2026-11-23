@@ -99,8 +99,18 @@ function validateArmBundle(bundle) {
 }
 
 function armConfigSource(source, configurations) {
-  const clean = source.replace(/^# SO101_ARM_CONFIG: .*\n/gm, "");
+  const clean = armConfigExecutableSource(source);
   return `# SO101_ARM_CONFIG: ${JSON.stringify({schema_version: 1, arms: configurations})}\n${clean}`;
+}
+
+function armConfigExecutableSource(source) {
+  const metadata = source.match(/^# SO101_ARM_CONFIG: (.*)$/gm) ?? [];
+  if (metadata.length > 1 || metadata.some(line => unescape(encodeURIComponent(line)).length > 16000000)) throw new Error("Invalid or oversized arm configuration metadata.");
+  // Validate the recognized comment before exempting it from the code budget.
+  if (metadata.length) armConfigFromSource(source);
+  const code = source.replace(/^# SO101_ARM_CONFIG: .*$(?:\r?\n)?/gm, "");
+  if (code.length > 8192) throw new Error("Keep the program below 8,192 characters.");
+  return code;
 }
 
 function armConfigFromSource(source) {
@@ -111,10 +121,11 @@ function armConfigFromSource(source) {
 // Metadata never authorizes motion. Imports are historical evidence only.
 function validateVerificationMetadata(value) {
   const text = JSON.stringify(value);
-  if (!value || typeof value !== "object" || text.length > 8000000) throw new Error("Verification metadata is invalid or too large.");
+  if (!value || typeof value !== "object" || Array.isArray(value) || unescape(encodeURIComponent(text)).length > 8000000) throw new Error("Verification metadata is invalid or too large.");
   const copy = JSON.parse(text), settings = copy.settings;
   if (copy.name !== undefined && (typeof copy.name !== "string" || copy.name.length > 80)) throw new Error("Invalid physical arm name.");
-  if (settings) {
+  if (Object.hasOwn(copy, "settings")) {
+    if (!settings || typeof settings !== "object" || Array.isArray(settings)) throw new Error("Invalid verification settings.");
     if (settings.schema_version !== 1 || !Array.isArray(settings.joints) || !settings.joints.length ||
         new Set(settings.joints).size !== settings.joints.length || settings.joints.some(j => !SERIAL_JOINTS.includes(j))) throw new Error("Invalid verification joints.");
     for (const [key, min, max] of [["amplitude",0.1,10],["tolerance",0.1,5],["hold_ms",500,5000],["step_size",0.1,5],["endpoint_inset",0,10]]) {
@@ -122,16 +133,144 @@ function validateVerificationMetadata(value) {
     }
     for (const joint of settings.joints) if (!Array.isArray(settings.limits?.[joint]) || settings.limits[joint].length !== 2 || !settings.limits[joint].every(Number.isFinite) || settings.limits[joint][0] >= settings.limits[joint][1]) throw new Error("Invalid verification limits.");
   }
-  if (copy.report) {
-    if (!["completed","failed","stopped"].includes(copy.report.outcome) || !Array.isArray(copy.report.steps) || copy.report.steps.length > 2048) throw new Error("Invalid verification report.");
-    const inspect = (node, depth = 0) => {
-      if (depth > 30) throw new Error("Nested verification report.");
-      if (node && typeof node === "object") for (const [key, child] of Object.entries(node)) {
-        if (key === "verification") throw new Error("Nested verification report.");
-        inspect(child, depth + 1);
-      }
-    };
-    inspect(copy.report);
-  }
+  const inspect = (node, depth = 0) => {
+    if (depth > 30) throw new Error("Nested verification report.");
+    if (node && typeof node === "object") for (const [key, child] of Object.entries(node)) {
+      if (key === "verification") throw new Error("Nested verification report.");
+      inspect(child, depth + 1);
+    }
+  };
+  inspect(copy);
+  if (Object.hasOwn(copy, "report")) validateVerificationReport(copy.report);
   return copy;
+}
+
+// Version 1 evidence contract is mirrored in lerobot_export.py. The report's
+// configuration/settings are historical; they need not equal today's config.
+function validateVerificationReport(report) {
+  const fail = () => { throw new Error("Invalid verification report evidence or identity."); };
+  const object = value => value !== null && typeof value === "object" && !Array.isArray(value);
+  const finite = value => typeof value === "number" && Number.isFinite(value);
+  const equal = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+  const canonical = value => Array.isArray(value) ? value.map(canonical) : object(value) ?
+    Object.fromEntries(Object.keys(value).sort().map(k => [k, canonical(value[k])])) : value;
+  if (!object(report) || report.schema_version !== 1 || report.algorithm_version !== "first-use-v1" ||
+      !["completed", "failed", "stopped"].includes(report.outcome) || typeof report.at_rest !== "boolean" ||
+      !finite(report.started_at) || !finite(report.ended_at) || report.started_at < 0 || report.ended_at < report.started_at) fail();
+  const config = validateArmConfig(report.configuration);
+  if (!config.rest_raw || !config.directions) fail();
+  const settings = report.settings, plan = report.plan;
+  validateVerificationMetadata({settings});
+  if (!settings || !object(plan) || plan.schema_version !== 1 || !equal(plan.settings, settings) ||
+      !equal(plan.limits, settings.limits) || !Array.isArray(plan.steps) || !plan.steps.length || plan.steps.length > 2048 ||
+      plan.total_count !== plan.steps.length || !Array.isArray(report.steps) || report.steps.length > plan.total_count ||
+      report.unrun_count !== plan.total_count - report.steps.length) fail();
+  const geometry = joint => {
+    const cal = config.calibration[joint];
+    return {scale: joint === "gripper" ? 100 / (cal.range_max - cal.range_min) : 360 / 4095,
+      origin: joint === "gripper" ? cal.range_min : (cal.range_min + cal.range_max) / 2};
+  };
+  const pose = value => object(value) && SERIAL_JOINTS.every(j => Number.isInteger(value[j]) &&
+    value[j] >= 0 && value[j] <= 65535);
+  for (const joint of settings.joints) {
+    const {scale, origin} = geometry(joint), bounds = settings.limits[joint], cal = config.calibration[joint];
+    const rest = (config.rest_raw[joint] - origin) * scale;
+    if (bounds[0] < (cal.range_min - origin) * scale || bounds[1] > (cal.range_max - origin) * scale ||
+        bounds[0] > rest || bounds[1] < rest) fail();
+  }
+  // Regenerate the deterministic reviewed route so matching labels alone cannot
+  // turn unrelated commands into evidence for these settings.
+  const expectedSteps = [];
+  let excursion = 0;
+  for (const joint of settings.joints) {
+    const {scale, origin} = geometry(joint), rest = config.rest_raw[joint];
+    const [low, high] = settings.limits[joint], restUnits = (rest - origin) * scale;
+    const min = Math.ceil(origin + low / scale - 1e-9), max = Math.floor(origin + high / scale + 1e-9);
+    const bounded = value => Math.max(min, Math.min(max, Math.round(origin + value / scale)));
+    const lower = Math.min(restUnits, low + settings.endpoint_inset), upper = Math.max(restUnits, high - settings.endpoint_inset);
+    const endpoints = [bounded(lower), bounded(upper)];
+    const small = [bounded(Math.max(lower, restUnits - settings.amplitude)), bounded(Math.min(upper, restUnits + settings.amplitude))];
+    const seen = new Set([rest]), maxTicks = Math.floor(settings.step_size / scale + 1e-9);
+    if (maxTicks < 1) fail();
+    for (const target of [...small, ...endpoints.map(raw => Math.round((rest + raw) / 2)), ...endpoints]) {
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const id = excursion++;
+      for (const [start, end, phase] of [[rest, target, "excursion"], [target, rest, "return"]]) {
+        let raw = start;
+        while (raw !== end) {
+          raw += Math.sign(end - raw) * Math.min(maxTicks, Math.abs(end - raw));
+          expectedSteps.push({joint, raw_target: raw, target: (raw - origin) * scale, phase, excursion_id: id,
+            return_boundary: phase === "return" && raw === rest});
+          if (expectedSteps.length > 2048) fail();
+        }
+      }
+    }
+  }
+  if (!equal(plan.steps, expectedSteps)) fail();
+  let previous = {...config.rest_raw};
+  for (const step of plan.steps) {
+    if (!object(step) || !settings.joints.includes(step.joint) || !Number.isInteger(step.raw_target) ||
+        !finite(step.target) || !["excursion", "return"].includes(step.phase) ||
+        !Number.isInteger(step.excursion_id) || step.excursion_id < 0 || typeof step.return_boundary !== "boolean") fail();
+    const {scale, origin} = geometry(step.joint), [low, high] = settings.limits[step.joint];
+    if (Math.abs(step.target - (step.raw_target - origin) * scale) > 1e-8 || step.target < low - 1e-8 || step.target > high + 1e-8 ||
+        Math.abs(step.raw_target - previous[step.joint]) * scale > settings.step_size + 1e-8 ||
+        step.return_boundary !== (step.phase === "return" && step.raw_target === config.rest_raw[step.joint])) fail();
+    previous[step.joint] = step.raw_target;
+  }
+  const snapshot = value => {
+    if (!object(value) || !object(value.motion_goals) || !Array.isArray(value.motion_trace) || value.motion_trace.length > 256) fail();
+    for (const flag of ["holding", "hold_unverified", "at_rest"]) if (value[flag] !== undefined && typeof value[flag] !== "boolean") fail();
+    const rawMap = values => object(values) && Object.entries(values).every(([j, v]) => SERIAL_JOINTS.includes(j) && Number.isInteger(v) && v >= 0 && v <= 4095);
+    const goals = values => object(values) && Object.entries(values).every(([j, v]) => SERIAL_JOINTS.includes(j) && object(v) && Number.isInteger(v.commanded_raw) && Number.isInteger(v.readback_raw) && v.commanded_raw >= 0 && v.commanded_raw <= 4095 && v.readback_raw >= 0 && v.readback_raw <= 65535);
+    const diagnostics = values => object(values) && Object.entries(values).every(([j, v]) => SERIAL_JOINTS.includes(j) && object(v) && Object.values(v).every(finite));
+    if (!goals(value.motion_goals) || (value.feedback !== undefined && !diagnostics(value.feedback))) fail();
+    for (const trace of value.motion_trace) {
+      if (!object(trace) || !finite(trace.elapsed_ms) || trace.elapsed_ms < 0 || !pose(trace.actual_raw) ||
+          !rawMap(trace.targets_raw) || !goals(trace.goals) || !object(trace.errors) ||
+          !Object.entries(trace.errors).every(([j, e]) => SERIAL_JOINTS.includes(j) && finite(e) && e >= 0) || !diagnostics(trace.feedback)) fail();
+    }
+  };
+  let failed = null;
+  for (const [index, step] of report.steps.entries()) {
+    const planned = plan.steps[index];
+    if (!object(step) || step.index !== index || Object.keys(planned).some(key => !equal(step[key], planned[key])) ||
+        !["completed", "failed"].includes(step.outcome) || !pose(step.expected_raw) || !pose(step.measured_raw) ||
+        !object(step.errors) || !SERIAL_JOINTS.every(j => finite(step.errors[j]) && step.errors[j] >= 0) ||
+        !finite(step.started_at) || !finite(step.ended_at) || step.started_at < report.started_at ||
+        step.ended_at < step.started_at || step.ended_at > report.ended_at || !object(step.snapshot)) fail();
+    for (const joint of SERIAL_JOINTS) {
+      const target = joint === step.joint ? step.raw_target : config.rest_raw[joint];
+      if (Math.abs(step.errors[joint] - Math.abs(step.measured_raw[joint] - target) * geometry(joint).scale) > 1e-8) fail();
+      if (step.outcome === "completed" && step.errors[joint] > settings.tolerance + 1e-8) fail();
+    }
+    snapshot(step.snapshot);
+    const goals = step.snapshot.motion_goals;
+    if (!object(goals) || !Array.isArray(step.snapshot.motion_trace)) fail();
+    for (const [joint, goal] of Object.entries(goals)) if (!SERIAL_JOINTS.includes(joint) || !object(goal) ||
+        !Number.isInteger(goal.commanded_raw) || !Number.isInteger(goal.readback_raw) ||
+        (joint === step.joint && goal.commanded_raw !== step.raw_target)) fail();
+    if (step.outcome === "completed" && (!goals[step.joint] || goals[step.joint].readback_raw !== step.raw_target)) fail();
+    if (step.outcome !== "completed") {
+      if (failed !== null || index !== report.steps.length - 1 || typeof step.error !== "string") fail();
+      failed = index;
+    }
+  }
+  if (report.failed_step !== failed) fail();
+  if (report.final_pose === null) {
+    if (report.at_rest || report.outcome === "completed" || typeof report.final_read_error !== "string") fail();
+  } else {
+    if (!pose(report.final_pose)) fail();
+    const rest = SERIAL_JOINTS.every(j => Math.abs(report.final_pose[j] - config.rest_raw[j]) * geometry(j).scale <= settings.tolerance);
+    if (report.at_rest !== rest || !object(report.final_snapshot)) fail();
+    snapshot(report.final_snapshot);
+  }
+  if (report.outcome === "completed" && (failed !== null || report.unrun_count !== 0 || !report.at_rest)) fail();
+  if (report.outcome === "failed" && typeof report.error !== "string") fail();
+  if (report.configuration_fingerprint !== undefined) {
+    let identity; try { identity = JSON.parse(report.configuration_fingerprint); } catch { fail(); }
+    if (!object(identity) || ["calibration", "motors", "rest_raw", "directions"].some(k => !equal(identity[k], config[k]))) fail();
+  }
+  return report;
 }

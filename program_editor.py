@@ -28,7 +28,22 @@ COMMANDS = {"move", "grip", "range"}
 
 
 def compile_program(source):
-    if len(source) > 8192:
+    # Only this recognized, validated metadata comment is outside the code
+    # budget. Ordinary comments and executable statements retain the 8192 cap.
+    import json
+    lines = source.splitlines(keepends=True)
+    metadata = [line for line in lines if line.startswith("# SO101_ARM_CONFIG: ")]
+    if len(metadata) > 1 or any(len(line.encode("utf-8")) > 16000000 for line in metadata):
+        raise ValueError("Invalid or oversized arm configuration metadata.")
+    executable_size = len(source) - sum(len(line) for line in metadata)
+    if metadata:
+        bundle = json.loads(metadata[0].split(": ", 1)[1])
+        if not isinstance(bundle, dict) or bundle.get("schema_version") != 1 or not isinstance(bundle.get("arms"), dict):
+            raise ValueError("Invalid arm configuration metadata.")
+        from lerobot_export import validate_configs
+        validate_configs(bundle["arms"])
+        source = "".join("\n" if line in metadata else line for line in lines)
+    if executable_size > 8192:
         raise ValueError("Keep the program below 8,192 characters.")
     try:
         tree = ast.parse(source)

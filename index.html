@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=profile-toolbar">
+<link rel="stylesheet" href="studio.css?v=2026.11.23-first-use-r2">
 <link rel="stylesheet" href="studio-editor.css?v=export-editor">
 <link rel="stylesheet" href="codebook.css?v=independent-cards">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
@@ -513,7 +513,7 @@ run_route(robot)</code></pre>
   <div data-mode="single"><ol><li>Secure A, connect motor power and USB, and close other apps using its port. Use desktop Chrome or Edge.</li><li>Select Connect USB on Arm A’s card and choose its adapter. For a new arm, use Calibration first.</li><li>Select Pose and rest. The crosshair reads the current pose; the save icon records it as rest; the reset icon returns to rest after a warning.</li><li>The disconnect icon releases the connection. Support A before confirming.</li></ol></div>
   <div data-mode="dual"><ol><li>Secure both arms and connect motor power and a USB data cable for each. Use desktop Chrome or Edge.</li><li>On Right arm · A, select Connect USB and choose A’s adapter. On Left arm · B, choose B’s other adapter.</li><li>The cards are stacked. Each Pose and rest button opens that arm’s own controls; both panels can stay open.</li><li>Use each crosshair to read pose, save icon to record rest, and reset icon to return to rest after a warning. Support the named arm before disconnecting.</li></ol></div>
 </template>
-<template id="help-verification"><ol><li>Connect and name the physical arm in its Setup and test card. USB adapters and LeRobot IDs cannot identify a physical arm; confirm the name each time. In two-arm mode A is above B; test one arm at a time.</li><li>Use the links to the existing calibration, tuning, and rest controls. Calibration is manual: capture midpoint, sweep usable ranges by hand, skip wrist roll, then save. Reading calibration does not move the arm.</li><li>Read and save tuning without changing it. Applying changes remains a separate confirmed operation with all torques off. Support the arm and confirm Hold current pose in Robot. Keep support in place until torque hold is verified, then clear supports from every movement path. Read and explicitly save rest.</li><li>Save setup to initialize small ±3° / ±3 percentage-point limits. Select joints and explicitly edit limits to test a larger area inside calibration. Allowed error and hold are in Movement and verification criteria.</li><li>Play previews the exact route in the card’s own 3D view. Confirm and run starts only after the full preview. Watch every one-second warning. Stop remains available; a failed target or rest return ends the sequence without retry.</li><li>Export the report before closing if browser storage is unavailable. Settings or hardware changes make evidence historical. Imported reports never verify the connected arm; reconnect and run a fresh supervised test.</li></ol></template>
+<template id="help-verification"><ol><li>Connect and name the physical arm in its Setup and test card. USB adapters and LeRobot IDs cannot identify a physical arm; confirm the name each time. <span data-mode="dual">In two-arm mode A is above B; test one arm at a time.</span></li><li>Use the links to the existing calibration, tuning, and rest controls. Calibration is manual: capture midpoint, sweep usable ranges by hand, skip wrist roll, then save. Reading calibration does not move the arm.</li><li>Read and save tuning without changing it. Applying changes remains a separate confirmed operation with all torques off. Support the arm and confirm Hold current pose in Robot. Keep support in place until torque hold is verified, then clear supports from every movement path. Read and explicitly save rest.</li><li>Save setup to initialize small ±3° / ±3 percentage-point limits. Select joints and explicitly edit limits to test a larger area inside calibration. Allowed error and hold are in Movement and verification criteria.</li><li>Play previews the exact route in the card’s own 3D view. Confirm and run starts only after the full preview. Watch every one-second warning. Stop remains available; a failed target or rest return ends the sequence without retry.</li><li>Export the report before closing if browser storage is unavailable. Settings or hardware changes make evidence historical. Imported reports never verify the connected arm; reconnect and run a fresh supervised test.</li></ol></template>
 <template id="help-calibration">
   <div data-mode="single"><ol><li>Support A and disconnect it in Robot before changing calibration. A’s calibration controls and file editor are grouped together.</li><li>For new calibration, choose Calibrate new and A’s adapter. Capture midpoint, gently move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For an existing JSON, use Files → Import JSON, enter a name, and select the save icon. Files → Saved calibrations opens a saved copy with the eye icon.</li><li>Choose Files → Use for arm A, then Calibration actions → Restore saved calibration to write it to A.</li><li>Servo settings shows motor readback. Calibration file shows the browser’s assigned JSON. Return to Robot and connect A.</li></ol></div>
   <div data-mode="dual"><ol><li>Support and disconnect both arms in Robot. Calibration shows A above B, with each arm’s controls and files in its own group.</li><li>For new calibration, use that arm’s Calibrate new button and its own adapter. Capture midpoint, move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For existing files, use the matching arm’s Files → Import JSON, name it, and select its save icon. Files → Saved calibrations opens a saved copy.</li><li>Choose Use for arm A or B in that group’s Files menu. Calibration actions → Restore saved calibration writes the assigned values to the named arm.</li><li>Check each group’s Servo settings and Calibration file separately, then connect both arms in Robot.</li></ol></div>
@@ -592,18 +592,18 @@ run_route(robot)</code></pre>
 <script src="so101-tabletop-model.js?v=20261118-simultaneous"></script>
 <script src="so101-route-settings.js?v=20261118-simultaneous"></script>
 <script src="so101-viewer.js?v=mode-workspaces"></script>
-<script src="pages-compiler.js?v=arm-tuning"></script>
-<script src="pages-serial.js?v=2026.11.23-bounded-settling"></script>
-<script src="arm-config.js?v=2026.11.23"></script>
-<script src="arm-verification.js?v=2026.11.23"></script>
-<script src="pages-arm.js?v=arm-tuning"></script>
+<script src="pages-compiler.js?v=2026.11.23-first-use-r2"></script>
+<script src="pages-serial.js?v=2026.11.23-first-use-r2"></script>
+<script src="arm-config.js?v=2026.11.23-first-use-r2"></script>
+<script src="arm-verification.js?v=2026.11.23-first-use-r2"></script>
+<script src="pages-arm.js?v=2026.11.23-first-use-r2"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
 <script src="python-editor.js?v=independent-cards"></script>
 <script src="codebook.js?v=independent-cards"></script>
 <script src="studio-dropdowns.js?v=control-row"></script>
-<script src="studio-arm-config.js?v=2026.11.23"></script>
-<script src="studio-arm-verification.js?v=2026.11.23"></script>
-<script src="studio.js?v=arm-tuning"></script>
+<script src="studio-arm-config.js?v=2026.11.23-first-use-r2"></script>
+<script src="studio-arm-verification.js?v=2026.11.23-first-use-r2"></script>
+<script src="studio.js?v=2026.11.23-first-use-r2"></script>
 </html>

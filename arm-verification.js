@@ -218,3 +218,41 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
   }
   return report;
 }
+
+// Keep raw command/readback, measured errors, and the complete final/failure
+// snapshots. Derived model poses and repeated trace samples are expendable.
+function compactVerificationReport(report) {
+  const bytes = value => unescape(encodeURIComponent(JSON.stringify(value))).length;
+  const before = bytes(report), total = report.steps.length;
+  const traceSlots = 256;
+  let original = 0, retained = 0;
+  for (const step of report.steps) {
+    const snapshot = step.snapshot;
+    if (!snapshot) continue;
+    const trace = snapshot.motion_trace ?? [];
+    original += trace.length;
+    const important = step.outcome !== "completed" || step.index === total - 1;
+    const selected = total <= traceSlots || Math.floor(step.index * traceSlots / total) !== Math.floor((step.index + 1) * traceSlots / total);
+    const count = Math.min(trace.length, important ? 16 : selected ? Math.max(1, Math.floor(traceSlots / total)) : 0);
+    const samples = Array.from({length: count}, (_, i) => trace[Math.round(i * (trace.length - 1) / Math.max(1, count - 1))]);
+    retained += count;
+    if (important) snapshot.motion_trace = samples;
+    else step.snapshot = {motion_goals: snapshot.motion_goals, motion_summary: snapshot.motion_summary, motion_trace: samples};
+    step.snapshot.trace_samples_total = trace.length;
+  }
+  report.evidence_compaction = {schema_version: 1, original_bytes: before, trace_samples_total: original,
+    trace_samples_retained: retained, derived_snapshots_omitted: true,
+    diagnostics: "Full final/failure snapshots; distributed trace diagnostics; per-step raw poses, errors and commanded/readback goals retained.",
+    byte_budget: 3000000};
+  // Plan size is bounded at 2048. Diagnostic payloads may vary; if needed,
+  // remove only ordinary traces, never failure/last snapshots or raw evidence.
+  if (bytes(report) > 3000000) for (const step of report.steps) {
+    if (step.outcome === "completed" && step.index !== total - 1) {
+      report.evidence_compaction.trace_samples_retained -= step.snapshot?.motion_trace?.length ?? 0;
+      if (step.snapshot) step.snapshot.motion_trace = [];
+    }
+  }
+  report.evidence_compaction.retained_bytes = 0;
+  while (report.evidence_compaction.retained_bytes !== bytes(report)) report.evidence_compaction.retained_bytes = bytes(report);
+  return report;
+}

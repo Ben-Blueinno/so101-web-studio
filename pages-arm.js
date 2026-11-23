@@ -23,7 +23,7 @@ const hostedArm = (() => {
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   const followers = new Map();
   stored.verifications ??= {};
-  let verificationOffer, verificationRun;
+  let verificationOffer, verificationRun, motionRequest;
   const verifiedSession = {}, verificationRevisions = {};
   const detached = value => JSON.parse(JSON.stringify(value));
   function verificationIdentity(label) {
@@ -109,25 +109,19 @@ const hostedArm = (() => {
     if (!reviewed.previewed) throw new Error("Complete this arm's preview before running.");
     if (data.confirmed !== true) throw new Error("Confirm the reviewed movement test first.");
     verificationOffer = undefined;
-    arm.stopped = false;
-    verificationRun = {label, progress: {completed: 0, total: reviewed.plan.total_count}};
+    const run = verificationRun;
+    if (!run.stopRequested) arm.stopped = false;
+    run.progress = {completed: 0, total: reviewed.plan.total_count};
     delete verifiedSession[label];
     try {
       const report = await runVerificationPlan({arm, configuration: config, settings: criteria, plan: reviewed.plan,
         profileId: verificationIdentity(label), delay: serialDelay,
-        stopped: () => verificationRun?.stopRequested === true,
-        onWarning: step => { verificationRun.warning = step; },
-        onProgress: (step, index) => { verificationRun.warning = undefined; verificationRun.progress = {completed: index + 1, total: reviewed.plan.total_count, step}; }});
-      // A global sample budget bounds evidence even for the maximum 2048-step plan.
-      let remaining = 2048;
-      for (const step of report.steps) if (step.snapshot?.motion_trace) {
-        const trace = step.snapshot.motion_trace, count = Math.min(remaining, 16, trace.length);
-        step.snapshot.motion_trace = count ? Array.from({length: count}, (_, i) => trace[Math.round(i * (trace.length - 1) / Math.max(1, count - 1))]) : [];
-        step.snapshot.trace_samples_total = trace.length;
-        remaining -= count;
-      }
+        stopped: () => run.stopRequested === true,
+        onWarning: step => { run.warning = step; },
+        onProgress: (step, index) => { run.warning = undefined; run.progress = {completed: index + 1, total: reviewed.plan.total_count, step}; }});
       report.physical_arm_name = entry.name;
       report.configuration_fingerprint = fingerprint;
+      compactVerificationReport(report);
       entry.settings = criteria;
       entry.report = report;
       if (report.outcome === "completed") verifiedSession[label] = JSON.stringify([fingerprint, criteria, verificationRevisions[label] ?? 0]);
@@ -689,7 +683,7 @@ const hostedArm = (() => {
         if (!data.confirmed) throw new Error("Support the arm and confirm Hold current pose first.");
         if (replay || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
         if (arm.holding) return arm.snapshot();
-        arm.stopped = false;
+        if (!motionRequest.stopRequested) arm.stopped = false;
         const before = await arm.bus.positions();
         arm.validatePositions(before);
         await serialDelay(100);
@@ -752,8 +746,8 @@ const hostedArm = (() => {
         if (replay || !offer || offer.token !== data.token || offer.label !== arm.label) throw new Error("Review the return to rest again.");
         if (data.confirmed !== true) throw new Error("Confirm the bounded rest recovery first.");
         const reviewed = offer;
+        if (!motionRequest.stopRequested) arm.stopped = false;
         offer = preview = undefined;
-        arm.stopped = false;
         const expected = {...reviewed.pose};
         for (const {joint, raw_target} of reviewed.steps) {
           if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
@@ -788,7 +782,7 @@ const hostedArm = (() => {
     }
     if (action === "verification-status") return verificationStatus(data.label);
     if (action === "stop") {
-      if (verificationRun) verificationRun.stopRequested = true;
+      if (motionRequest) motionRequest.stopRequested = true;
       stopFollowers();
       return {};
     }
@@ -813,6 +807,12 @@ const hostedArm = (() => {
     if (calibrationRead && ["cal-next", "cal-cancel"].includes(action)) await calibrationRead;
     if (busy) throw new Error("The USB connection is busy. Try again.");
     busy = true;
+    // Capture cancellation before scan/configuration/pose reads can yield. Only an
+    // authorized request can clear a previous latch, never its own cancellation.
+    if (["verification-run", "hold-pose", "return-rest"].includes(action)) {
+      motionRequest = {label: data.label, stopRequested: false};
+      if (action === "verification-run") verificationRun = motionRequest;
+    }
     if (["config-save", "config-apply", "config-import", "profile-save", "profile-remove", "save-rest", "cal-start", "cal-apply", "cal-save", "cal-archive", "disconnect"].includes(action)) {
       verificationOffer = undefined;
       for (const label of data.label ? [data.label] : ["A", "B"]) {
@@ -828,6 +828,8 @@ const hostedArm = (() => {
     }
     finally {
       if (action === "cal-status") calibrationRead = undefined;
+      if (action === "verification-run") verificationRun = undefined;
+      motionRequest = undefined;
       busy = false;
     }
   }

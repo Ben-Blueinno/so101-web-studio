@@ -123,9 +123,9 @@ document.addEventListener("click", event => {
   const button = event.target.closest("[data-help-view]");
   if (!button) return;
     const view = button.dataset.helpView;
-    const titles = {hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
+    const titles = {verification: "Setup and test", hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
     const label = button.dataset.helpComponent ?? "";
-    const title = titles[view] ?? tabs.find(tab => tab.dataset.view === view).textContent;
+    const title = titles[view] ?? tabs.find(tab => tab.dataset.view === view)?.textContent ?? "Help";
     get("help-title").textContent = title + (label ? " · Arm " + label : "");
     get("help-content").replaceChildren(get("help-" + view).content.cloneNode(true));
     for (const item of get("help-content").querySelectorAll("[data-mode]")) {
@@ -714,12 +714,13 @@ get("program-file").onchange = async event => {
   event.target.value = "";
   if (!file) return;
   try {
-    if (file.size > 20000) throw new Error("This file is too large.");
+    if (file.size > 16020000) throw new Error("This file is too large.");
     let text = await file.text();
     if (/\.json$/i.test(file.name)) text = routeToPython(JSON.parse(text));
+    const executable = armConfigExecutableSource(text);
     const configurations = armConfigFromSource(text);
     if (configurations) await api("config-import", {bundle: {schema_version: 1, arms: configurations}});
-    openCode(text, file.name.replace(/\.(py|json)$/i, ""));
+    openCode(executable, file.name.replace(/\.(py|json)$/i, ""));
   } catch (error) {
     programStatus.textContent = error.message;
   }

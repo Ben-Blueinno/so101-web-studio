@@ -67,12 +67,34 @@ class ExportTest(unittest.TestCase):
         with self.assertRaises(ValueError): scope['configure_arm'](types.SimpleNamespace(is_connected=True,bus=Bus()))
     def test_verification_round_trip_and_nested_history_rejected(self):
         config=json.loads(json.dumps(CONFIG))
-        config['verification']={'name':'Bench A','report':{'schema_version':1,'outcome':'failed','steps':[]}}
+        config['verification']={'name':'Bench A','report':json.loads((Path(__file__).parent/'fixtures/verification-report.json').read_text())}
         self.assertEqual(self.generated({'A':config})['ARM_CONFIG']['arms']['A']['verification'],config['verification'])
         config['verification']['report']['configuration']={'verification':{}}
         with self.assertRaises(ValueError): self.generated({'A':config})
     def test_invalid_gain_rejected_before_export(self):
         config=json.loads(json.dumps(CONFIG));config['motors']['elbow_flex']['i']=999
         with self.assertRaises(ValueError): self.generated({'A':config})
+
+
+class MetadataBoundaryTest(unittest.TestCase):
+    def test_report_comment_does_not_consume_executable_budget(self):
+        from program_editor import compile_program
+        source='# SO101_ARM_CONFIG: '+json.dumps({'schema_version':1,'arms':{'A':CONFIG}})+'\nmove("elbow_flex", 0)\n'
+        source=source.replace('"schema_version": 1', '"schema_version": 1'+(' '*20000),1)
+        self.assertTrue(compile_program(source)['steps'])
+        with self.assertRaises(ValueError): compile_program('# ordinary comment'+('x'*9000)+'\nmove("elbow_flex", 0)')
+    def test_exact_code_budget_is_independent_of_metadata_header(self):
+        from program_editor import compile_program
+        code='move("elbow_flex", 0)\n'
+        code+='#'+('x'*(8192-len(code)-2))+'\n'
+        self.assertEqual(len(code),8192)
+        self.assertTrue(compile_program(code)['steps'])
+        header='# SO101_ARM_CONFIG: '+json.dumps({'schema_version':1,'arms':{'A':CONFIG}})+'\n'
+        self.assertTrue(compile_program(header+code)['steps'])
+
+    def test_malformed_historical_report_rejected(self):
+        from lerobot_export import validate_configs
+        config=json.loads(json.dumps(CONFIG));config['verification']={'report':{'schema_version':1,'outcome':'completed','steps':[None],'at_rest':'false','configuration':{'robot_model':'other'}}}
+        with self.assertRaises(ValueError): validate_configs({'A':config})
 
 if __name__=='__main__': unittest.main()

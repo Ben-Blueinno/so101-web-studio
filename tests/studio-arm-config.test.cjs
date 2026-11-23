@@ -34,7 +34,7 @@ test('source metadata round-trips without executing Python and legacy source sta
  assert.equal(vm.runInContext('armConfigFromSource('+JSON.stringify(source)+')',f.context),undefined);
 });
 test('configuration import accepts bounded verification evidence beyond legacy 50 KB cap',async()=>{
- const f=fixture(),c=config();c.verification={name:'Bench A',report:{schema_version:1,outcome:'failed',steps:[]}};
+ const f=fixture(),c=config();c.verification={name:'Bench A',report:JSON.parse(fs.readFileSync(__dirname+'/fixtures/verification-report.json','utf8'))};
  await f.get('config-file').onchange({target:{files:[{size:100000,async text(){return JSON.stringify({schema_version:1,arms:{A:c}});}}],value:'input'}});
  assert.ok(f.calls.some(([action])=>action==='config-import'));
 });

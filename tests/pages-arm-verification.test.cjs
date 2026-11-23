@@ -3,6 +3,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
+const programSource='def route(robot):\n    robot.send_action({"A.elbow_flex.pos": 0})\n';
 function fixture(){
  const cal=Object.fromEntries(joints.map((j,i)=>[j,{id:i+1,drive_mode:0,homing_offset:0,range_min:100,range_max:4000}]));
  const config={schema_version:1,robot_model:'so101_follower',calibration:cal,motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}])),directions:Object.fromEntries(joints.map(j=>[j,-1])),rest_raw:Object.fromEntries(joints.map(j=>[j,1700]))};
@@ -81,6 +82,7 @@ test('full fake-bus run tests only selected arm and round-trips historical metad
  assert.equal(result.report.outcome,'completed');assert.equal(result.current,true);assert.ok(buses[0].writes.length>0);assert.equal(buses[1].writes.length,0);
  assert.ok(result.report.steps.every(s=>s.snapshot.motion_trace.length>0));assert.equal(result.report.physical_arm_name,'Bench A');
  const exported=await f.api.request('export-configurations');assert.equal(exported.configurations.A.verification.report.outcome,'completed');
+ fs.writeFileSync('/tmp/so101-report-bearing-source.py',vm.runInContext('armConfigSource('+JSON.stringify(programSource)+','+JSON.stringify(exported.configurations)+')',f.ctx));
  await f.api.request('save-rest',{label:'A'});assert.equal((await f.api.request('verification-status',{label:'A'})).current,false);
  await f.api.request('disconnect',{label:'A'});await f.api.request('disconnect',{label:'B'});
  await f.api.request('config-import',{bundle:{schema_version:1,arms:exported.configurations}});await f.api.connectUSB('A','single');
@@ -133,4 +135,73 @@ test('new rest outside old test limits keeps historical report readable and prop
  const center=(2400-2050)*360/4095;assert.ok(Math.abs(status.settings.limits.elbow_flex[0]-(center-3))<.01);
  await assert.rejects(f.api.request('verification-prepare',{label:'A'}),/limits|rest/i);
  await f.api.request('verification-save',{label:'A',settings:status.settings});const next=await f.api.request('verification-prepare',{label:'A'});assert.ok(next.token);
+});
+
+test('Stop during run configuration preflight is retained with no goal writes',async()=>{
+ const f=fixture(),buses=simulate(f);await ready(f);const p=await f.api.request('verification-prepare',{label:'A'});await f.api.request('verification-previewed',{label:'A',token:p.token});
+ let release;const calibration=buses[0].calibration;buses[0].calibration=()=>new Promise(resolve=>{release=async()=>resolve(await calibration());});buses[0].writes.length=0;
+ const running=f.api.request('verification-run',{label:'A',token:p.token,confirmed:true});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();
+ await f.api.request('stop');await release();const result=await running;
+ assert.equal(result.report.outcome,'stopped');assert.equal(result.current,false);assert.equal(buses[0].writes.length,0);assert.equal(result.report.steps.length,0);
+ assert.equal((await f.api.request('verification-status',{label:'A'})).report.outcome,'stopped');
+});
+
+test('actual generated near-maximum diagnostic report round-trips Python and stays bounded',async(t)=>{
+ const f=fixture(),buses=simulate(f);await ready(f);
+ buses[0].feedback=Object.fromEntries(joints.map(j=>[j,{sampled_at:100,drive_pct:15,current_mA:150,voltage:7.5,temperature:30,status:0,speed_raw:32767,position_raw:2000,load_raw:100}]));
+ const state=await f.api.request('verification-status',{label:'A'});const settings=state.settings;settings.joints=joints.slice(0,5);settings.step_size=.1;settings.endpoint_inset=0;for(const j of settings.joints){const center=(2000-2050)*360/4095;settings.limits[j]=[center-3.8,center+3.8];}
+ await f.api.request('verification-save',{label:'A',settings});const p=await f.api.request('verification-prepare',{label:'A'});assert.ok(p.plan.total_count>1900);await f.api.request('verification-previewed',{label:'A',token:p.token});
+ const result=await f.api.request('verification-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'completed');
+ assert.ok(Buffer.byteLength(JSON.stringify(result.report))<3000000,'report budget below storage quota');assert.ok(result.report.evidence_compaction);assert.ok(result.report.steps.at(-1).snapshot.motion_trace.length);
+ assert.equal(result.report.evidence_compaction.retained_bytes,Buffer.byteLength(JSON.stringify(result.report)));t.diagnostic(p.plan.total_count+' steps; '+Buffer.byteLength(JSON.stringify(result.report))+' report bytes; '+result.report.evidence_compaction.trace_samples_retained+' distributed samples');
+ const {configurations}=await f.api.request('export-configurations');const source=vm.runInContext('armConfigSource('+JSON.stringify(programSource)+','+JSON.stringify(configurations)+')',f.ctx);
+ const restored=vm.runInContext('armConfigFromSource('+JSON.stringify(source)+')',f.ctx);assert.equal(restored.A.verification.report.steps.length,p.plan.total_count);
+ const studio=fs.readFileSync(__dirname+'/../studio.js','utf8'),fileNode={};let imported,opened;
+ Object.assign(f.ctx,{get:()=>fileNode,programStatus:{textContent:''},api:async(action,data)=>{assert.equal(action,'config-import');imported=data.bundle.arms;},openCode:text=>{opened=text;}});
+ vm.runInContext(studio.slice(studio.indexOf('get("program-file").onchange ='),studio.indexOf('function acceptArms(')),f.ctx);
+ await fileNode.onchange({target:{files:[{name:'actual-report.py',size:Buffer.byteLength(source),text:async()=>source}]}});
+ assert.ok(imported);assert.equal(opened,programSource);assert.equal(imported.A.verification.report.steps.length,p.plan.total_count);
+ assert.equal(vm.runInContext('armConfigSource('+JSON.stringify(opened)+','+JSON.stringify(imported)+')',f.ctx),source);
+ imported=undefined;await fileNode.onchange({target:{files:[{name:'oversized-code.py',size:source.length+9000,text:async()=>source+'#'+('x'.repeat(9000))}]}});
+ assert.equal(imported,undefined);assert.match(f.ctx.programStatus.textContent,/8,192/);
+
+
+ const {spawnSync}=require('node:child_process');const py=spawnSync('python3',['-c','import sys,json; from program_editor import compile_program; from lerobot_export import validate_configs, export_lerobot; source=sys.stdin.read(); configs=json.loads(source.split("\\n",1)[0].split(": ",1)[1])["arms"]; validate_configs(configs); compile_program(source); export_lerobot(source,{},configs)'],{cwd:__dirname+'/..',input:source,encoding:'utf8',maxBuffer:2000000});assert.equal(py.status,0,py.stderr);
+ const historical=JSON.parse(JSON.stringify(configurations));historical.A.rest_raw.elbow_flex+=100;historical.A.motors.elbow_flex.p++;
+ assert.doesNotThrow(()=>vm.runInContext('validateArmBundle('+JSON.stringify({schema_version:1,arms:historical})+')',f.ctx));
+ for(const change of [r=>r.steps[0]=null,r=>r.at_rest='false',r=>r.configuration.robot_model='other',r=>r.plan.settings.hold_ms=1000,r=>r.steps[0].raw_target++,r=>r.final_pose=null,r=>r.ended_at=null,r=>r.steps[0].snapshot.motion_trace=[null],r=>r.steps[0].outcome="completed-ish",r=>r.configuration.rest_raw.elbow_flex++,r=>r.settings.tolerance=true,r=>r.plan.total_count=true]){
+  const bad=JSON.parse(JSON.stringify(configurations));change(bad.A.verification.report);
+  assert.throws(()=>vm.runInContext('validateArmBundle('+JSON.stringify({schema_version:1,arms:bad})+')',f.ctx),/verification|report|configuration|SO-101/i);
+  const checked=spawnSync('python3',['-c','import sys,json; from lerobot_export import validate_configs; validate_configs(json.load(sys.stdin))'],{cwd:__dirname+'/..',input:JSON.stringify(bad),encoding:'utf8'});assert.notEqual(checked.status,0,'Python rejects malformed report');
+ }
+ const historicalChecked=spawnSync('python3',['-c','import sys,json; from lerobot_export import validate_configs; validate_configs(json.load(sys.stdin))'],{cwd:__dirname+'/..',input:JSON.stringify(historical),encoding:'utf8'});assert.equal(historicalChecked.status,0,historicalChecked.stderr);
+ // Fail after almost the entire realistic plan, after at least one trace sample.
+ buses[0].writes.length=0;let lateReads=0;const positions=buses[0].positions;
+ buses[0].positions=async()=>{const pose=await positions();const commands=buses[0].writes.filter(([reg,v])=>reg===42&&Object.keys(v).length===1).length;if(commands>=p.plan.total_count-1&&++lateReads>=3)pose.shoulder_pan+=20;return pose;};
+ const next=await f.api.request('verification-prepare',{label:'A'});await f.api.request('verification-previewed',{label:'A',token:next.token});
+ const failed=await f.api.request('verification-run',{label:'A',token:next.token,confirmed:true});
+ assert.equal(failed.report.outcome,'failed');assert.ok(failed.report.failed_step>1900);assert.ok(failed.report.steps.at(-1).snapshot.motion_trace.length);assert.ok(failed.report.steps.at(-1).snapshot.feedback);assert.ok(failed.report.final_snapshot);assert.ok(failed.report.steps.at(-1).errors.shoulder_pan>.5);assert.ok(Buffer.byteLength(JSON.stringify(failed.report))<3000000);
+ assert.equal((await f.api.request('export-configurations')).configurations.A.verification.report.outcome,'failed');
+
+});
+
+for(const action of ['hold-pose','return-rest','verification-run'])test('Stop during pending telemetry cannot be reset by '+action,async()=>{
+ const f=fixture(),buses=simulate(f);await ready(f);let data={label:'A',confirmed:true};
+ if(action==='return-rest'){buses[0].goals.elbow_flex=2050;data={...data,...await f.api.request('prepare-rest',{label:'A'})};}
+ if(action==='verification-run'){const p=await f.api.request('verification-prepare',{label:'A'});await f.api.request('verification-previewed',{label:'A',token:p.token});data.token=p.token;}
+ if(action==='hold-pose'){await f.api.request('disconnect',{label:'A'});await f.api.connectUSB('A','single');}
+ let release;const positions=buses.at(-1).positions;buses.at(-1).positions=()=>new Promise(resolve=>{release=async()=>{buses.at(-1).positions=positions;resolve(await positions());};});
+ const scanning=f.api.request('telemetry');for(let i=0;i<100&&!release;i++)await Promise.resolve();buses.at(-1).writes.length=0;
+ const moving=f.api.request(action,data);await f.api.request('stop');await release();await scanning;
+ if(action==='verification-run')assert.equal((await moving).report.outcome,'stopped');else await assert.rejects(moving,/stop/i);
+ assert.equal(buses.at(-1).writes.length,0);
+});
+
+test('failed raw register readback remains exportable as failure evidence',async()=>{
+ const f=fixture(),buses=simulate(f);await ready(f);const p=await f.api.request('verification-prepare',{label:'A'});await f.api.request('verification-previewed',{label:'A',token:p.token});
+ const read=buses[0].read;buses[0].read=async(id,reg,width)=>reg===42?[255,255]:read(id,reg,width);
+ const result=await f.api.request('verification-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'failed');assert.equal(result.report.steps[0].snapshot.motion_goals.shoulder_pan.readback_raw,65535);
+ const {configurations}=await f.api.request('export-configurations');const {spawnSync}=require('node:child_process');
+ const checked=spawnSync('python3',['-c','import sys,json; from lerobot_export import validate_configs; validate_configs(json.load(sys.stdin))'],{cwd:__dirname+'/..',input:JSON.stringify(configurations),encoding:'utf8'});assert.equal(checked.status,0,checked.stderr);
 });
