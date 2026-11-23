@@ -1,7 +1,11 @@
 "use strict";
 
 function verificationConfiguration(input) {
-  const configuration = validateArmConfig(input);
+  // Reports can contain historical configuration snapshots. Never validate or copy
+  // that history into the next verification configuration.
+  const core = {...input};
+  delete core.verification;
+  const configuration = validateArmConfig(core);
   if (!configuration.rest_raw) throw new Error("Save a complete rest pose before verification.");
   return configuration;
 }
@@ -127,26 +131,52 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
   let active;
   try {
     if (SERIAL_JOINTS.some(joint => arm.rest[joint] !== configuration.rest_raw[joint])) throw new Error("The live saved rest differs from the reviewed configuration.");
+    for (const joint of SERIAL_JOINTS) {
+      if (arm.calibration && Object.keys(configuration.calibration[joint]).some(key =>
+          arm.calibration[joint]?.[key] !== configuration.calibration[joint][key])) {
+        throw new Error("The live calibration differs from the reviewed configuration.");
+      }
+      if (arm.directions && arm.directions[joint] !== (configuration.directions?.[joint] ?? 1)) {
+        throw new Error("The live direction differs from the reviewed configuration.");
+      }
+    }
     let pose = await readPose();
+    if (isStopped()) { report.outcome = "stopped"; return report; }
     requireRest(pose);
+    let previousTargets = {...configuration.rest_raw};
     for (let index = 0; index < plan.steps.length; index++) {
       if (isStopped()) { report.outcome = "stopped"; break; }
       const step = plan.steps[index];
       if (index === 0 || step.excursion_id !== plan.steps[index - 1].excursion_id) {
         pose = await readPose();
+        if (isStopped()) { report.outcome = "stopped"; break; }
         requireRest(pose);
       }
       await onWarning(copy(step), index);
       if (isStopped()) { report.outcome = "stopped"; break; }
       await delay(1000);
       if (isStopped()) { report.outcome = "stopped"; break; }
-      // Use fresh measured positions as the expected start, while retaining rest checks.
+      // Fresh positions must remain continuous with the last verified target;
+      // adopting an arbitrary new start could silently enlarge a reviewed step.
       pose = await readPose();
+      if (isStopped()) { report.outcome = "stopped"; break; }
       if (index === 0 || step.excursion_id !== plan.steps[index - 1].excursion_id) requireRest(pose);
       if (SERIAL_JOINTS.some(joint => joint !== step.joint &&
           Math.abs(pose[joint] - configuration.rest_raw[joint]) * arm.scale(joint) > settings.tolerance)) {
         throw new Error("A stationary joint left saved rest during the warning.");
       }
+      const {scale} = verificationGeometry(configuration, step.joint);
+      const startError = Math.abs(pose[step.joint] - previousTargets[step.joint]) * scale;
+      const reviewedDelta = Math.abs(step.raw_target - previousTargets[step.joint]) * scale;
+      const measuredDelta = Math.abs(step.raw_target - pose[step.joint]) * scale;
+      // Targets are already quantized to encoder ticks. Only the explicitly
+      // reviewed target tolerance may enlarge the measured-to-command distance;
+      // no extra tick or accumulated per-step drift allowance is added.
+      if (startError > settings.tolerance + 1e-9 ||
+          measuredDelta > Math.min(reviewedDelta, settings.step_size) + settings.tolerance + 1e-9) {
+        throw new Error("Active joint continuity would enlarge the reviewed verification step.");
+      }
+      if (isStopped()) { report.outcome = "stopped"; break; }
       active = {index, ...copy(step), started_at: now(), expected_raw: {...pose}, outcome: "failed"};
       report.steps.push(active);
       await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms});
@@ -158,6 +188,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       active.snapshot = copy(arm.snapshot());
       active.ended_at = now();
       active.outcome = "completed";
+      previousTargets = {...configuration.rest_raw, [step.joint]: step.raw_target};
       await onProgress(copy(active), index);
       active = undefined;
     }

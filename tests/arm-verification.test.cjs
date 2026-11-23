@@ -24,3 +24,114 @@ test('defaults clip at calibrated edges and fingerprint ignores verification met
 test('plan rejects too many points and runner rejects an altered preview',async()=>{const c=config(),s=settings();s.limits.elbow_flex=[-170,170];s.step_size=0.1;assert.throws(()=>ctx.buildVerificationPlan(c,s),/2048/);const valid=settings(),p=ctx.buildVerificationPlan(c,valid),h=hardware(c);p.steps[0].raw_target++;await assert.rejects(ctx.runVerificationPlan({arm:h.arm,configuration:c,settings:valid,plan:p}),/Preview/);assert.equal(h.calls.length,0);});
 test('backend failure latch remains a failed outcome and final disconnect is recorded',async()=>{const c=config(),s=settings(),h=hardware(c);h.arm.moveTogether=async()=>{h.arm.stopped=true;h.arm.bus.positions=async()=>{throw Error('disconnected');};throw Error('target failed');};const r=await run(h,c,s);assert.equal(r.outcome,'failed');assert.equal(r.at_rest,false);assert.equal(r.final_pose,null);assert.match(r.final_read_error,/disconnected/);});
 test('stationary drift during a later warning blocks the next command',async()=>{const c=config(),s=settings(),h=hardware(c);const r=await run(h,c,s,{onWarning:(_step,index)=>{if(index===1)h.arm.current.wrist_roll+=20;}});assert.equal(r.outcome,'failed');assert.equal(h.calls.length,1);});
+
+test('active-joint drift during a later warning cannot enlarge the reviewed step', async () => {
+  const c = config(), s = settings(), h = hardware(c);
+  const report = await run(h, c, s, {
+    onWarning: (_step, index) => {
+      if (index === 1) h.arm.current.elbow_flex += 200;
+    },
+  });
+  assert.equal(report.outcome, 'failed');
+  assert.equal(h.calls.length, 1);
+  assert.match(report.error, /continuity|reviewed.*step/i);
+});
+
+test('active-joint drift in a fresh intermediate read blocks the next command', async () => {
+  const c = config(), s = settings(), h = hardware(c);
+  const positions = h.arm.bus.positions;
+  let reads = 0;
+  h.arm.bus.positions = async () => {
+    if (++reads === 5) h.arm.current.elbow_flex += 200;
+    return positions();
+  };
+  const report = await run(h, c, s);
+  assert.equal(report.outcome, 'failed');
+  assert.equal(h.calls.length, 1);
+  assert.match(report.error, /continuity|reviewed.*step/i);
+});
+
+test('Stop during the final awaited pre-command read sends no goal', async () => {
+  const c = config(), s = settings(), h = hardware(c);
+  const positions = h.arm.bus.positions;
+  let reads = 0, stopped = false;
+  h.arm.bus.positions = async () => {
+    const pose = await positions();
+    if (++reads === 3) stopped = true;
+    return pose;
+  };
+  const report = await run(h, c, s, {stopped: () => stopped});
+  assert.equal(report.outcome, 'stopped');
+  assert.equal(h.calls.length, 0);
+  assert.equal(report.steps.length, 0);
+});
+
+test('available live calibration and direction mismatches block verification', async () => {
+  for (const mismatch of ['calibration', 'directions']) {
+    const c = config(), s = settings(), h = hardware(c);
+    h.arm.calibration = clean(c.calibration);
+    if (mismatch === 'calibration') h.arm.calibration.elbow_flex.homing_offset++;
+    else h.arm.directions.elbow_flex = -1;
+    const report = await run(h, c, s);
+    assert.equal(report.outcome, 'failed');
+    assert.equal(h.calls.length, 0);
+    assert.match(report.error, /calibration|direction/);
+  }
+});
+
+test('verification metadata is removed before calling the configuration validator', () => {
+  const original = ctx.validateArmConfig;
+  ctx.validateArmConfig = input => {
+    assert.equal(Object.hasOwn(input, 'verification'), false);
+    return original(input);
+  };
+  try {
+    const c = config();
+    c.verification = {report: {configuration: c}};
+    assert.doesNotThrow(() => ctx.verificationFingerprint(c, 'A'));
+  } finally {
+    ctx.validateArmConfig = original;
+  }
+});
+
+test('reviewed tolerance allows small encoder error without accumulating step allowance', async () => {
+  const c = config(), s = settings(), h = hardware(c);
+  const move = h.arm.moveTogether;
+  h.arm.moveTogether = async function (targets, expected, criteria) {
+    await move.call(this, targets, expected, criteria);
+    this.current.elbow_flex += 5; // 0.44 degrees, inside the reviewed 0.5 tolerance.
+  };
+  const report = await run(h, c, s);
+  assert.equal(report.outcome, 'completed');
+  for (const call of h.calls) {
+    const distance = Math.abs(call.targets.elbow_flex - call.expected.elbow_flex) * h.arm.scale('elbow_flex');
+    assert.ok(distance <= s.step_size + s.tolerance);
+  }
+});
+
+test('Stop at any initial pre-command read prevents warnings and motion', async () => {
+  for (const stopRead of [1, 2]) {
+    const c = config(), s = settings(), h = hardware(c);
+    const positions = h.arm.bus.positions;
+    let reads = 0, warnings = 0, stopped = false;
+    h.arm.bus.positions = async () => {
+      const pose = await positions();
+      if (++reads === stopRead) stopped = true;
+      return pose;
+    };
+    const report = await run(h, c, s, {
+      stopped: () => stopped,
+      onWarning: () => { warnings++; },
+    });
+    assert.equal(report.outcome, 'stopped');
+    assert.equal(h.calls.length, 0);
+    assert.equal(warnings, 0);
+  }
+});
+
+test('core supports injected arms without optional live configuration properties', async () => {
+  const c = config(), s = settings(), h = hardware(c);
+  delete h.arm.calibration;
+  delete h.arm.directions;
+  assert.equal((await run(h, c, s)).outcome, 'completed');
+});
