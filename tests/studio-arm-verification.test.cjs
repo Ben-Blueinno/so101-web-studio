@@ -1,16 +1,16 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 function fixture(options={}){
- const nodes=new Map(), calls=[],frames=[];let confirmed=true;
+ const nodes=new Map(), calls=[],frames=[],highlights=[];let confirmed=true;
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,children:[],append(...n){this.children.push(...n);},setAttribute(){},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const settings={schema_version:1,joints,limits:Object.fromEntries(joints.map(j=>[j,[-3,3]])),amplitude:3,tolerance:.5,hold_ms:500,step_size:3,endpoint_inset:.5};
- const ctx=vm.createContext({SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},SO101_MODEL:{},createViewer:()=>pose=>frames.push(pose),setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
+ const ctx=vm.createContext({createMidpointReferenceUI:()=>({active:()=>false,sync(){}}),SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},SO101_MODEL:{},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
  const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding:true},arm:{at_rest:true}};};
  const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
- return {get,ui,calls,frames,cancelConfirm:()=>confirmed=false};
+ return {get,ui,calls,frames,highlights,cancelConfirm:()=>confirmed=false};
 }
 test('preview renders reviewed poses before backend preview completion and confirmation runs once',async()=>{
  const f=fixture();await f.ui.refresh();await f.get('verification-preview').onclick();assert.equal(f.frames.length,2);
@@ -40,4 +40,9 @@ test('clearing one custom limit shows an error instead of silently replacing opt
  await f.get('verification-preview').onclick();
  assert.equal(f.calls.filter(c=>c[0]==='verification-save').length,0);
  assert.match(f.get('verification-status').textContent,/both limits/i);
+});
+
+test('movement preview preserves motor highlights when midpoint alignment is inactive',async()=>{
+ const f=fixture();await f.ui.refresh();await f.get('verification-preview').onclick();
+ assert.equal(f.highlights.at(-1).joint,'elbow_flex');assert.equal(f.highlights.at(-1).mode,'simulation');
 });

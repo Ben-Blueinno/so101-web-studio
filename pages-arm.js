@@ -23,7 +23,7 @@ const hostedArm = (() => {
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   const followers = new Map();
   stored.verifications ??= {};
-  let verificationOffer, verificationRun, motionRequest;
+  let verificationOffer, verificationRun, motionRequest, referenceRead, stopRevision = 0;
   const verifiedSession = {}, verificationRevisions = {};
   const detached = value => JSON.parse(JSON.stringify(value));
   function verificationIdentity(label) {
@@ -511,6 +511,21 @@ const hostedArm = (() => {
       throw new Error("Two-arm mode is Coming soon in this release.");
     }
     if (action.startsWith("verification-")) return verificationAction(action, data);
+    if (action === "midpoint-reference") {
+      const arm = followers.get(data.label);
+      if (!arm) throw new Error("Connect this arm by USB for live midpoint alignment.");
+      if (replay || calibrationSession || verificationRun || [...followers.values()].some(other => other.moving)) {
+        throw new Error("Live midpoint alignment is paused during calibration or movement.");
+      }
+      const calibration = await arm.bus.calibration();
+      if (JSON.stringify(calibration) !== JSON.stringify(arm.calibration)) throw new Error("Calibration changed. Reconnect before checking the midpoint.");
+      const sampled_at = Date.now();
+      const raw = await arm.bus.positions();
+      const comparison = checkMidpointReference(raw, calibration);
+      const model_pose = midpointReferenceModel(raw, calibration, arm.directions);
+      arm.current = raw;
+      return {...comparison, label: arm.label, model_pose, sampled_at};
+    }
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
     if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, exportConfigurations(data.mode))};
@@ -775,8 +790,9 @@ const hostedArm = (() => {
   }
 
   async function request(action, data = {}) {
+    const requestedStopRevision = stopRevision;
     if (code) {
-      if (action.startsWith("verification-") || action === "hold-pose") throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
+      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference") throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
         if (route.steps.some(step => step.actions || step.follower)) {
@@ -788,6 +804,7 @@ const hostedArm = (() => {
     }
     if (action === "verification-status") return verificationStatus(data.label);
     if (action === "stop") {
+      stopRevision++;
       if (motionRequest) motionRequest.stopRequested = true;
       stopFollowers();
       return {};
@@ -811,6 +828,12 @@ const hostedArm = (() => {
     }
     if (action === "cal-status" && busy) return calibrationStatus;
     if (calibrationRead && ["cal-next", "cal-cancel"].includes(action)) await calibrationRead;
+    // A manual alignment read owns the same serial gate. A button action waits
+    // for that read to finish, then performs its own normal fresh preflight.
+    if (referenceRead && action !== "midpoint-reference") await referenceRead.catch(() => {});
+    if (["verification-run", "hold-pose", "return-rest", "deploy", "move"].includes(action) && requestedStopRevision !== stopRevision) {
+      throw new Error("Movement stopped while waiting for USB. Review the arm before requesting another move.");
+    }
     if (busy) throw new Error("The USB connection is busy. Try again.");
     busy = true;
     // Capture cancellation before scan/configuration/pose reads can yield. Only an
@@ -830,10 +853,12 @@ const hostedArm = (() => {
       if (scan) await scan.catch(() => {});
       const operation = dispatch(action, data);
       if (action === "cal-status") calibrationRead = operation;
+      if (action === "midpoint-reference") referenceRead = operation;
       return await operation;
     }
     finally {
       if (action === "cal-status") calibrationRead = undefined;
+      if (action === "midpoint-reference") referenceRead = undefined;
       if (action === "verification-run") verificationRun = undefined;
       motionRequest = undefined;
       busy = false;

@@ -533,3 +533,13 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 .manual-pose-guide canvas[hidden] { display: none; }
 .manual-pose-guide p { margin: 10px 0 0; font-size: .85rem; line-height: 1.5; }
 #confirm-dialog { max-height: 90dvh; overflow-y: auto; }
+
+.midpoint-alignment { margin: 0 0 1rem; padding: .85rem; border: 1px solid var(--line); border-radius: 12px; }
+.midpoint-alignment[hidden] { display: none; }
+.midpoint-alignment h3 { font-size: 1rem; margin: 0 0 .5rem; }
+.midpoint-note { font-size: .8rem; line-height: 1.5; color: var(--muted); }
+.midpoint-joints { padding: 0; list-style: none; display: grid; gap: .6rem; }
+.midpoint-joints li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .2rem .5rem; padding-left: .65rem; border-left: 3px solid var(--muted); }
+.midpoint-joints li > span:last-child { grid-column: 1 / -1; font-size: .8rem; font-variant-numeric: tabular-nums; }
+.midpoint-joints [data-reached="false"] { border-color: #e4ad4f; }
+.midpoint-joints [data-reached="true"] { border-color: #42b99a; }

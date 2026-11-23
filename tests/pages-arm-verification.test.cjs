@@ -10,8 +10,8 @@ function fixture(){
  const writes=[];const storage=new Map();
  const bus={async calibration(){return structuredClone(cal);},async positions(){return Object.fromEntries(joints.map(j=>[j,2000]));},async read(id,reg,width){if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];if(reg===40)return [bus.torque??0];if(reg===42){const v=bus.goals?.[joints[id-1]]??2000;return [v&255,v>>8];}return [0];},async write(...args){writes.push(args);if(args[0]===40)bus.torque=Object.values(args[1])[0];if(args[0]===42)bus.goals={...bus.goals,...args[1]};},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
- const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
- for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
+ const ctx=vm.createContext({SO101_ROUTE_SETTINGS:{home:{}},JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
+ for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','midpoint-reference.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
  return {api:ctx.arm,config,writes,ctx,bus,storage};
 }
@@ -46,6 +46,7 @@ test('running owns USB while cached status and Stop remain available; selected a
  for(let i=0;i<1000&&!unblock;i++)await Promise.resolve();
  const s=await f.api.request('verification-status',{label:'A'});assert.equal(s.running,true);
  await assert.rejects(f.api.request('read-pose',{label:'A'}),/busy|test/i);
+ await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),/busy|test/i);
  await f.api.request('stop');unblock();const result=await running;assert.equal(result.report.outcome,'stopped');assert.equal(f.writes.length,0);
  assert.ok((await f.api.request('verification-status',{label:'A'})).report);
 });
@@ -100,7 +101,7 @@ test('failed return stops before next excursion and quota failure retains export
 test('fake-bus UI preview, confirmation and report preserve the Python program',async()=>{
  const f=fixture(),buses=simulate(f);await ready(f);buses.forEach(b=>b.writes.length=0);
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,append(){},setAttribute(){},validity:{valid:true}}),nodes=new Map();
- f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
+ f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.makeVerificationUI=createArmVerificationUI;',f.ctx);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};const ui=f.ctx.makeVerificationUI({label:'A',get,api:(action,data)=>f.api.request(action,{...data,label:'A'}),setBusy(){},navigate(){}});
@@ -271,4 +272,70 @@ test('a saved joint subset still exposes small defaults for adding another joint
  const next=await f.api.request('verification-status',{label:'A'});
  assert.deepEqual(Array.from(next.settings.joints),['elbow_flex']);
  assert.ok(next.defaults.limits.wrist_flex);assert.equal(next.defaults.joints.length,6);
+});
+
+
+test('midpoint reference reads selected arm without changing goals, torque, rest or initial pose',async()=>{
+ const f=fixture();await f.api.connectUSB('A','dual');await f.api.connectUSB('B','dual');f.writes.length=0;
+ const before=await f.api.request('verification-status',{label:'A'});
+ const r=await f.api.request('midpoint-reference',{label:'A'});
+ assert.equal(r.label,'A');assert.equal(r.matched,false);assert.equal(r.joints.elbow_flex.target_raw,2047);assert.equal(r.joints.elbow_flex.actual_raw,2000);
+ assert.equal(f.writes.length,0);const after=await f.api.request('verification-status',{label:'A'});
+ assert.deepEqual(after.arm.preview_start,before.arm.preview_start);assert.equal(after.prerequisites.saved_rest,false);assert.equal(after.prerequisites.holding,false);
+ await f.api.request('disconnect',{label:'A'});await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),/connect/i);
+ assert.equal((await f.api.request('midpoint-reference',{label:'B'})).label,'B');
+});
+test('midpoint reference rejects changed calibration and missing fresh motor read',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');const original=f.bus.calibration;
+ f.bus.calibration=async()=>{const c=await original();c.elbow_flex.homing_offset=1;return c;};
+ await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),/changed/i);
+ f.bus.calibration=original;f.bus.positions=async()=>{throw Error('motor missing');};
+ await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),/motor missing/);assert.equal(f.writes.length,0);
+});
+test('in-flight reference read serializes button actions and competing alignment reads',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');let resolvePose,calReads=0;const original=f.bus.calibration;
+ f.bus.calibration=async()=>{calReads++;return original();};f.bus.positions=()=>new Promise(resolve=>{resolvePose=resolve;});
+ const reference=f.api.request('midpoint-reference',{label:'A'});for(let i=0;i<20&&!resolvePose;i++)await Promise.resolve();assert.ok(resolvePose);
+ const config=f.api.request('config-read',{label:'A'});await Promise.resolve();assert.equal(calReads,1);
+ await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),/busy/);
+ resolvePose(Object.fromEntries(joints.map(j=>[j,2047])));assert.equal((await reference).matched,true);await config;assert.equal(calReads,2);assert.equal(f.writes.length,0);
+});
+
+for (const action of ['hold-pose','return-rest','verification-run']) test(`Stop cancels ${action} queued behind an alignment read before any torque or goal write`,async()=>{
+ const f=fixture(),buses=simulate(f);let data={label:'A',confirmed:true};
+ if(action==='hold-pose')await f.api.connectUSB('A','single');
+ else await ready(f);
+ const bus=buses[0];
+ if(action==='return-rest'){
+  bus.pose.elbow_flex=bus.goals.elbow_flex=2200;
+  const p=await f.api.request('prepare-rest',{label:'A'});data.token=p.token;
+ }
+ if(action==='verification-run'){
+  const p=await f.api.request('verification-prepare',{label:'A'});await f.api.request('verification-previewed',{label:'A',token:p.token});data.token=p.token;
+ }
+ bus.writes.length=0;
+ const positions=bus.positions;let release;
+ bus.positions=()=>new Promise(resolve=>{release=resolve;});
+ const reference=f.api.request('midpoint-reference',{label:'A'});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();assert.ok(release);
+ const queued=f.api.request(action,data).then(value=>({value}),error=>({error}));
+ await f.api.request('stop');bus.positions=positions;release({...bus.pose});await reference;
+ const outcome=await queued;
+ assert.ok(outcome.error,'queued command must be cancelled');assert.match(outcome.error.message,/stopped/i);assert.equal(bus.writes.length,0);
+});
+
+test('midpoint sample freshness begins before sequential motor reads, not after the last reply',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');let now=1000,release;f.ctx.Date={now:()=>now};
+ f.bus.positions=()=>new Promise(resolve=>{release=resolve;});const reference=f.api.request('midpoint-reference',{label:'A'});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();assert.ok(release);now=4000;
+ release(Object.fromEntries(joints.map(j=>[j,2047])));const value=await reference;
+ assert.equal(value.sampled_at,1000);assert.equal(now-value.sampled_at,3000);assert.equal(f.writes.length,0);
+});
+for(const action of ['deploy','move'])test(`Stop invalidates ${action} waiting behind an alignment read`,async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');let release;const positions=f.bus.positions;
+ f.bus.positions=()=>new Promise(resolve=>{release=resolve;});const reference=f.api.request('midpoint-reference',{label:'A'});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();assert.ok(release);
+ const queued=f.api.request(action,{label:'A',preview_id:'id',plan_id:'id',index:0}).then(value=>({value}),error=>({error}));
+ await f.api.request('stop');f.bus.positions=positions;release(Object.fromEntries(joints.map(j=>[j,2047])));await reference;
+ const result=await queued;assert.match(result.error.message,/stopped/i);assert.equal(f.writes.length,0);
 });
