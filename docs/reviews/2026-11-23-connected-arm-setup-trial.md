@@ -299,3 +299,19 @@ did not accept or dismiss the open Save rest dialog, disconnect, change Hold,
 change gains or command a movement. Screenshot:
 `/tmp/so101-connected-user-tab-state.jpg`. The workflow paused to coordinate
 exclusive control of the connected tab before further read-only acceptance.
+
+## Supported update to alignment r2
+
+The user explicitly confirmed **Arm supported; disconnect and load update**.
+Fresh tab inspection showed the previously connected tab `1016288373` had
+been closed. The review tab `1016288369` was now the actual connected owner,
+showing Torque hold not verified and the latest calibration. The agent did
+not assume that closing the other tab had released physical torque.
+
+Using the fresh support authorization, the agent disconnected the actual
+owner through Robot's confirmation, verified Arm disconnected / zero
+connected arms, and reloaded that same tab in place. DOM script URLs confirmed
+`2026.11.23-first-use-alignment-r2`. The Robot tab was left visible with Connect
+USB for the user's own click and native controller selection. No additional
+Studio tab was created, no rest was overwritten, and no Hold, movement or
+gain change was sent. The latest calibration remained assigned.
