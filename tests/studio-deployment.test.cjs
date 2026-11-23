@@ -94,3 +94,25 @@ test('animation completion unlocks handoff, but a cancelled animation cannot unl
     assert.equal(s.context.previewId, cancel ? undefined : 'finished-preview');
   }
 });
+
+test('each Help view has a template and a resolvable title',()=>{
+ const html=fs.readFileSync(__dirname+'/../index.html','utf8'),studio=fs.readFileSync(__dirname+'/../studio.js','utf8');
+ const titles=Function('return '+studio.match(/const titles = (\{[^;]+\});/)[1])();
+ for(const [,view] of html.matchAll(/data-help-view="([^"]+)"/g)){
+  assert.ok(html.includes('id="help-'+view+'"'),view+' template');
+  assert.ok(titles[view]||new RegExp('data-view="'+view+'"').test(html),view+' title');
+ }
+});
+
+test('first-use assets share one cache version through compiler and worker',()=>{
+ const names=['studio.css','pages-compiler.js','pages-serial.js','arm-config.js','arm-verification.js','pages-arm.js','studio-arm-config.js','studio-arm-verification.js','studio.js'];
+ const versions=names.map(name=>html.match(new RegExp(name.replaceAll('.','\\.')+'\\?v=([^" ]+)'))?.[1]);
+ assert.equal(new Set(versions).size,1);assert.match(versions[0],/first-use/);
+ assert.match(fs.readFileSync(__dirname+'/../pages-compiler.js','utf8'),/workerURL.search = scriptURL.search/);
+ assert.match(fs.readFileSync(__dirname+'/../pages-python-worker.js','utf8'),/url.search = self.location.search/);
+});
+
+test('verification Help filters dual-arm instructions in single mode',()=>{
+ const help=html.match(/<template id="help-verification">([\s\S]*?)<\/template>/)[1];
+ assert.match(help,/<span data-mode="dual">In two-arm mode A is above B; test one arm at a time\.<\/span>/);
+});

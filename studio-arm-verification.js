@@ -1,0 +1,184 @@
+"use strict";
+
+function createArmVerificationUI({label, get, api, setBusy, navigate}) {
+  const status = get("verification-status"), rows = new Map();
+  let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
+  const fields = ["amplitude", "tolerance", "hold_ms", "step_size", "endpoint_inset"];
+  function invalidate() {
+    token = undefined;
+    dirty = true;
+    get("verification-run").disabled = true;
+    status.textContent = "Edited setup · save and preview again. Previous reports are historical for this draft.";
+  }
+  get("verification-name").oninput = invalidate;
+  for (const key of fields) get("verification-" + key).oninput = invalidate;
+  for (const joint of SERIAL_JOINTS) {
+    const row = document.createElement("tr"), heading = document.createElement("th"), selected = document.createElement("input");
+    selected.type = "checkbox";
+    selected.checked = true;
+    selected.setAttribute("aria-label", `Arm ${label} test ${JOINTS[joint]}`);
+    selected.onchange = invalidate;
+    heading.scope = "row";
+    heading.append(selected, document.createTextNode ? document.createTextNode(" " + JOINTS[joint]) : JOINTS[joint]);
+    row.append(heading);
+    const limits = [0, 1].map(index => {
+      const cell = document.createElement("td"), input = document.createElement("input");
+      input.type = "number"; input.step = "any";
+      input.setAttribute("aria-label", `Arm ${label} ${JOINTS[joint]} ${index ? "upper" : "lower"} test limit`);
+      input.oninput = invalidate;
+      cell.append(input); row.append(cell); return input;
+    });
+    rows.set(joint, {selected, limits});
+    get("verification-body").append(row);
+  }
+  function collect() {
+    const settings = {schema_version: 1, joints: [], limits: {}};
+    for (const [joint, row] of rows) if (row.selected.checked) {
+      settings.joints.push(joint);
+      settings.limits[joint] = row.limits.map(input => {
+        if (!String(input.value).trim()) throw new Error("Read saved setup before editing test limits.");
+        return Number(input.value);
+      });
+    }
+    for (const field of fields) settings[field] = Number(get("verification-" + field).value);
+    return settings;
+  }
+  function populate(value) {
+    if (value.name) get("verification-name").value = value.name;
+    if (value.settings) {
+      for (const field of fields) get("verification-" + field).value = value.settings[field];
+      for (const [joint, row] of rows) {
+        row.selected.checked = value.settings.joints.includes(joint);
+        if (value.settings.limits[joint]) row.limits.forEach((input, index) => { input.value = value.settings.limits[joint][index]; });
+      }
+    }
+    dirty = false;
+  }
+  function render(pose, joint) {
+    get("verification-viewer").hidden = false;
+    get("verification-empty").hidden = true;
+    draw ??= createViewer(get("verification-viewer"), SO101_MODEL, null);
+    draw(pose, joint);
+  }
+  function show(value) {
+    report = value.report ?? report;
+    get("verification-export").disabled = !report;
+    get("verification-report").textContent = report ? `${value.current && !dirty ? "Current" : "Historical"} · ${report.outcome} · ${report.steps.length}/${report.plan?.total_count ?? report.steps.length} commands · ${report.at_rest ? "rest verified" : "rest not verified"}${report.error ? "\n" + report.error : ""}` : "Setup needed · no movement report yet.";
+    if (value.persistence_error) get("verification-report").textContent += "\n" + value.persistence_error;
+    prerequisites = value.prerequisites ?? prerequisites;
+    hasSettings = Boolean(value.settings);
+    if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed · showing new small limits. Save setup and preview again. Previous report is historical.";
+    if (value.running) {
+      const warning = value.warning, progress = value.progress;
+      status.textContent = warning && value.phase !== "moving"
+        ? `Moving in 1 second · ${JOINTS[warning.joint]} · ${warning.phase} · goal ${warning.target.toFixed(2)}${warning.joint === "gripper" ? "%" : "°"} · raw ${warning.raw_target}`
+        : `Moving / verifying arm ${label} · ${progress?.completed ?? 0}/${progress?.total ?? "?"} commands`;
+      if (value.arm?.model_pose) render(value.arm.model_pose, warning?.joint ?? progress?.step?.joint);
+      const joint = warning?.joint ?? progress?.step?.joint;
+      if (joint) {
+        const target = warning?.target ?? progress?.step?.target, actual = value.arm?.pose?.[joint + ".pos"], feedback = value.arm?.feedback?.[joint];
+        const fmt = (v, unit = "") => Number.isFinite(v) ? v.toFixed(2) + unit : "—";
+        const unit = joint === "gripper" ? "%" : "°";
+        get("verification-live").textContent = `${JOINTS[joint]} · goal ${fmt(target, unit)} · measured ${fmt(actual, unit)} · error ${fmt(Math.abs(target - actual), unit)} · drive ${fmt(feedback?.drive_pct, "%")} · ${fmt(feedback?.voltage, " V")} · ${fmt(feedback?.current_mA, " mA")} · ${fmt(feedback?.temperature, " °C")} · fault ${feedback?.status ?? "—"}`;
+      }
+      get("verification-feedback").textContent = JSON.stringify({pose: value.arm?.pose, feedback: value.arm?.feedback, motion: value.arm?.motion_summary}, null, 2);
+    }
+  }
+  async function refresh() {
+    const value = await api("verification-status");
+    if (!dirty) populate(value);
+    show(value);
+    sync(lastLocked, lastConnected, false);
+    return value;
+  }
+  async function polling() {
+    try { show(await api("verification-status")); } catch (error) { status.textContent = error.message; }
+    if (running) pollTimer = setTimeout(polling, 200);
+  }
+  function action(id, fn) {
+    get(id).onclick = async () => {
+      setBusy(true);
+      try { await fn(); } catch (error) { status.textContent = error.message; }
+      finally { setBusy(false); }
+    };
+  }
+  action("verification-read", async () => { await refresh(); status.textContent = "Saved setup read · hardware unchanged. Name this arm, then save setup to initialize small limits."; });
+  action("verification-save", async () => {
+    const hasLimits = [...rows.values()].some(row => String(row.limits[0].value).trim());
+    const value = await api("verification-save", {name: get("verification-name").value, ...(hasLimits ? {settings: collect()} : {})});
+    populate(value); show(value); token = undefined;
+    status.textContent = value.persistence_error ?? "Setup saved · preview the bounded route next.";
+    get("verification-run").disabled = true;
+  });
+  action("verification-preview", async () => {
+    cancelled = false; token = undefined;
+    get("verification-run").disabled = true;
+    // Saving validates this exact draft before the backend produces a token.
+    const value = await api("verification-save", {name: get("verification-name").value, settings: collect()});
+    populate(value);
+    const prepared = await api("verification-prepare");
+    get("verification-stop").disabled = false;
+    for (let index = 0; index < prepared.model_poses.length; index++) {
+      if (cancelled) { status.textContent = "Preview stopped · preview again before running."; return; }
+      const step = prepared.plan.steps[index - 1];
+      render(prepared.model_poses[index], step?.joint);
+      status.textContent = `Preview only · ${index}/${prepared.plan.total_count}${step ? " · " + JOINTS[step.joint] + " · " + step.target.toFixed(2) + " · raw " + step.raw_target : " · saved rest"}`;
+      await new Promise(resolve => setTimeout(resolve, 80));
+    }
+    if (cancelled) return;
+    await api("verification-previewed", {token: prepared.token});
+    token = prepared.token;
+    get("verification-run").disabled = false;
+    status.textContent = `Preview complete · ${prepared.plan.total_count} bounded commands · confirm once to test arm ${label}.`;
+  });
+  action("verification-run", async () => {
+    if (!token) throw new Error("Complete a fresh preview first.");
+    if (!await confirmAction(`Test physical arm ${get("verification-name").value || label}? Confirm the working pose and entire test path are unobstructed by the bench, supports, people and objects. Watch the arm and keep the power cutoff accessible. Only arm ${label} will move, one joint at a time, returning to saved rest between excursions. Each command has a 1 second warning. Stop ends the test and retains the report.`, "Run supervised test")) return;
+    const reviewed = token; token = undefined; running = true;
+    get("verification-run").disabled = true; get("verification-stop").disabled = false;
+    // Start polling before awaiting the long request. Status uses cached readings.
+    pollTimer = setTimeout(polling, 200);
+    try {
+      const value = await api("verification-run", {token: reviewed, confirmed: true});
+      show(value);
+      status.textContent = value.report ? `Test ${value.report.outcome} · review report before further motion.` : "Test ended.";
+    } finally {
+      running = false; clearTimeout(pollTimer); get("verification-stop").disabled = true;
+      await refresh();
+    }
+  });
+  get("verification-stop").onclick = async () => {
+    cancelled = true; token = undefined; get("verification-run").disabled = true;
+    try { await api("stop"); status.textContent = "Stop requested · wait for the final measured report."; }
+    catch (error) { status.textContent = error.message; }
+  };
+  get("verification-export").onclick = () => {
+    if (report) downloadArmJSON(report, `so101-arm-${label.toLowerCase()}-verification.json`);
+  };
+  for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).onclick = () => navigate(target);
+  function sync(locked, connected = true, requestRefresh = true) {
+    lastLocked = locked; lastConnected = connected;
+    if (requestRefresh && !running && Date.now() - lastRefresh > 500) {
+      lastRefresh = Date.now();
+      refresh().catch(error => { status.textContent = error.message; });
+    }
+    for (const id of ["verification-name", ...fields.map(key => "verification-" + key), "verification-read", "verification-save", "verification-preview"]) get(id).disabled = locked || !connected;
+    const ready = connected && prerequisites.saved_rest !== false && prerequisites.tuning_read !== false && !prerequisites.unsafe;
+    for (const id of ["verification-save", "verification-preview"]) {
+      get(id).disabled = locked || !ready || (id === "verification-preview" && (!hasSettings || prerequisites.holding === false));
+      get(id).title = id === "verification-preview" && prerequisites.holding === false ? "Support the arm and confirm Hold current pose in Robot first" : !ready ? "Connect USB, read tuning and explicitly save a supported rest pose first" : id === "verification-save" ? "Save physical arm name and test settings" : "Preview movement test in 3D";
+    }
+    if (!connected) {
+      get("verification-viewer").hidden = true;
+      get("verification-empty").hidden = false;
+      get("verification-empty").textContent = "Connect USB to read the arm.";
+    } else if (!draw) get("verification-empty").textContent = "Save setup, then play the movement preview.";
+    if (!connected && !running) status.textContent = "Setup needed · connect this arm by USB first.";
+    else if (!ready && !running) status.textContent = "Setup needed · read tuning and explicitly save a supported rest in Robot before saving test settings.";
+    for (const row of rows.values()) for (const input of [row.selected, ...row.limits]) input.disabled = locked || !connected || !hasSettings;
+    for (const field of fields) get("verification-" + field).disabled = locked || !connected || !hasSettings;
+    get("verification-run").disabled = locked || !ready || !token;
+    for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).disabled = locked;
+  }
+  return {refresh, sync};
+}

@@ -188,7 +188,7 @@ class ServoSerial {
       // Registers 56..70 contain position, drive duty, voltage, faults and current.
       const data = await this.read(id, SERIAL_REG.position, 15);
       const position = word(data), load = word(data, 4);
-      this.feedback[joint] = {sampled_at: performance.now(), position_raw: position,
+      this.feedback[joint] = {sampled_at: performance.now(), position_raw: position, speed_raw: word(data, 2),
         drive_pct: (load & 1023) / 10, drive_direction: load & 1024 ? -1 : 1,
         voltage: data[6] / 10, temperature: data[7], status: data[9],
         moving: data[10], current_raw: word(data, 13), current_mA: word(data, 13) * 6.5};
@@ -239,10 +239,10 @@ class BrowserFollower {
   }
 
   snapshot() {
-    return {label: this.label,
+    return {label: this.label, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
       model_pose: this.model(this.current), preview_start: this.model(this.initial),
-      at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}};
+      at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}};
   }
 
   recordDriveFeedback(joints) {
@@ -295,8 +295,13 @@ class BrowserFollower {
       if (goal !== this.current[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
     }
     if (this.stopped) return;
-    this.holding = true;
+    this.holdUnverified = true;
     await this.bus.write(SERIAL_REG.torque, Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 1])), 1);
+    for (const joint of SERIAL_JOINTS) {
+      if ((await this.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0] !== 1) throw new Error(`${JOINTS[joint]} torque hold could not be verified. Keep supporting the arm.`);
+    }
+    this.holding = true;
+    this.holdUnverified = false;
   }
 
   target(joint, goal) {
@@ -308,24 +313,37 @@ class BrowserFollower {
     return raw;
   }
 
-  async moveTo(joint, target, expected) {
-    const [result] = await this.moveTogether({[joint]: target}, expected);
+  async moveTo(joint, target, expected, criteria = {}) {
+    const [result] = await this.moveTogether({[joint]: target}, expected, criteria);
     return result;
   }
 
-  async moveTogether(targets, expected) {
+  async moveTogether(targets, expected, criteria = {}) {
+    const toleranceUnits = criteria.tolerance ?? 0.5, holdMS = criteria.hold_ms ?? 500;
+    if (!Number.isFinite(toleranceUnits) || toleranceUnits < 0.1 || toleranceUnits > 5 ||
+        !Number.isInteger(holdMS) || holdMS < 500 || holdMS > 5000) throw new Error("Invalid movement verification criteria.");
+    if (criteria.stationary_raw !== undefined) {
+      if (!criteria.stationary_raw || SERIAL_JOINTS.some(joint => !Number.isInteger(criteria.stationary_raw[joint]))) throw new Error("Invalid stationary saved rest.");
+      this.validatePositions(criteria.stationary_raw);
+    }
     this.validatePositions(targets);
     this.moving = true;
     this.activeJoints = Object.keys(targets);
     this.motionSummary = {};
+    this.motionTrace = [];
+    this.motionGoals = {};
     try {
       this.current = await this.bus.positions();
       this.validatePositions(this.current);
       this.verifyStartingPose(expected, this.current);
+      if (criteria.stationary_raw && SERIAL_JOINTS.some(joint => {
+        const reviewed = Object.hasOwn(targets, joint) ? expected[joint] : criteria.stationary_raw[joint];
+        return Math.abs(this.current[joint] - reviewed) * this.scale(joint) > toleranceUnits;
+      })) throw new Error("The verification starting pose left the reviewed saved rest/target tolerance.");
       const axes = Object.entries(targets).map(([joint, target]) => {
         const before = this.current[joint], scale = this.scale(joint);
         return {joint, target, before, scale, bestError: Math.abs(target - before),
-                tolerance: Math.max(1, Math.floor(0.5 / scale)),
+                tolerance: criteria.tolerance === undefined ? Math.max(1, Math.floor(0.5 / scale)) : Math.floor(toleranceUnits / scale + 1e-9),
                 pathMargin: Math.max(1, Math.floor(5 / scale)), lastProgress: performance.now()};
       });
       const start = performance.now();
@@ -339,6 +357,7 @@ class BrowserFollower {
       for (const {joint, target} of axes) {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));
+        this.motionGoals[joint] = {commanded_raw: target, readback_raw: goal};
         if (goal !== target) throw new Error(`${JOINTS[joint]} did not accept its final target.`);
       }
       while (true) {
@@ -349,8 +368,17 @@ class BrowserFollower {
         const stationary = {...expected};
         for (const {joint} of axes) stationary[joint] = this.current[joint];
         this.verifyStartingPose(stationary, this.current);
+        if (criteria.stationary_raw && SERIAL_JOINTS.some(joint => !Object.hasOwn(targets, joint) &&
+            Math.abs(this.current[joint] - criteria.stationary_raw[joint]) * this.scale(joint) > toleranceUnits)) {
+          throw new Error("A stationary joint left the saved rest tolerance during movement.");
+        }
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         const now = performance.now();
+        this.motionTrace.push({elapsed_ms: now - start, actual_raw: {...this.current},
+          targets_raw: {...targets}, goals: JSON.parse(JSON.stringify(this.motionGoals)),
+          errors: Object.fromEntries(axes.map(({joint, target, scale}) => [joint, Math.abs(this.current[joint] - target) * scale])),
+          feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
+        if (this.motionTrace.length > 256) this.motionTrace.shift();
         const arrived = axes.every(({joint, target, tolerance}) => Math.abs(this.current[joint] - target) <= tolerance);
         for (const axis of axes) {
           const {joint, before, target, tolerance, pathMargin} = axis;
@@ -362,13 +390,21 @@ class BrowserFollower {
             axis.bestError = error;
             axis.lastProgress = now;
           }
-          if (now - axis.lastProgress >= 3000 || now - start >= timeout) {
+          // A low-effort integral correction can pause near its target. Keep
+          // observing briefly, without widening arrival tolerance or retrying goals.
+          const feedback = this.bus.feedback?.[joint];
+          const boundedSettling = joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
+            feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 &&
+            feedback.status === 0 && feedback.drive_pct >= 0 && feedback.drive_pct <= 30 &&
+            feedback.current_mA >= 0 && feedback.current_mA < 800 &&
+            feedback.voltage >= 7 && feedback.voltage <= 8 && feedback.temperature < 50;
+          if ((now - axis.lastProgress >= 3000 && !boundedSettling) || now - start >= timeout) {
             throw new Error(`${JOINTS[joint]} did not reach the target. Review the live pose before trying again.`);
           }
         }
         if (arrived) {
           settledSince ??= now;
-          if (now - settledSince >= 500) {
+          if (now - settledSince >= holdMS) {
             return axes.map(({joint, before, target}) => ({joint, before: this.units(joint, before),
               measured: this.units(joint, this.current[joint]), target: this.units(joint, target)}));
           }
@@ -406,7 +442,7 @@ class BrowserFollower {
 
   async close() {
     try {
-      if (this.holding) await this.bus.write(SERIAL_REG.torque, Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 0])), 1);
+      if (this.holding || this.holdUnverified) await this.bus.write(SERIAL_REG.torque, Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 0])), 1);
     } finally {
       await this.bus.close();
     }
