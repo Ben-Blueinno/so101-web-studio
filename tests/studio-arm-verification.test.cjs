@@ -6,6 +6,7 @@ function fixture(options={}){
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const settings={schema_version:1,joints,limits:Object.fromEntries(joints.map(j=>[j,[-3,3]])),amplitude:3,tolerance:.5,hold_ms:500,step_size:3,endpoint_inset:.5};
  const ctx=vm.createContext({SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},SO101_MODEL:{},createViewer:()=>pose=>frames.push(pose),setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
+ vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
  const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding:true},arm:{at_rest:true}};};
  const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});

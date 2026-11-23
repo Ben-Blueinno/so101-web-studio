@@ -41,13 +41,14 @@ function studentUI(f) {
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,hidden:false,children:[],attributes:{},append(...items){this.children.push(...items);},setAttribute(k,v){this.attributes[k]=v;},focus(){this.focused=true;},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const api=async(action,data)=>{calls.push([action,data]);return f.api.request(action,{...data,label:'A'});};
- Object.assign(f.ctx,{document:{createElement:node,getElementById:get},SO101_MODEL:{},createViewer:()=>pose=>frames.push(pose),clearTimeout(){},get,label:'A',armApi:api,
+ Object.assign(f.ctx,{document:{createElement:node,getElementById:get},SO101_MODEL:{},createViewer:()=>pose=>frames.push(pose),clearTimeout(){},get,label:'A',armApi:api,armSnapshots:{},
   confirmAction:async(text,title)=>{confirmations.push({text,title});return confirm;},
   connectArm:async()=>{await f.api.connectUSB('A','dual');connected=true;},
   showSettings(){},connected(){connected=true;},resetPreview(){},selectView:target=>navigation.push(target)});
  const studio=fs.readFileSync(__dirname+'/../studio.js','utf8');
  const callback=studio.slice(studio.indexOf('    async prepare(target) {'),studio.indexOf('    navigate(target) {',studio.indexOf('    async prepare(target) {')));
  vm.runInContext('this.prepareTrial=({'+callback+'}).prepare;',f.ctx);
+ vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createTrialUI=createArmVerificationUI;',f.ctx);
  ui=f.ctx.createTrialUI({label:'A',get,api,prepare:f.ctx.prepareTrial,setBusy:value=>ui?.sync(value,connected,false),navigate:target=>navigation.push(target)});
  const choice=joint=>get('verification-joints').children[joints.indexOf(joint)].children[0];
