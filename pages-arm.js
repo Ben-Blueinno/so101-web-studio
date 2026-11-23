@@ -41,6 +41,7 @@ const hostedArm = (() => {
     let current = false;
     try {
       const config = verificationConfig(label);
+      display.defaults = defaultVerificationSettings(config);
       if (entry.settings) {
         try { validateVerificationSettings(entry.settings, config); }
         catch {

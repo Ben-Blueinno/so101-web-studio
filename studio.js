@@ -1098,19 +1098,44 @@ function createArmCards(label, data) {
     calFilesStatus.textContent = "Calibration copy archived.";
   }, calFilesStatus);
 
-  armAction("connect-usb", async () => {
+  async function connectArm() {
     const result = await hostedArm.connectUSB(label, activeMode);
     showSettings(await armApi("settings"));
     populateProfile();
     connected(result);
     resetPreview();
     armStatus.textContent = `Follower ${result.label} connected. Preview your route before deploying.`;
-  });
+  }
+  armAction("connect-usb", connectArm);
 
 
   get("verification-title").textContent = `Arm ${label} · Setup and test`;
   const verificationUI = createArmVerificationUI({label, get, api: armApi,
     setBusy(value) { actionPending = value; updateControls(); },
+    async prepare(target) {
+      if (target === "connect") return connectArm();
+      if (target === "prepare") {
+        const result = await armApi("config-read");
+        showSettings(await armApi("config-save", {configuration: result.configuration}));
+        if (!await confirmAction(`Support Arm ${label}. Enable holding torque at its current position? Keep supporting it until hold is verified, then remove supports from the movement path.`, "Hold current pose")) return;
+        connected(await armApi("hold-pose", {confirmed: true}));
+        resetPreview();
+        return;
+      }
+      if (target === "save-rest") {
+        connected(await armApi("read-pose"));
+        if (!await confirmAction(`Save Arm ${label}'s current open pose as rest? The arm must hold this pose with the bench and supports clear of the movement path.`, "Save rest")) return;
+        connected(await armApi("save-rest"));
+        resetPreview();
+        return;
+      }
+      selectView(target === "tuning" ? "settings" : "hardware");
+      if (target === "rest") {
+        get("component-controls").hidden = false;
+        document.getElementById("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
+        get("return-rest").focus();
+      } else get("tuning-read").focus();
+    },
     navigate(target) {
       if (target === "connect" || target === "rest" || target === "hold") {
         selectView("hardware");
@@ -1179,8 +1204,7 @@ function showMode() {
     ? "Two SO-101 arms in the XLeRobot layout. Drag or use arrow keys to orbit."
     : "One SO-101 arm. Drag or use arrow keys to orbit.");
   get("viewer").setAttribute("aria-label", get("guide-model").getAttribute("aria-label"));
-  get("guide-connect-step").textContent = dual ? "Connect A and B. Open Pose and rest." : "Connect A. Open Pose and rest.";
-  get("guide-calibrate-step").textContent = dual ? "Name and set up A and B; preview and test each separately." : "Name A, save tuning and rest, then preview and test.";
+  get("guide-calibrate-step").textContent = dual ? "Connect, prepare and test each arm." : "Connect, prepare and test A.";
   get("guide-simulate-step").textContent = dual ? "Use A. and B. keys. Preview and save." : "Use A. keys. Preview and save.";
   get("development-status").hidden = STUDIO_RELEASE.channel !== "dev";
   get("component-B").hidden = !dual;

@@ -262,3 +262,12 @@ test('recovery never adopts sub-tolerance warning drift as its controller refere
  await assert.rejects(f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true}),/starting pose|tolerance/i);
  assert.equal(injected,true);assert.ok(bus.writes.every(([reg,v])=>reg!==42||v.elbow_flex!==plan.steps[0].raw_target));
 });
+
+test('a saved joint subset still exposes small defaults for adding another joint',async()=>{
+ const f=fixture();await ready(f);const state=await f.api.request('verification-status',{label:'A'});
+ state.settings.joints=['elbow_flex'];state.settings.limits={elbow_flex:state.settings.limits.elbow_flex};
+ await f.api.request('verification-save',{label:'A',settings:state.settings});
+ const next=await f.api.request('verification-status',{label:'A'});
+ assert.deepEqual(Array.from(next.settings.joints),['elbow_flex']);
+ assert.ok(next.defaults.limits.wrist_flex);assert.equal(next.defaults.joints.length,6);
+});
