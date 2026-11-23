@@ -138,3 +138,35 @@ elbow flex, wrist flex and gripper. Studio instructed a gentle manual sweep
 through usable travel, skipping wrist roll, followed by a return to a supported
 pose. The agent is waiting for the user's sweep completion before Save range;
 no motor movement was commanded.
+
+## User-completed range save
+
+After the user reported finishing range calibration, the agent inspected the
+existing tab before attempting any write. It was already complete, with
+**Calibration saved to this follower and verified on all six motors** and new
+assigned file `follower-A-usb-1795427231738.json`. The user had completed Save
+range; the agent did not repeat it.
+
+The agent opened this file through Files → Saved calibrations → Open selected
+calibration file and read the visible JSON. All drive modes were zero:
+
+| Joint | ID | Homing offset | Raw minimum | Raw maximum | Span |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shoulder pan | 1 | -1844 | 1869 | 2365 | 496 ticks / 43.60° |
+| Shoulder lift | 2 | -1258 | 820 | 3230 | 2410 ticks / 211.87° |
+| Elbow flex | 3 | 906 | 825 | 3151 | 2326 ticks / 204.48° |
+| Wrist flex | 4 | 1794 | 844 | 3199 | 2355 ticks / 207.03° |
+| Wrist roll | 5 | -2016 | 0 | 4095 | Full encoder range |
+| Gripper | 6 | 1387 | 1430 | 2898 | 1468 ticks |
+
+All five manually recorded ranges cross midpoint 2047. Shoulder pan's captured
+43.60° span is substantially narrower than the older record; this may be an
+intentional usable range or an incomplete sweep. It does not establish full
+mechanical travel and must not be expanded automatically. The other captured
+joint spans are not proof of collision-free motion in every posture either.
+
+The physical arm name remained **right arm**. The agent selected Connect USB
+for normal follower use and retained the tab at Chrome's controller chooser.
+No Hold, movement, tuning change or new rest capture followed calibration.
+The old saved rest and historical tests must not be treated as verified under
+these new calibration values.
