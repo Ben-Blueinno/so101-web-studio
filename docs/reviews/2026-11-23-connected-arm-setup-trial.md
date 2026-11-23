@@ -199,3 +199,44 @@ The user selected the controller and the second session reached Capture
 midpoint, confirming the verified torque-off prerequisite had succeeded.
 The rendered midpoint reference was visible again. The agent is waiting for
 the user's actual manual midpoint-positioning confirmation before capture.
+
+## Second calibration saved by the user
+
+The user next reported **range saved**. Read-only inspection showed that the
+user had completed midpoint capture, manual sweeps and Save range between
+agent observations. The agent did not witness or repeat those actions. Studio
+reported calibration saved to the follower and verified on all six motors;
+the assigned file was now `follower-A-usb-1795427919564.json`.
+
+The agent opened this latest file through the visible Files library:
+
+| Joint | ID | Homing offset | Raw minimum | Raw maximum | Span |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Shoulder pan | 1 | -1816 | 869 | 3040 | 2171 ticks / 190.86° |
+| Shoulder lift | 2 | -1236 | 808 | 3205 | 2397 ticks / 210.73° |
+| Elbow flex | 3 | 893 | 898 | 3096 | 2198 ticks / 193.23° |
+| Wrist flex | 4 | 1752 | 890 | 3232 | 2342 ticks / 205.89° |
+| Wrist roll | 5 | -2015 | 0 | 4095 | Full encoder range |
+| Gripper | 6 | 1375 | 1475 | 2899 | 1424 ticks |
+
+All drive modes were zero, IDs were 1–6, and the five manual ranges crossed
+2047. Pan's recorded span increased from the incomplete 43.60° to 190.86°.
+This is recorded calibration travel, not proof that a commanded sweep is
+collision-free in every arm posture. The previous calibration file was
+retained; no endpoint values were synthesized or extended by the agent.
+
+The agent selected normal Connect USB and retained the native controller
+chooser for user selection. Fresh pose read, a new clear supported rest pose,
+Hold verification and movement checks remain pending under the latest
+calibration. No physical movement command or gain change has been sent.
+
+The user completed normal USB connection under the second calibration. The
+agent's fresh Read arm A pose succeeded for all six joints and updated the
+3D starting pose: pan -95.34°, lift -72.31°, elbow 96.53°, wrist flex -102.24°,
+wrist roll -0.22°, gripper 97.96%. The assigned file matched the second
+calibration. Holding torque remained **not verified**; the agent did not
+enable it. This posture is near several recorded ends and was not accepted
+as the new open rest. The open-rest reference and measured preview were
+captured at `/tmp/so101-corrected-calibration-preview.jpg`. The Python route
+remained unchanged. Manual supported open positioning and another fresh
+read are required before Hold/rest preparation or movement testing.
