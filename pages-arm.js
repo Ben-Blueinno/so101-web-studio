@@ -22,6 +22,120 @@ const hostedArm = (() => {
 
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   const followers = new Map();
+  stored.verifications ??= {};
+  let verificationOffer, verificationRun;
+  const verifiedSession = {}, verificationRevisions = {};
+  const detached = value => JSON.parse(JSON.stringify(value));
+  function verificationIdentity(label) {
+    return JSON.stringify([stored.verifications[label]?.name, stored.profiles[label]]);
+  }
+  function verificationConfig(label, measured = measuredConfigs[label]) {
+    const arm = followers.get(label), rest = arm && stored.rests[restKey(arm)];
+    if (!arm || !rest) throw new Error("Connect this arm and explicitly save its rest pose first.");
+    if (!stored.verifications[label]?.name?.trim()) throw new Error("Name this physical arm before previewing.");
+    if (arm.tuningUnsafe) throw new Error("Check unsafe motor tuning before testing.");
+    return validateArmConfig({...measured, directions: {...arm.directions}, rest_raw: {...rest}});
+  }
+  function verificationStatus(label) {
+    const entry = stored.verifications[label] ?? {}, display = detached(entry);
+    let current = false;
+    try {
+      const config = verificationConfig(label);
+      if (entry.settings) {
+        try { validateVerificationSettings(entry.settings, config); }
+        catch {
+          display.settings = defaultVerificationSettings(config);
+          display.settings_need_save = true;
+        }
+      }
+      current = !display.settings_need_save && Boolean(verifiedSession[label] && verifiedSession[label] === JSON.stringify([
+        verificationFingerprint(config, verificationIdentity(label)), entry.settings, verificationRevisions[label] ?? 0]));
+    } catch { /* Disconnected/unknown profiles never claim current verification. */ }
+    return {...display, current, running: verificationRun?.label === label,
+      warning: verificationRun?.label === label ? verificationRun.warning : undefined,
+      progress: verificationRun?.label === label ? verificationRun.progress : undefined,
+      arm: followers.get(label)?.snapshot(), phase: followers.get(label)?.moving ? "moving" : "warning",
+      prerequisites: {connected: followers.has(label), saved_rest: Boolean(followers.has(label) && stored.rests[restKey(followers.get(label))]), tuning_read: Boolean(measuredConfigs[label]), holding: Boolean(followers.get(label)?.holding), unsafe: Boolean(followers.get(label)?.tuningUnsafe)},
+      persistence_error: entry.persistence_error};
+  }
+  function persistVerification(entry) {
+    delete entry.persistence_error;
+    try { save(); }
+    catch { entry.persistence_error = "Report retained in this session only: browser storage is full or unavailable. Export JSON before closing."; }
+  }
+  async function verificationAction(action, data) {
+    const label = data.label;
+    if (!["A", "B"].includes(label)) throw new Error("Choose arm A or B.");
+    const entry = stored.verifications[label] ??= {};
+    if (action === "verification-save") {
+      const name = String(data.name ?? entry.name ?? "").trim();
+      if (!name || name.length > 80) throw new Error("Enter a physical arm name (1–80 characters).");
+      // Explicit name is independent of the optional LeRobot software ID.
+      entry.name = name;
+      const config = verificationConfig(label);
+      entry.settings = validateVerificationSettings(data.settings ?? entry.settings ?? defaultVerificationSettings(config), config);
+      verificationOffer = undefined;
+      delete verifiedSession[label];
+      persistVerification(entry);
+      return verificationStatus(label);
+    }
+    if (replay || calibrationSession) throw new Error("Finish the active route or calibration before testing.");
+    const arm = followers.get(label);
+    const actual = await readArmConfig(arm?.bus ?? (() => { throw new Error("Connect this arm by USB first."); })());
+    measuredConfigs[label] = actual;
+    const config = verificationConfig(label, actual);
+    if (JSON.stringify(config.calibration) !== JSON.stringify(arm.calibration)) throw new Error("Hardware calibration changed. Reconnect and review setup.");
+    const fingerprint = verificationFingerprint(config, verificationIdentity(label));
+    const criteria = validateVerificationSettings(entry.settings ?? defaultVerificationSettings(config), config);
+    if (action === "verification-prepare") {
+      if (!arm.holding) throw new Error("Support the arm and confirm Hold current pose in Robot before clearing supports from the test path.");
+      arm.current = await arm.bus.positions();
+      if (SERIAL_JOINTS.some(joint => Math.abs(arm.current[joint] - config.rest_raw[joint]) * arm.scale(joint) > criteria.tolerance)) {
+        throw new Error("The arm is away from saved rest. In Robot, review a separate bounded return-to-rest recovery first.");
+      }
+      const plan = buildVerificationPlan(config, criteria), token = crypto.randomUUID();
+      verificationOffer = {token, label, fingerprint, criteria: JSON.stringify(criteria), revision: verificationRevisions[label] ?? 0, config, plan, previewed: false};
+      preview = offer = undefined;
+      return {token, plan, configuration: config, settings: criteria,
+        model_poses: [arm.model(config.rest_raw), ...plan.steps.map(step => arm.model({...config.rest_raw, [step.joint]: step.raw_target}))]};
+    }
+    const reviewed = verificationOffer;
+    if (!reviewed || reviewed.label !== label || reviewed.token !== data.token || reviewed.fingerprint !== fingerprint ||
+        reviewed.criteria !== JSON.stringify(criteria) || reviewed.revision !== (verificationRevisions[label] ?? 0)) {
+      verificationOffer = undefined;
+      throw new Error("Preview is missing or settings changed. Preview this arm again.");
+    }
+    if (action === "verification-previewed") { reviewed.previewed = true; return {previewed: true}; }
+    if (!reviewed.previewed) throw new Error("Complete this arm's preview before running.");
+    if (data.confirmed !== true) throw new Error("Confirm the reviewed movement test first.");
+    verificationOffer = undefined;
+    arm.stopped = false;
+    verificationRun = {label, progress: {completed: 0, total: reviewed.plan.total_count}};
+    delete verifiedSession[label];
+    try {
+      const report = await runVerificationPlan({arm, configuration: config, settings: criteria, plan: reviewed.plan,
+        profileId: verificationIdentity(label), delay: serialDelay,
+        stopped: () => verificationRun?.stopRequested === true,
+        onWarning: step => { verificationRun.warning = step; },
+        onProgress: (step, index) => { verificationRun.warning = undefined; verificationRun.progress = {completed: index + 1, total: reviewed.plan.total_count, step}; }});
+      // A global sample budget bounds evidence even for the maximum 2048-step plan.
+      let remaining = 2048;
+      for (const step of report.steps) if (step.snapshot?.motion_trace) {
+        const trace = step.snapshot.motion_trace, count = Math.min(remaining, 16, trace.length);
+        step.snapshot.motion_trace = count ? Array.from({length: count}, (_, i) => trace[Math.round(i * (trace.length - 1) / Math.max(1, count - 1))]) : [];
+        step.snapshot.trace_samples_total = trace.length;
+        remaining -= count;
+      }
+      report.physical_arm_name = entry.name;
+      report.configuration_fingerprint = fingerprint;
+      entry.settings = criteria;
+      entry.report = report;
+      if (report.outcome === "completed") verifiedSession[label] = JSON.stringify([fingerprint, criteria, verificationRevisions[label] ?? 0]);
+      persistVerification(entry);
+      return verificationStatus(label);
+    } finally { verificationRun = undefined; }
+  }
+
   function snapshots() {
     return Object.fromEntries([...followers].map(([label, arm]) => [label, arm.snapshot()]));
   }
@@ -141,6 +255,7 @@ const hostedArm = (() => {
       for (const joint of SERIAL_JOINTS) {
         if ((await bus.read(SERVO_ID[joint], 55, 1))[0] !== 1) throw new Error("A motor EEPROM is unlocked. Support the arm and power-cycle motor power before reconnecting.");
       }
+      delete verifiedSession[label];
       followers.set(label, arm);
       follower = arm;
       preview = offer = undefined;
@@ -391,6 +506,7 @@ const hostedArm = (() => {
         const rest = stored.rests[restKey(arm)];
         if (rest && !result.rest_raw) result.rest_raw = {...rest};
       }
+      if (stored.verifications[label]) result.verification = validateVerificationMetadata(stored.verifications[label]);
       return [[label, result]];
     }));
   }
@@ -399,6 +515,7 @@ const hostedArm = (() => {
     if (data.label && data.label !== "A" && !STUDIO_RELEASE.modes.includes("dual")) {
       throw new Error("Two-arm mode is Coming soon in this release.");
     }
+    if (action.startsWith("verification-")) return verificationAction(action, data);
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
     if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, exportConfigurations(data.mode))};
@@ -438,6 +555,8 @@ const hostedArm = (() => {
       if (Object.hasOwn(configurations, "B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm configuration is Coming soon in this release.");
       stored.configurations = {...stored.configurations, ...configurations};
       for (const [label, configuration] of Object.entries(configurations)) {
+        if (configuration.verification) stored.verifications[label] = detached(configuration.verification);
+        delete verifiedSession[label];
         if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) stored.profiles[label][joint] = String(sign);
         if (configuration.rest_raw) {
           const key = JSON.stringify([label, stored.profiles[label].id, configuration.calibration]);
@@ -566,6 +685,24 @@ const hostedArm = (() => {
     const arm = data.label ? followers.get(data.label) : follower;
     if (!arm) throw new Error("Connect this arm in Robot first.");
     switch (action) {
+      case "hold-pose": {
+        if (!data.confirmed) throw new Error("Support the arm and confirm Hold current pose first.");
+        if (replay || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
+        if (arm.holding) return arm.snapshot();
+        arm.stopped = false;
+        const before = await arm.bus.positions();
+        arm.validatePositions(before);
+        await serialDelay(100);
+        arm.current = await arm.bus.positions();
+        arm.validatePositions(arm.current);
+        if (arm.stopped) throw new Error("Hold stopped before torque enable. Keep supporting the arm.");
+        if (SERIAL_JOINTS.some(joint => Math.abs(before[joint] - arm.current[joint]) * arm.scale(joint) > 0.5)) throw new Error("The supported pose is not stable. Keep supporting the arm and read again.");
+        try { await arm.holdCurrentPose(); }
+        catch (error) { if (arm.holdUnverified) arm.tuningUnsafe = true; throw error; }
+        if (!arm.holding) throw new Error("Hold was not verified. Keep supporting the arm.");
+        preview = offer = verificationOffer = undefined;
+        return arm.snapshot();
+      }
       case "disconnect":
         try { await arm.close(); }
         finally {
@@ -591,24 +728,41 @@ const hostedArm = (() => {
           arm.rest = arm.current;
           offer = undefined;
         } else {
-          const joints = SERIAL_JOINTS.toReversed().filter(joint =>
+          if (!stored.rests[restKey(arm)]) throw new Error("Explicitly save this arm’s supported rest before recovery.");
+          const joints = [...SERIAL_JOINTS].reverse().filter(joint =>
             Math.abs(arm.current[joint] - arm.rest[joint]) * arm.scale(joint) > Math.max(0.5, arm.scale(joint)));
-          const token = joints.length ? crypto.randomUUID() : null;
-          offer = token ? {token, joints, pose: arm.current, label: arm.label} : undefined;
-          return {token, joints, arm: arm.snapshot()};
+          const steps = [];
+          for (const joint of joints) {
+            let raw = arm.current[joint];
+            const increment = Math.floor(3 / arm.scale(joint));
+            if (increment < 1) throw new Error("Recovery step is below encoder resolution.");
+            while (raw !== arm.rest[joint]) {
+              raw += Math.sign(arm.rest[joint] - raw) * Math.min(increment, Math.abs(arm.rest[joint] - raw));
+              steps.push({joint, raw_target: raw, target: arm.units(joint, raw)});
+              if (steps.length > 2048) throw new Error("Recovery route is too long.");
+            }
+          }
+          const token = steps.length ? crypto.randomUUID() : null;
+          offer = token ? {token, joints, steps, pose: {...arm.current}, label: arm.label} : undefined;
+          return {token, joints, steps, arm: arm.snapshot()};
         }
         return arm.snapshot();
       case "return-rest": {
         if (arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay || !offer || offer.token !== data.token || offer.label !== arm.label) throw new Error("Review the return to rest again.");
+        if (data.confirmed !== true) throw new Error("Confirm the bounded rest recovery first.");
         const reviewed = offer;
         offer = preview = undefined;
         arm.stopped = false;
         const expected = {...reviewed.pose};
-        for (const joint of reviewed.joints) {
+        for (const {joint, raw_target} of reviewed.steps) {
           if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
-          await arm.moveTo(joint, arm.rest[joint], expected);
-          expected[joint] = arm.rest[joint];
+          arm.current = await arm.bus.positions();
+          if (SERIAL_JOINTS.some(key => Math.abs(arm.current[key] - expected[key]) * arm.scale(key) > 0.5)) throw new Error("Recovery starting pose changed. Review a new recovery route.");
+          await serialDelay(1000);
+          if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
+          await arm.moveTo(joint, raw_target, expected);
+          expected[joint] = raw_target;
         }
         arm.current = await arm.bus.positions();
         arm.initial = arm.current;
@@ -622,6 +776,7 @@ const hostedArm = (() => {
 
   async function request(action, data = {}) {
     if (code) {
+      if (action.startsWith("verification-") || action === "hold-pose") throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
         if (route.steps.some(step => step.actions || step.follower)) {
@@ -631,7 +786,9 @@ const hostedArm = (() => {
       if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source)};
       return bridge(action, data);
     }
+    if (action === "verification-status") return verificationStatus(data.label);
     if (action === "stop") {
+      if (verificationRun) verificationRun.stopRequested = true;
       stopFollowers();
       return {};
     }
@@ -656,6 +813,13 @@ const hostedArm = (() => {
     if (calibrationRead && ["cal-next", "cal-cancel"].includes(action)) await calibrationRead;
     if (busy) throw new Error("The USB connection is busy. Try again.");
     busy = true;
+    if (["config-save", "config-apply", "config-import", "profile-save", "profile-remove", "save-rest", "cal-start", "cal-apply", "cal-save", "cal-archive", "disconnect"].includes(action)) {
+      verificationOffer = undefined;
+      for (const label of data.label ? [data.label] : ["A", "B"]) {
+        delete verifiedSession[label];
+        verificationRevisions[label] = (verificationRevisions[label] ?? 0) + 1;
+      }
+    }
     try {
       if (scan) await scan.catch(() => {});
       const operation = dispatch(action, data);

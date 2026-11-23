@@ -179,7 +179,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       if (isStopped()) { report.outcome = "stopped"; break; }
       active = {index, ...copy(step), started_at: now(), expected_raw: {...pose}, outcome: "failed"};
       report.steps.push(active);
-      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms});
+      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms, stationary_raw: {...configuration.rest_raw}});
       pose = await readPose();
       active.measured_raw = pose;
       active.errors = errors(pose, {...configuration.rest_raw, [step.joint]: step.raw_target});

@@ -115,7 +115,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
     if (!file) return;
     setBusy(true);
     try {
-      if (file.size > 50000) throw new Error("Configuration file is too large.");
+      if (file.size > 16100000) throw new Error("Configuration file is too large.");
       const bundle = JSON.parse(await file.text());
       const configurations = validateArmBundle(bundle);
       if (!configurations[label] || Object.keys(configurations).length !== 1) throw new Error(`Choose a configuration for arm ${label} only.`);

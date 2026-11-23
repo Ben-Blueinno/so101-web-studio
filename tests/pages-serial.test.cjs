@@ -46,6 +46,7 @@ function controller(options = {}) {
       options.onWrite?.({register, arm});
     },
     async read(id, register) {
+      if (register === 40) return Uint8Array.of(1);
       assert.equal(register, 42);
       const goal = options.onRead?.({id, exactAt, goals}) ?? goals[joints[id - 1]];
       return Uint8Array.of(goal & 255, goal >> 8);
@@ -381,4 +382,35 @@ test('a larger tracking error retains the three-second stop despite low drive', 
   });
   await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach/);
   assert.ok(run.clock() >= 3000 && run.clock() < 3500);
+});
+
+test('explicit criteria enforce selected hold and capture exact bounded encoder evidence',async()=>{
+ const run=controller();await run.arm.moveTogether(run.targets,run.expected,{tolerance:0.2,hold_ms:1000});
+ assert.ok(run.clock()-run.exactAt()>=1000);
+ const snap=run.arm.snapshot();assert.equal(snap.motion_goals.elbow_flex.commanded_raw,2040);assert.equal(snap.motion_goals.elbow_flex.readback_raw,2040);
+ assert.ok(snap.motion_trace.length>0&&snap.motion_trace.length<=256);
+ assert.ok(snap.motion_trace.at(-1).actual_raw.gripper!==undefined);
+});
+test('invalid criteria fail before any USB writes',async()=>{
+ for(const criteria of [{tolerance:0},{hold_ms:499},{hold_ms:501.2},{tolerance:Infinity}]){const run=controller();await assert.rejects(run.arm.moveTogether(run.targets,run.expected,criteria));assert.equal(run.commands.length,0);}
+});
+test('verification stationary-rest gate catches transient drift during motion',async()=>{
+ const run=controller({onSample({now,pose,exactAt}){if(exactAt!==undefined&&now>=150&&now<=200)pose.wrist_roll=2010;else pose.wrist_roll=2000;}});
+ await assert.rejects(run.arm.moveTogether(run.targets,run.expected,{tolerance:.5,hold_ms:500,stationary_raw:run.expected}),/stationary|rest/i);
+});
+test('verification rejects drift in follower first read before any goal or torque write',async()=>{
+ const run=controller({holding:false,onSample({pose}){pose.wrist_roll=2010;}});
+ await assert.rejects(run.arm.moveTogether(run.targets,run.expected,{tolerance:.5,hold_ms:500,stationary_raw:run.expected}),/rest|starting/i);assert.equal(run.commands.length,0);
+});
+test('explicit initial hold verifies exact current goals and all torque readbacks',async()=>{
+ const run=controller({holding:false});await run.arm.holdCurrentPose();assert.equal(run.arm.snapshot().holding,true);
+ assert.deepEqual(run.commands[0].values,run.expected);assert.equal(run.commands[1].register,40);
+});
+test('failed torque readback never claims verified hold',async()=>{
+ const run=controller({holding:false});const read=run.arm.bus.read;run.arm.bus.read=async(id,reg)=>reg===40?[0]:read(id,reg);
+ await assert.rejects(run.arm.holdCurrentPose(),/torque|hold/i);assert.equal(run.arm.snapshot().holding,false);
+});
+test('Stop while checking initial goals prevents torque enable',async()=>{
+ const run=controller({holding:false,onRead({id}){if(id===6)run.arm.stopped=true;}});
+ await run.arm.holdCurrentPose();assert.equal(run.commands.filter(c=>c.register===40).length,0);assert.equal(run.arm.holding,false);
 });

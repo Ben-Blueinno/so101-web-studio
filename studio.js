@@ -733,7 +733,7 @@ function acceptArms(arms) {
   if (get("connection").textContent !== status) get("connection").textContent = status;
   for (const label of ["A", "B"]) {
     const indicator = get("usb-status-" + label);
-    const text = arms[label] ? (arms[label].at_rest ? "Connected · At rest" : "Connected · Away from rest") : "Disconnected";
+    const text = arms[label] ? (arms[label].holding ? (arms[label].at_rest ? "Holding torque · At rest" : "Holding torque · Away from rest") : "Connected · Torque hold not verified") : "Disconnected";
     if (indicator.textContent !== text) indicator.textContent = text;
   }
   updateControls();
@@ -868,6 +868,11 @@ function createArmCards(label, data) {
     previewStatus.textContent = "Preview updated from the arm. Run your program from this pose.";
     armStatus.textContent = "Read all six joints and updated the 3D starting pose.";
   });
+  armAction("hold-pose", async () => {
+    if (!await confirmAction(`Hold the current pose of ${armName()}? Keep the arm supported while current encoder goals are written, checked, and torque is enabled on all six motors. Torque can settle the arm. Remove supports from the movement path only after hold is verified.`, "Enable holding torque")) return;
+    connected(await armApi("hold-pose", {confirmed: true}));
+    armStatus.textContent = "Holding torque verified on all six motors. Check the arm holds its pose, then clear supports from the full test path before saving rest or moving.";
+  });
   armAction("save-rest", async () => {
     if (!await confirmAction(`Save the current position of ${armName()} as its rest pose?`)) return;
     connected(await armApi("save-rest"));
@@ -880,8 +885,8 @@ function createArmCards(label, data) {
       armStatus.textContent = "The arm is already at rest.";
       return;
     }
-    const order = plan.joints.map(joint => JOINTS[joint]).join(", ");
-    if (!await confirmAction(`${armName()} will move to its rest pose, one joint at a time: ${order}. Confirm the entire path is clear before continuing.`)) {
+    const order = plan.steps ? plan.steps.map((step, index) => `${index + 1}. ${JOINTS[step.joint]} → ${step.target.toFixed(2)}${step.joint === "gripper" ? "%" : "°"} (raw ${step.raw_target})`).join("\n") : plan.joints.map(joint => JOINTS[joint]).join(", ");
+    if (!await confirmAction(`${armName()} will move to its rest pose, one joint at a time in steps of at most 3° / 3 percentage points:\n${order}\nConfirm the entire path is clear before continuing.`)) {
       armStatus.textContent = "Return to rest cancelled.";
       return;
     }
@@ -889,7 +894,7 @@ function createArmCards(label, data) {
     resetPreview();
     armStatus.textContent = "Returning to rest…";
     try {
-      connected(await armApi("return-rest", {token: plan.token}));
+      connected(await armApi("return-rest", {token: plan.token, confirmed: true}));
       drawScene(liveModels());
       armStatus.textContent = "The arm reached its rest pose. Preview your route again before deployment.";
     } finally {
@@ -1102,6 +1107,21 @@ function createArmCards(label, data) {
   });
 
 
+  get("verification-title").textContent = `Arm ${label} · Setup and test`;
+  const verificationUI = createArmVerificationUI({label, get, api: armApi,
+    setBusy(value) { actionPending = value; updateControls(); },
+    navigate(target) {
+      if (target === "connect" || target === "rest" || target === "hold") {
+        selectView("hardware");
+        get("component-controls").hidden = false;
+        document.getElementById("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
+        get(target === "connect" ? "connect-usb" : target === "hold" ? "hold-pose" : "read-pose").focus();
+      } else {
+        selectView(target === "tuning" ? "settings" : "calibration");
+        get(target === "tuning" ? "tuning-read" : "calibration-title").focus();
+      }
+    }});
+  verificationUI.refresh().catch(error => { get("verification-status").textContent = error.message; });
   const tuningUI = createArmTuningUI({label: armId, get, api: armApi, onSettings: showSettings,
     setBusy(value) { actionPending = value; updateControls(); }});
   for (const trigger of document.querySelectorAll('[id^="' + armId + '-"][data-studio-menu]')) {
@@ -1119,15 +1139,17 @@ function createArmCards(label, data) {
     initialized = armSnapshots[armId];
     const locked = compiling || simulating || moving || calibrating || actionPending || Boolean(currentStep);
     const anyConnected = Object.keys(armSnapshots).length > 0;
-    for (const id of ["connect-usb", "read-pose", "disconnect", "save-rest", "return-rest"]) {
+    for (const id of ["connect-usb", "read-pose", "hold-pose", "disconnect", "save-rest", "return-rest"]) {
       get(id).disabled = locked || (id === "connect-usb" ? Boolean(initialized) || !hostedArm.supportsUSB : !initialized);
     }
     for (const id of ["cal-read", "cal-apply", "cal-start", "cal-default", "cal-use", "cal-save", "cal-archive", "profile-save", "profile-remove"]) {
       get(id).disabled = locked || anyConnected || (id === "cal-apply" && !assignedCalibration());
     }
     tuningUI.sync(locked, Boolean(initialized));
+    verificationUI.sync(locked, Boolean(initialized));
     get("profile-id").disabled = locked;
     for (const joint of Object.keys(JOINTS)) get("direction-" + joint).disabled = locked;
+    get("hold-pose").disabled ||= Boolean(initialized?.holding);
     get("rest-actions").hidden = !initialized && !returningToRest;
     get("stop-rest").hidden = !returningToRest || !initialized;
     get("pose-sample").textContent = initialized ? Object.entries(initialized.pose).map(([key, value]) =>
@@ -1157,7 +1179,7 @@ function showMode() {
     : "One SO-101 arm. Drag or use arrow keys to orbit.");
   get("viewer").setAttribute("aria-label", get("guide-model").getAttribute("aria-label"));
   get("guide-connect-step").textContent = dual ? "Connect A and B. Open Pose and rest." : "Connect A. Open Pose and rest.";
-  get("guide-calibrate-step").textContent = dual ? "Set up each arm and its Files." : "Set up A and its Files.";
+  get("guide-calibrate-step").textContent = dual ? "Name and set up A and B; preview and test each separately." : "Name A, save tuning and rest, then preview and test.";
   get("guide-simulate-step").textContent = dual ? "Use A. and B. keys. Preview and save." : "Use A. keys. Preview and save.";
   get("development-status").hidden = STUDIO_RELEASE.channel !== "dev";
   get("component-B").hidden = !dual;

@@ -185,6 +185,42 @@ def validate_configs(configs):
                 raise ValueError(f"{joint}: invalid gain or output cap.")
             if cal.get("id") != index or cal.get("drive_mode") not in (0, 1) or any(type(cal.get(k)) is not int for k in ("homing_offset", "range_min", "range_max")) or abs(cal["homing_offset"]) > 2047 or not 0 <= cal["range_min"] < cal["range_max"] <= 4095:
                 raise ValueError(f"{joint}: invalid calibration identity.")
+        metadata = config.get("verification")
+        if metadata is not None:
+            import json
+            import math
+            if not isinstance(metadata, dict) or len(json.dumps(metadata, allow_nan=False)) > 8000000:
+                raise ValueError("Invalid or oversized verification metadata.")
+            if "name" in metadata and (not isinstance(metadata["name"], str) or len(metadata["name"]) > 80):
+                raise ValueError("Invalid physical arm name.")
+            settings = metadata.get("settings")
+            if settings is not None:
+                if settings.get("schema_version") != 1 or not settings.get("joints") or len(set(settings["joints"])) != len(settings["joints"]) or any(j not in names for j in settings["joints"]):
+                    raise ValueError("Invalid verification joints.")
+                for key, low, high in (("amplitude", .1, 10), ("tolerance", .1, 5), ("hold_ms", 500, 5000), ("step_size", .1, 5), ("endpoint_inset", 0, 10)):
+                    value = settings.get(key)
+                    if type(value) not in (int, float) or not math.isfinite(value) or not low <= value <= high or (key == "hold_ms" and value != int(value)):
+                        raise ValueError("Invalid verification criteria.")
+                for joint in settings["joints"]:
+                    bounds = settings.get("limits", {}).get(joint)
+                    if not isinstance(bounds, list) or len(bounds) != 2 or any(type(v) not in (int, float) or not math.isfinite(v) for v in bounds) or bounds[0] >= bounds[1]:
+                        raise ValueError("Invalid verification limits.")
+            report = metadata.get("report")
+            if report is not None:
+                if report.get("schema_version") != 1 or report.get("outcome") not in ("completed", "failed", "stopped") or not isinstance(report.get("steps"), list) or len(report["steps"]) > 2048:
+                    raise ValueError("Invalid verification report.")
+                def inspect(node, depth=0):
+                    if depth > 30:
+                        raise ValueError("Nested verification report.")
+                    if isinstance(node, dict):
+                        for key, child in node.items():
+                            if key == "verification":
+                                raise ValueError("Nested verification report.")
+                            inspect(child, depth + 1)
+                    elif isinstance(node, list):
+                        for child in node:
+                            inspect(child, depth + 1)
+                inspect(report)
     return configs
 
 

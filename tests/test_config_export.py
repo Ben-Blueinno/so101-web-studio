@@ -65,6 +65,12 @@ class ExportTest(unittest.TestCase):
     def test_unknown_tuning_is_not_replaced_by_this_arm(self):
         scope={};exec(export_lerobot('def route(robot):\n    robot.send_action({"A.wrist_roll.pos": 0})\n',{}),scope)
         with self.assertRaises(ValueError): scope['configure_arm'](types.SimpleNamespace(is_connected=True,bus=Bus()))
+    def test_verification_round_trip_and_nested_history_rejected(self):
+        config=json.loads(json.dumps(CONFIG))
+        config['verification']={'name':'Bench A','report':{'schema_version':1,'outcome':'failed','steps':[]}}
+        self.assertEqual(self.generated({'A':config})['ARM_CONFIG']['arms']['A']['verification'],config['verification'])
+        config['verification']['report']['configuration']={'verification':{}}
+        with self.assertRaises(ValueError): self.generated({'A':config})
     def test_invalid_gain_rejected_before_export(self):
         config=json.loads(json.dumps(CONFIG));config['motors']['elbow_flex']['i']=999
         with self.assertRaises(ValueError): self.generated({'A':config})

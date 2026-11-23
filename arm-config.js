@@ -34,6 +34,7 @@ function validateArmConfig(input) {
       return [joint, value];
     }));
   }
+  if (input.verification !== undefined) result.verification = validateVerificationMetadata(input.verification);
   return result;
 }
 
@@ -105,4 +106,32 @@ function armConfigSource(source, configurations) {
 function armConfigFromSource(source) {
   const match = source.match(/^# SO101_ARM_CONFIG: (.*)$/m);
   return match ? validateArmBundle(JSON.parse(match[1])) : undefined;
+}
+
+// Metadata never authorizes motion. Imports are historical evidence only.
+function validateVerificationMetadata(value) {
+  const text = JSON.stringify(value);
+  if (!value || typeof value !== "object" || text.length > 8000000) throw new Error("Verification metadata is invalid or too large.");
+  const copy = JSON.parse(text), settings = copy.settings;
+  if (copy.name !== undefined && (typeof copy.name !== "string" || copy.name.length > 80)) throw new Error("Invalid physical arm name.");
+  if (settings) {
+    if (settings.schema_version !== 1 || !Array.isArray(settings.joints) || !settings.joints.length ||
+        new Set(settings.joints).size !== settings.joints.length || settings.joints.some(j => !SERIAL_JOINTS.includes(j))) throw new Error("Invalid verification joints.");
+    for (const [key, min, max] of [["amplitude",0.1,10],["tolerance",0.1,5],["hold_ms",500,5000],["step_size",0.1,5],["endpoint_inset",0,10]]) {
+      if (!Number.isFinite(settings[key]) || settings[key] < min || settings[key] > max || (key === "hold_ms" && !Number.isInteger(settings[key]))) throw new Error("Invalid verification criteria.");
+    }
+    for (const joint of settings.joints) if (!Array.isArray(settings.limits?.[joint]) || settings.limits[joint].length !== 2 || !settings.limits[joint].every(Number.isFinite) || settings.limits[joint][0] >= settings.limits[joint][1]) throw new Error("Invalid verification limits.");
+  }
+  if (copy.report) {
+    if (!["completed","failed","stopped"].includes(copy.report.outcome) || !Array.isArray(copy.report.steps) || copy.report.steps.length > 2048) throw new Error("Invalid verification report.");
+    const inspect = (node, depth = 0) => {
+      if (depth > 30) throw new Error("Nested verification report.");
+      if (node && typeof node === "object") for (const [key, child] of Object.entries(node)) {
+        if (key === "verification") throw new Error("Nested verification report.");
+        inspect(child, depth + 1);
+      }
+    };
+    inspect(copy.report);
+  }
+  return copy;
 }

@@ -37,3 +37,8 @@ test('failed apply restores original tuning and relocks',async()=>{
  const h=hardware(),c=config();c.motors.elbow_flex.i=1;h.setFail();await assert.rejects(ctx.api.applyArmConfig(h.bus,c));
  assert.equal(h.state.motors.elbow_flex.i,0);assert.equal(h.writes.at(-1)[0],55);
 });
+test('verification metadata is detached, bounded and cannot nest report history',()=>{
+ const c=config();c.verification={settings:{schema_version:1,joints:['elbow_flex'],limits:{elbow_flex:[-3,3]},amplitude:3,tolerance:0.5,hold_ms:500,step_size:3,endpoint_inset:0.5},name:'Bench A',report:{schema_version:1,outcome:'failed',steps:[]}};
+ const result=ctx.api.validateArmConfig(c);assert.equal(result.verification.name,'Bench A');c.verification.settings.limits.elbow_flex[0]=-99;assert.equal(result.verification.settings.limits.elbow_flex[0],-3);
+ c.verification.report.configuration={verification:{report:{}}};assert.throws(()=>ctx.api.validateArmConfig(c),/nested/i);
+});
