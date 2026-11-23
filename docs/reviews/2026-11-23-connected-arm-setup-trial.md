@@ -240,3 +240,62 @@ as the new open rest. The open-rest reference and measured preview were
 captured at `/tmp/so101-corrected-calibration-preview.jpg`. The Python route
 remained unchanged. Manual supported open positioning and another fresh
 read are required before Hold/rest preparation or movement testing.
+
+## Supported open-pose read
+
+The user reported holding the arm in the intended rest posture and requested
+a per-motor check against the rendered open reference. The agent read the
+actual pose without enabling Hold, saving rest or moving a motor. All six
+responded under `follower-A-usb-1795427919564.json`: pan 5.32°, lift 2.77°,
+elbow 5.80°, wrist flex 2.99°, wrist roll -0.13°, gripper 39.89%. Pan changed
+slightly from the preceding displayed 5.14°, consistent with a hand-supported
+pose. Studio still reported **Torque hold not verified**.
+
+The measured preview and open reference were captured at
+`/tmp/so101-supported-open-pose.jpg`; Python source was preserved. A match
+within the newly requested ±0.5% reference tolerance has not been claimed.
+The reference mapping and comparison feature are being reviewed separately.
+No saved rest or movement-test result was produced by this read.
+
+## Loading the live midpoint checker
+
+With the arm still supported, the agent disconnected through Robot's support
+confirmation and verified zero connected arms before reloading. DOM script
+URLs confirmed the new `2026.11.23-first-use-alignment-r1` build, including the
+midpoint comparison and live UI modules. No Hold, rest save or movement was
+enabled during this update.
+
+The first automatic test could not obtain a normal USB session. Despite the
+user reporting a selection, the actual tab still showed Browser simulator
+and zero connected arms. A single observed Robot → Connect USB attempt
+returned **No USB port was selected**. The agent stopped retrying and handed
+the complete in-page Connect USB plus native controller-selection sequence
+to the user. This is a browser chooser handoff failure, not a failed motor
+position read or evidence of a servo fault. Live alignment/highlight acceptance
+has not yet been verified on hardware.
+
+## Connected-tab discrepancy and unexpected concurrent operation
+
+After another user report of Connected, the inspected review tab
+`1016288369` still showed zero connected arms and No USB port was selected.
+The agent listed same-platform tabs rather than opening another serial port.
+The recently active local tab `1016288373` was connected to Arm A. Its DOM
+showed **Moving / verifying arm A · 0/48 commands**, with a Stop control and
+shoulder-pan goal 4.79°, measured 4.62°, error 0.18°, drive 2.2%, 7.20 V,
+0 mA and fault zero. This test had not been started by the agent.
+
+The agent warned that it would stop the unexpected run, but its Stop click
+could not find the control: the page changed before the click resolved.
+Therefore **Stop was not confirmed delivered**. A subsequent read showed
+Robot → Holding torque · At rest, a Save rest confirmation dialog open, and
+pose pan 4.79°, lift 2.95°, elbow 4.13°, wrist flex -0.44°, roll -0.13°,
+gripper 39.89%. The preceding status said the current position had been saved
+as rest. These observations indicate concurrent user activity; they do not
+establish the outcome of the observed movement test.
+
+DOM asset URLs in the connected tab confirmed `first-use-alignment-r1`; the
+earlier assumption that it might be an older build was corrected. The agent
+did not accept or dismiss the open Save rest dialog, disconnect, change Hold,
+change gains or command a movement. Screenshot:
+`/tmp/so101-connected-user-tab-state.jpg`. The workflow paused to coordinate
+exclusive control of the connected tab before further read-only acceptance.
