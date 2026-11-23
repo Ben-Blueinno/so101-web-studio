@@ -1,0 +1,189 @@
+"use strict";
+
+function verificationConfiguration(input) {
+  const configuration = validateArmConfig(input);
+  if (!configuration.rest_raw) throw new Error("Save a complete rest pose before verification.");
+  return configuration;
+}
+
+function verificationGeometry(configuration, joint) {
+  const cal = configuration.calibration[joint];
+  const scale = joint === "gripper" ? 100 / (cal.range_max - cal.range_min) : TICK_DEGREES;
+  const origin = joint === "gripper" ? cal.range_min : (cal.range_min + cal.range_max) / 2;
+  return {scale, origin, units: raw => (raw - origin) * scale};
+}
+
+function defaultVerificationSettings(input) {
+  const configuration = verificationConfiguration(input), limits = {};
+  for (const joint of SERIAL_JOINTS) {
+    const cal = configuration.calibration[joint], {units} = verificationGeometry(configuration, joint);
+    const rest = units(configuration.rest_raw[joint]);
+    limits[joint] = [Math.max(units(cal.range_min), rest - 3), Math.min(units(cal.range_max), rest + 3)];
+  }
+  return {schema_version: 1, joints: [...SERIAL_JOINTS], limits, amplitude: 3, tolerance: 0.5,
+    hold_ms: 500, step_size: 3, endpoint_inset: 0.5};
+}
+
+function validateVerificationSettings(input, suppliedConfiguration) {
+  const configuration = verificationConfiguration(suppliedConfiguration);
+  if (!input || input.schema_version !== 1 || !Array.isArray(input.joints) || !input.joints.length ||
+      new Set(input.joints).size !== input.joints.length || input.joints.some(joint => !SERIAL_JOINTS.includes(joint))) {
+    throw new Error("Select at least one unique supported joint for verification.");
+  }
+  const result = {schema_version: 1, joints: [...input.joints], limits: {}};
+  for (const [key, min, max] of [["amplitude", 0.1, 10], ["tolerance", 0.1, 5],
+    ["hold_ms", 500, 5000], ["step_size", 0.1, 5], ["endpoint_inset", 0, 10]]) {
+    const value = input[key];
+    if (!Number.isFinite(value) || value < min || value > max || (key === "hold_ms" && !Number.isInteger(value))) {
+      throw new Error(`${key} must be between ${min} and ${max}.`);
+    }
+    result[key] = value;
+  }
+  for (const joint of result.joints) {
+    const limits = input.limits?.[joint], cal = configuration.calibration[joint];
+    const {units} = verificationGeometry(configuration, joint), rest = units(configuration.rest_raw[joint]);
+    if (!Array.isArray(limits) || limits.length !== 2 || !limits.every(Number.isFinite) || limits[0] >= limits[1] ||
+        limits[0] < units(cal.range_min) || limits[1] > units(cal.range_max) || rest < limits[0] || rest > limits[1]) {
+      throw new Error(`${joint}: working limits must include rest and lie inside calibration.`);
+    }
+    result.limits[joint] = [...limits];
+  }
+  return result;
+}
+
+function verificationCanonical(value) {
+  if (Array.isArray(value)) return value.map(verificationCanonical);
+  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, verificationCanonical(value[key])]));
+  return value;
+}
+
+function verificationFingerprint(input, profileId) {
+  const configuration = verificationConfiguration(input);
+  return JSON.stringify(verificationCanonical({profileId: profileId ?? null, calibration: configuration.calibration,
+    motors: configuration.motors, rest_raw: configuration.rest_raw,
+    directions: configuration.directions ?? Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 1]))}));
+}
+
+function buildVerificationPlan(input, suppliedSettings) {
+  const configuration = verificationConfiguration(input), settings = validateVerificationSettings(suppliedSettings, configuration);
+  const steps = [];
+  let excursion = 0;
+  for (const joint of settings.joints) {
+    const {scale, origin, units} = verificationGeometry(configuration, joint), rest = configuration.rest_raw[joint];
+    const restUnits = units(rest), [lower, upper] = settings.limits[joint];
+    // Round toward the inside of the working limits, without moving the limits themselves.
+    const minRaw = Math.ceil(origin + lower / scale - 1e-9), maxRaw = Math.floor(origin + upper / scale + 1e-9);
+    const bounded = value => Math.max(minRaw, Math.min(maxRaw, Math.round(origin + value / scale)));
+    const low = Math.min(restUnits, lower + settings.endpoint_inset), high = Math.max(restUnits, upper - settings.endpoint_inset);
+    const endpoints = [bounded(low), bounded(high)];
+    const small = [bounded(Math.max(low, restUnits - settings.amplitude)), bounded(Math.min(high, restUnits + settings.amplitude))];
+    const middle = endpoints.map(raw => Math.round((rest + raw) / 2));
+    const seen = new Set([rest]);
+    const maxTicks = Math.floor(settings.step_size / scale + 1e-9);
+    if (maxTicks < 1) throw new Error(`${joint}: step size is smaller than one encoder tick.`);
+    for (const target of [...small, ...middle, ...endpoints]) {
+      if (seen.has(target)) continue;
+      seen.add(target);
+      const id = excursion++;
+      const append = (start, end, phase) => {
+        let raw = start;
+        while (raw !== end) {
+          raw += Math.sign(end - raw) * Math.min(maxTicks, Math.abs(end - raw));
+          steps.push({joint, raw_target: raw, target: units(raw), phase, excursion_id: id,
+            return_boundary: phase === "return" && raw === rest});
+          if (steps.length > 2048) throw new Error("Verification plan exceeds 2048 steps. Reduce limits or increase step size.");
+        }
+      };
+      append(rest, target, "excursion");
+      append(target, rest, "return");
+    }
+  }
+  if (!steps.length) throw new Error("The working limits and inset leave no test movement.");
+  return {schema_version: 1, settings, steps, total_count: steps.length, limits: settings.limits};
+}
+
+async function runVerificationPlan({arm, configuration: input, settings: suppliedSettings, plan: suppliedPlan,
+  stopped = () => false, onWarning = () => {}, onProgress = () => {},
+  delay = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now()}) {
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const configuration = verificationConfiguration(input), settings = validateVerificationSettings(suppliedSettings, configuration);
+  const plan = buildVerificationPlan(configuration, settings);
+  if (JSON.stringify(verificationCanonical(plan)) !== JSON.stringify(verificationCanonical(suppliedPlan))) throw new Error("Preview the current verification plan before running.");
+  const report = {schema_version: 1, algorithm_version: "first-use-v1", configuration: copy(configuration), settings: copy(settings),
+    plan: copy(plan), started_at: now(), ended_at: null, outcome: "failed", steps: [], failed_step: null,
+    unrun_count: plan.total_count, final_pose: null, at_rest: false};
+  const isStopped = () => stopped() || arm.stopped;
+  const readPose = async () => {
+    const pose = await arm.bus.positions();
+    if (SERIAL_JOINTS.some(joint => !Number.isInteger(pose?.[joint]))) throw new Error("Incomplete encoder pose.");
+    arm.validatePositions(pose);
+    arm.current = {...pose};
+    return {...pose};
+  };
+  const errors = (pose, targets) => Object.fromEntries(SERIAL_JOINTS.map(joint =>
+    [joint, Math.abs(pose[joint] - targets[joint]) * arm.scale(joint)]));
+  const atRest = pose => Object.values(errors(pose, configuration.rest_raw)).every(error => error <= settings.tolerance);
+  const requireRest = pose => { if (!atRest(pose)) throw new Error("All six joints must be within the verification tolerance of saved rest."); };
+  let active;
+  try {
+    if (SERIAL_JOINTS.some(joint => arm.rest[joint] !== configuration.rest_raw[joint])) throw new Error("The live saved rest differs from the reviewed configuration.");
+    let pose = await readPose();
+    requireRest(pose);
+    for (let index = 0; index < plan.steps.length; index++) {
+      if (isStopped()) { report.outcome = "stopped"; break; }
+      const step = plan.steps[index];
+      if (index === 0 || step.excursion_id !== plan.steps[index - 1].excursion_id) {
+        pose = await readPose();
+        requireRest(pose);
+      }
+      await onWarning(copy(step), index);
+      if (isStopped()) { report.outcome = "stopped"; break; }
+      await delay(1000);
+      if (isStopped()) { report.outcome = "stopped"; break; }
+      // Use fresh measured positions as the expected start, while retaining rest checks.
+      pose = await readPose();
+      if (index === 0 || step.excursion_id !== plan.steps[index - 1].excursion_id) requireRest(pose);
+      if (SERIAL_JOINTS.some(joint => joint !== step.joint &&
+          Math.abs(pose[joint] - configuration.rest_raw[joint]) * arm.scale(joint) > settings.tolerance)) {
+        throw new Error("A stationary joint left saved rest during the warning.");
+      }
+      active = {index, ...copy(step), started_at: now(), expected_raw: {...pose}, outcome: "failed"};
+      report.steps.push(active);
+      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms});
+      pose = await readPose();
+      active.measured_raw = pose;
+      active.errors = errors(pose, {...configuration.rest_raw, [step.joint]: step.raw_target});
+      if (Object.values(active.errors).some(error => error > settings.tolerance)) throw new Error("A joint did not reach or maintain its reviewed target.");
+      if (step.return_boundary) requireRest(pose);
+      active.snapshot = copy(arm.snapshot());
+      active.ended_at = now();
+      active.outcome = "completed";
+      await onProgress(copy(active), index);
+      active = undefined;
+    }
+    if (report.steps.length === plan.total_count && report.steps.every(step => step.outcome === "completed")) report.outcome = "completed";
+  } catch (error) {
+    report.error = String(error.message ?? error);
+    report.outcome = stopped() ? "stopped" : "failed";
+    if (active) {
+      report.failed_step = active.index;
+      active.error = report.error;
+      active.ended_at = now();
+      active.measured_raw = copy(arm.current);
+      active.errors = errors(arm.current, {...configuration.rest_raw, [active.joint]: active.raw_target});
+      active.snapshot = copy(arm.snapshot());
+    }
+  } finally {
+    try {
+      report.final_pose = await readPose();
+      report.at_rest = atRest(report.final_pose);
+      report.final_snapshot = copy(arm.snapshot());
+    } catch (error) {
+      report.final_read_error = String(error.message ?? error);
+      if (report.outcome === "completed") { report.outcome = "failed"; report.error = report.final_read_error; }
+    }
+    report.ended_at = now();
+    report.unrun_count = plan.total_count - report.steps.length;
+  }
+  return report;
+}
