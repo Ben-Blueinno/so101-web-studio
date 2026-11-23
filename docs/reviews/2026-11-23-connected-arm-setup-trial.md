@@ -117,3 +117,24 @@ inside the calibration confirmation itself; screenshot:
 separate controller selection for the calibration session. The workflow is
 waiting for that native chooser selection before midpoint capture. No
 midpoint has been captured and no ranges have been recorded by this trial.
+
+## Calibration midpoint handoff
+
+On resuming after the user selected the controller, the page had reached
+**Capture midpoint** with the instruction to support the arm and place all six
+joints near the middle of usable travel. This phase follows the calibration
+backend's verified torque-off writes for all six motors. The rendered midpoint
+reference remained visible; current screenshot:
+`/tmp/so101-midpoint-current.jpg`.
+
+The agent did not select Capture midpoint. The workflow is waiting for the
+user to physically match the reference and confirm that midpoint is ready.
+The agent cannot infer manual placement from the continue instruction.
+
+After the user explicitly confirmed **Midpoint ready; capture it**, the agent
+selected Capture midpoint. Capture succeeded and Studio advanced to Save
+range. Initial recorded ranges were 2047–2047 for shoulder pan, shoulder lift,
+elbow flex, wrist flex and gripper. Studio instructed a gentle manual sweep
+through usable travel, skipping wrist roll, followed by a return to a supported
+pose. The agent is waiting for the user's sweep completion before Save range;
+no motor movement was commanded.
