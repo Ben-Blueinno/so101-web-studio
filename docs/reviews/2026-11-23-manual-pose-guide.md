@@ -9,3 +9,5 @@ Calibration shows this reference before starting and while awaiting manual midpo
 The renderer has no serial/API access. Illustrations neither command motion nor prove clearance, valid calibration, or a safe rest. Manual guides retain text instructions if graphics cannot load. Both arm cards use their own guide instances.
 
 Verification: automated tests cover HOME cancellation, reference link geometry, measured support rendering, missing-readback guidance, range instructions, graphics fallback, and the existing first-use cancellation/no-preview-writes flow. Physical workflow evidence is reported separately.
+
+Final checks: all 132 Node tests and 10 Python tests pass. JavaScript syntax and `git diff --check` pass. Independent review found no P1/P2 issues and checked reference geometry, per-arm scoping, render-only behavior, and cache integration. The graphics fallback has an explicit hidden-canvas CSS rule so its text remains visible without an empty canvas.
