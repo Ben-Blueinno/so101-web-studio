@@ -523,3 +523,5 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 .verification-main-actions [hidden] { display: none; }
 @media(max-width: 480px) { .verification-joints > div { grid-template-columns: 1fr; } }
 .verification-main-actions [data-secondary="true"] { background: var(--surface); color: var(--ink); }
+.verification-main-actions { position: sticky; top: .25rem; z-index: 3; padding: .25rem 0; background: var(--panel); }
+@media(pointer: coarse) { .verification-joints label { min-height: 44px; } }

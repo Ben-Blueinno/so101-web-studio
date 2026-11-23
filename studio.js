@@ -1204,7 +1204,6 @@ function showMode() {
     ? "Two SO-101 arms in the XLeRobot layout. Drag or use arrow keys to orbit."
     : "One SO-101 arm. Drag or use arrow keys to orbit.");
   get("viewer").setAttribute("aria-label", get("guide-model").getAttribute("aria-label"));
-  get("guide-connect-step").textContent = dual ? "Connect A and B. Open Pose and rest." : "Connect A. Open Pose and rest.";
   get("guide-calibrate-step").textContent = dual ? "Connect, prepare and test each arm." : "Connect, prepare and test A.";
   get("guide-simulate-step").textContent = dual ? "Use A. and B. keys. Preview and save." : "Use A. keys. Preview and save.";
   get("development-status").hidden = STUDIO_RELEASE.channel !== "dev";

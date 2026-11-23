@@ -41,7 +41,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     for (const [joint, row] of rows) if (row.selected.checked) {
       settings.joints.push(joint);
       settings.limits[joint] = row.limits.map(input => {
-        if (!String(input.value).trim()) throw new Error("Read saved setup before editing test limits.");
+        if (!String(input.value).trim()) throw new Error("Enter both limits for each selected joint in Test options.");
         return Number(input.value);
       });
     }
@@ -74,7 +74,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     prerequisites = value.prerequisites ?? prerequisites;
     currentArm = value.arm ?? currentArm;
     hasSettings = Boolean(value.settings);
-    if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed · showing new small limits. Save setup and preview again. Previous report is historical.";
+    if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed. Review the new small limits, then Preview test. Previous results are historical.";
     if (value.arm?.model_pose && !previewing) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
     if (value.running) {
       const warning = value.warning, progress = value.progress;
@@ -110,12 +110,12 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
       finally { setBusy(false); }
     };
   }
-  action("verification-read", async () => { await refresh(); status.textContent = "Saved setup read · hardware unchanged. Name this arm, then save setup to initialize small limits."; });
+  action("verification-read", async () => { await refresh(); status.textContent = "Saved test options loaded."; });
   action("verification-save", async () => {
     const hasLimits = [...rows.values()].some(row => String(row.limits[0].value).trim());
     const value = await api("verification-save", {name: get("verification-name").value, ...(hasLimits ? {settings: collect()} : {})});
     populate(value); show(value); token = undefined;
-    status.textContent = value.persistence_error ?? "Setup saved · preview the bounded route next.";
+    status.textContent = value.persistence_error ?? "Options saved. Preview the test when ready.";
     get("verification-run").disabled = true;
   });
   async function previewTest() {
@@ -124,7 +124,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     const selected = [...rows].filter(([, row]) => row.selected.checked).map(([joint]) => joint);
     if (!selected.length) throw new Error("Select at least one joint to test.");
     const name = get("verification-name").value;
-    const hasLimits = selected.every(joint => rows.get(joint).limits.every(input => String(input.value).trim()));
+    const hasLimits = selected.some(joint => rows.get(joint).limits.some(input => String(input.value).trim()));
     let value;
     if (!hasLimits) {
       const initialized = await api("verification-save", {name});
@@ -208,15 +208,21 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     }
     for (const id of ["verification-save", "verification-preview"]) {
       get(id).disabled = locked || !ready || (id === "verification-preview" && (!hasSettings || prerequisites.holding === false));
-      get(id).title = id === "verification-preview" && prerequisites.holding === false ? "Support the arm and confirm Hold current pose in Robot first" : !ready ? "Connect USB, read tuning and explicitly save a supported rest pose first" : id === "verification-save" ? "Save physical arm name and test settings" : "Preview movement test in 3D";
+      get(id).title = !ready || prerequisites.holding === false ? "Complete the preparation step above first" : id === "verification-save" ? "Save test options" : "Preview movement test in 3D";
     }
     if (!connected) {
       get("verification-viewer").hidden = true;
       get("verification-empty").hidden = false;
       get("verification-empty").textContent = "Connect USB to read the arm.";
-    } else if (!draw) get("verification-empty").textContent = "Save setup, then play the movement preview.";
-    if (!connected && !running) status.textContent = "Setup needed · connect this arm by USB first.";
-    else if (!ready && !running) status.textContent = "Setup needed · read tuning and explicitly save a supported rest in Robot before saving test settings.";
+    } else if (!draw) get("verification-empty").textContent = "Preview test shows the planned moves here.";
+    if (!running && !previewing) {
+      if (!connected) status.textContent = "Connect your arm’s USB controller to begin.";
+      else if (nextAction === "prepare") status.textContent = "Support the arm, then select Prepare arm. You’ll review holding torque before it is enabled.";
+      else if (nextAction === "save-rest") status.textContent = "Holding is verified. Clear the movement path, then save the current open pose as rest.";
+      else if (nextAction === "tuning") status.textContent = "Review the motor settings before preparing this arm.";
+      else if (nextAction === "rest") status.textContent = "The arm is away from saved rest. Choose a rest pose before testing.";
+      else if (nextAction === "name") status.textContent = "Name this physical arm, then choose the joints to test.";
+    }
     for (const row of rows.values()) {
       row.selected.disabled = locked || !connected;
       for (const input of row.limits) input.disabled = locked || !connected || !hasSettings;

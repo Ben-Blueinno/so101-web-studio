@@ -32,3 +32,11 @@ test('first preview initializes and saves small settings without a separate save
  const save=f.calls.find(c=>c[0]==='verification-save');assert.ok(save);assert.equal(save[1].settings,undefined);
  assert.equal(f.calls.at(-1)[0],'verification-previewed');
 });
+
+test('clearing one custom limit shows an error instead of silently replacing options',async()=>{
+ const f=fixture();await f.ui.refresh();
+ const lower=f.get('verification-body').children[0].children[1].children[0];lower.value='';
+ await f.get('verification-preview').onclick();
+ assert.equal(f.calls.filter(c=>c[0]==='verification-save').length,0);
+ assert.match(f.get('verification-status').textContent,/both limits/i);
+});
