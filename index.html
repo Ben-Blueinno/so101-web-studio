@@ -441,9 +441,21 @@ run_route(robot)</code></pre>
       <button data-field="profile-actions" type="button" class="icon-action" aria-label="Profile actions" aria-haspopup="menu" aria-expanded="false" aria-controls="profile-menu" data-studio-menu><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-more"/></svg></button>
     </div>
     <div data-field="profile-menu" class="studio-dropdown action-menu" role="menu" aria-label="Profile actions" popover="auto">
+      <button data-field="config-import" type="button" role="menuitem" tabindex="-1"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-upload"/></svg><span>Import arm configuration</span></button>
+      <button data-field="config-export" type="button" role="menuitem" tabindex="-1"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-download"/></svg><span>Export arm configuration</span></button>
       <button data-field="profile-remove" type="button" role="menuitem" tabindex="-1"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-trash"/></svg><span>Remove profile</span></button>
     </div>
     <p data-field="settings-status" class="status" role="status"></p>
+    <section class="motor-tuning" aria-label="Motor tuning">
+      <div class="rail"><h3>Motor tuning</h3><div class="actions">
+        <button data-field="tuning-read" type="button" class="icon-action" aria-label="Read motor tuning"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-eye"/></svg></button>
+        <button data-field="tuning-save" type="button" class="icon-action" aria-label="Save motor tuning in browser"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
+        <button data-field="tuning-apply" type="button" class="icon-action primary" aria-label="Review and apply motor tuning"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-check"/></svg></button>
+      </div></div>
+      <p class="status" data-field="tuning-status" role="status">Connect USB and read settings. No tuning defaults are assumed.</p>
+      <div class="tuning-scroll"><table class="tuning-table"><caption>Saved draft · output caps in percent</caption><thead><tr><th scope="col">Motor</th><th scope="col">P</th><th scope="col">I</th><th scope="col">D</th><th scope="col" title="Power-on output cap, percent">Start %</th><th scope="col" title="Active output cap, percent">Active %</th><th scope="col">Hardware P/I/D · caps %</th></tr></thead><tbody data-field="tuning-body"></tbody></table></div>
+      <input data-field="config-file" type="file" accept=".json" hidden>
+    </section>
     <details class="settings-advanced">
       <summary>Advanced settings</summary>
       <p>Set each direction after comparing the physical joint with the 3D model.</p>
@@ -467,15 +479,15 @@ run_route(robot)</code></pre>
 </template>
 <template id="help-program">
   <div data-mode="single"><ol><li>Open Codebook with the side-panel icon. Copy a complete example into the Python editor.</li><li>Every action key names A, such as <code>"A.wrist_roll.pos"</code>. A missing arm name produces an error.</li><li>Select Play to preview and watch the motor highlights. Stop stops the preview.</li><li>Enter a program name and select the save icon. Files contains Saved programs, Import Python or route JSON, Download Python source, and Generate LeRobot function.</li><li>Use the expand icon for more editing space. Preview again after changing code.</li></ol></div>
-  <div data-mode="dual"><ol><li>Open Codebook and copy Move both arms and return to rest into the Python editor.</li><li>Every key starts with A. or B. Put targets for both arms in the same <code>send_action()</code> call for a simultaneous step.</li><li>Select Play and watch both labels and motor highlights. The example records the starting wrist angles and returns to them.</li><li>Name the program and use the save icon. Files → Saved programs reopens a copy; Download Python source keeps the full A/B route.</li><li>Generate LeRobot function exports one named arm per function. Preview after each code change before deploying.</li></ol></div>
+  <div data-mode="dual"><ol><li>Open Codebook and copy Move both arms and return to rest into the Python editor.</li><li>Every key starts with A. or B. Put targets for both arms in the same <code>send_action()</code> call for a simultaneous step.</li><li>Select Play and watch both labels and motor highlights. The example records the starting wrist angles and returns to them.</li><li>Name the program and use the save icon. Files → Saved programs reopens a copy; Download Python source keeps the full A/B route.</li><li>Python downloads include configuration metadata. Generate LeRobot function exports one named arm with an explicit configure_arm setup function; importing it never changes hardware. Preview after each code change before deploying.</li></ol></div>
 </template>
 <template id="help-deployment">
   <div data-mode="single"><ol><li>In Robot, connect A and open Pose and rest. Read its current pose. Use Return to rest first if the route should begin at saved rest.</li><li>Preview the code in Simulation, then select the Prepare deployment icon beside Play in Simulation.</li><li>Targets are sent directly at the servo’s configured speed, which can differ from preview playback. Review A’s targets and full path with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Watch the live 3D pose and position feedback. Stop route stops the run.</li></ol></div>
   <div data-mode="dual"><ol><li>Connect both arms in Robot. Open each Pose and rest panel and read its pose. Return each arm to saved rest first if needed.</li><li>Preview the A/B route, then select the Prepare deployment icon beside Play in Simulation. Check the arm name on every target.</li><li>Direct targets start together, but servo speeds and arrival times can differ from the preview. Review both full paths and the space between arms with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Targets in one call move together. Watch both labels and live feedback; each step finishes before the next begins. Stop route stops both arms.</li></ol></div>
 </template>
 <template id="help-settings">
-  <div data-mode="single"><ol><li>Settings shows A’s profile. Enter its LeRobot ID in the name field.</li><li>The name, save icon, and profile-actions icon stay on one row. Select the save icon to save A.</li><li>Advanced settings holds joint directions. Set them after comparing A’s real motion with the preview.</li><li>The profile-actions menu contains Remove profile and asks for confirmation. Calibration files are managed in Calibration.</li></ol></div>
-  <div data-mode="dual"><ol><li>A’s Settings card is above B’s. Edit each arm’s LeRobot ID and Advanced settings in its own card.</li><li>Each name field has its own save icon and profile-actions icon on the same row. Save each profile separately.</li><li>The profile-actions menu contains Remove profile and confirms the arm’s name before removal.</li><li>Each arm keeps its own calibration-file assignment and rest pose. Manage calibration JSON in that arm’s Calibration group.</li></ol></div>
+  <div data-mode="single"><ol><li>Settings shows A’s profile. Enter its LeRobot ID in the name field.</li><li>The name, save icon, and profile-actions icon stay on one row. Select the save icon to save A.</li><li>Advanced settings holds joint directions. Set them after comparing A’s real motion with the preview.</li><li>Motor tuning shows saved and hardware P/I/D gains and output caps. Read uses USB without moving. Save keeps a browser copy. Apply shows changes and requires torque off. The profile menu imports/exports configurations and removes profiles. Calibration files stay in Calibration.</li></ol></div>
+  <div data-mode="dual"><ol><li>A’s Settings card is above B’s. Edit each arm’s LeRobot ID and Advanced settings in its own card.</li><li>Each name field has its own save icon and profile-actions icon on the same row. Save each profile separately.</li><li>Each arm has its own six-motor tuning table. Read compares hardware; save keeps that arm’s draft. Apply requires torque off and a confirmation. The profile menu imports/exports arm configurations and removes profiles.</li><li>Each arm keeps its own calibration-file assignment and rest pose. Manage calibration JSON in that arm’s Calibration group.</li></ol></div>
 </template>
 <template id="help-calibration-files">
   <div data-mode="single"><ol><li>A’s file editor is grouped with its calibration controls. Enter a file name beside the save icon and Files button.</li><li>Files → Import JSON loads A’s existing file; New calibration file clears A’s editor for a new copy. Select the save icon to store it in this browser.</li><li>Files → Saved calibrations opens a chooser. Select a file and use the eye icon to open it.</li><li>Files → Use for arm A assigns the selected file. Calibration actions → Restore saved calibration writes it to A.</li><li>Files → Archive selected file asks for confirmation. Clear its assignment first if it is still in use.</li></ol></div>
@@ -528,7 +540,7 @@ run_route(robot)</code></pre>
 </main>
 <footer class="studio-footer">
   <div class="studio-footer-inner">
-    <p>SO-101 Web Studio <span class="studio-version">v2026.11.20</span> <span id="development-status" class="stage-status" hidden>Development preview</span></p>
+    <p>SO-101 Web Studio <span class="studio-version">v2026.11.23-dev</span> <span id="development-status" class="stage-status" hidden>Development preview</span></p>
     <ul aria-label="Third-party credits and licenses">
       <li><a href="LICENSE-so101-ros2.txt">SO-101 ROS 2 model</a></li>
       <li><a href="LICENSE-meshes.txt">Mesh license</a></li>
@@ -539,14 +551,16 @@ run_route(robot)</code></pre>
 <script src="so101-tabletop-model.js?v=20261118-simultaneous"></script>
 <script src="so101-route-settings.js?v=20261118-simultaneous"></script>
 <script src="so101-viewer.js?v=mode-workspaces"></script>
-<script src="pages-compiler.js?v=independent-cards"></script>
+<script src="pages-compiler.js?v=arm-tuning"></script>
 <script src="pages-serial.js?v=2026.11.20-direct-targets"></script>
-<script src="pages-arm.js?v=release-stages"></script>
+<script src="arm-config.js?v=2026.11.23"></script>
+<script src="pages-arm.js?v=arm-tuning"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
 <script src="python-editor.js?v=independent-cards"></script>
 <script src="codebook.js?v=independent-cards"></script>
 <script src="studio-dropdowns.js?v=control-row"></script>
-<script src="studio.js?v=direct-targets"></script>
+<script src="studio-arm-config.js?v=2026.11.23"></script>
+<script src="studio.js?v=arm-tuning"></script>
 </html>

@@ -464,3 +464,18 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 .profile-toolbar { flex-wrap: nowrap; }
 .profile-toolbar input { flex: 1 1 auto; min-width: 0; }
 .profile-toolbar .icon-action { flex: none; }
+
+.motor-tuning { margin-top: 1.2rem; border-top: 1px solid var(--control-edge); padding-top: 1rem; }
+.motor-tuning h3 { margin: 0; font-size: 1rem; }
+.tuning-scroll { overflow-x: auto; }
+.tuning-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
+.tuning-table caption { text-align: left; color: var(--muted); padding: .4rem 0; }
+.tuning-table th, .tuning-table td { padding: .35rem .25rem; border-bottom: 1px solid var(--control-edge); text-align: left; }
+.tuning-table th[scope="row"] { font-weight: 500; min-width: 6.5rem; }
+.tuning-table input { width: 4.1rem; min-width: 0; padding: .4rem; font: inherit; font-variant-numeric: tabular-nums; }
+.tuning-table td:last-child { min-width: 9rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.tuning-table input::-webkit-inner-spin-button { -webkit-appearance: none; }
+@media (max-width: 600px) {
+  .tuning-table input { width: 3.1rem; }
+  .tuning-table { font-size: .75rem; }
+}

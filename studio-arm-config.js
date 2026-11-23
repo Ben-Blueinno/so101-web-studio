@@ -1,0 +1,156 @@
+"use strict";
+
+function downloadArmJSON(value, filename) {
+  const url = URL.createObjectURL(new Blob([JSON.stringify(value, null, 2) + "\n"], {type: "application/json"}));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function createArmTuningUI({label, get, api, onSettings, setBusy}) {
+  const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
+  let draft, measured, dirty = false;
+  const copy = value => value ? JSON.parse(JSON.stringify(value)) : undefined;
+  const fields = ["p", "i", "d", "power_on_cap", "active_cap"];
+  for (const joint of SERIAL_JOINTS) {
+    const row = document.createElement("tr"), name = document.createElement("th");
+    name.scope = "row";
+    name.textContent = JOINTS[joint];
+    row.append(name);
+    for (const field of fields) {
+      const cell = document.createElement("td"), input = document.createElement("input");
+      const cap = field.endsWith("cap");
+      input.type = "number";
+      input.min = "0";
+      input.max = cap ? "100" : "254";
+      input.step = cap ? "0.1" : "1";
+      input.placeholder = "—";
+      input.setAttribute("aria-label", `Arm ${label} ${JOINTS[joint]} ${field.replaceAll("_", " ")}${cap ? " percent" : ""}`);
+      input.oninput = () => { dirty = true; status.textContent = "Edited draft · save in browser or review before applying to hardware."; };
+      inputs.set(joint + "." + field, input);
+      cell.append(input);
+      row.append(cell);
+    }
+    const actual = document.createElement("td");
+    actual.textContent = "Not read";
+    hardware.set(joint, actual);
+    row.append(actual);
+    get("tuning-body").append(row);
+  }
+  for (const [id, name] of [["tuning-read", "Read motor tuning"], ["tuning-save", "Save motor tuning in browser"], ["tuning-apply", "Review and apply motor tuning"]]) {
+    get(id).setAttribute("aria-label", `Arm ${label} · ${name}`);
+    get(id).title = name;
+  }
+  function populate() {
+    for (const joint of SERIAL_JOINTS) {
+      for (const field of fields) inputs.get(joint + "." + field).value = draft ? draft.motors[joint][field] / (field.endsWith("cap") ? 10 : 1) : "";
+      const m = measured?.motors[joint];
+      hardware.get(joint).textContent = m ? `${m.p}/${m.i}/${m.d} · ${m.power_on_cap / 10}/${m.active_cap / 10}%` : "Not read";
+    }
+  }
+  function collect() {
+    if (!draft) throw new Error("Read this arm or import its configuration first. No default tuning is assumed.");
+    const result = copy(draft);
+    for (const joint of SERIAL_JOINTS) for (const field of fields) {
+      const input = inputs.get(joint + "." + field);
+      if (!input.value || !input.validity.valid) throw new Error(`${JOINTS[joint]}: enter a valid ${field.replaceAll("_", " ")}.`);
+      result.motors[joint][field] = Number(input.value) * (field.endsWith("cap") ? 10 : 1);
+      result.motors[joint][field] = Math.round(result.motors[joint][field] * 1e6) / 1e6;
+    }
+    return validateArmConfig(result);
+  }
+  function action(id, fn) {
+    get(id).onclick = async () => {
+      setBusy(true);
+      try { await fn(); } catch (error) { status.textContent = error.message; }
+      finally { setBusy(false); }
+    };
+  }
+  action("tuning-read", async () => {
+    const result = await api("config-read");
+    measured = copy(result.configuration);
+    draft ??= copy(measured);
+    if (!dirty) populate();
+    status.textContent = dirty ? "Hardware refreshed · edited draft retained." : "Hardware read · no settings changed. Save keeps a browser copy.";
+    onSettings(result);
+  });
+  action("tuning-save", async () => {
+    const configuration = collect();
+    const result = await api("config-save", {configuration});
+    dirty = false;
+    draft = copy(configuration);
+    onSettings(result);
+    status.textContent = "Saved in browser · hardware unchanged.";
+  });
+  action("tuning-apply", async () => {
+    const configuration = collect();
+    const result = await api("config-read");
+    measured = copy(result.configuration);
+    const changes = SERIAL_JOINTS.flatMap(joint => fields.filter(field => measured.motors[joint][field] !== configuration.motors[joint][field]).map(field => {
+      const cap = field.endsWith("cap"), divisor = cap ? 10 : 1;
+      return `${JOINTS[joint]} ${field.replaceAll("_", " ")}: ${measured.motors[joint][field] / divisor} → ${configuration.motors[joint][field] / divisor}${cap ? "%" : ""}`;
+    }));
+    if (!changes.length) { draft = copy(configuration); status.textContent = "Hardware already matches the draft. No settings written."; populate(); return; }
+    if (!await confirmAction(`Arm ${label} tuning changes:\n${changes.join("\n")}\n\nKeep the arm supported and all torques off. Save these settings on the servos? No movement will be commanded.`, "Apply settings")) return;
+    const applied = await api("config-apply", {configuration, confirmed: true});
+    measured = copy(applied.configuration);
+    draft = copy(configuration);
+    onSettings(applied);
+    populate();
+    status.textContent = "Written and read back · EEPROM locked. Save also keeps an exportable browser copy.";
+  });
+  action("config-export", async () => {
+    const result = await api("export-configurations");
+    const configuration = dirty ? collect() : result.configurations[label] ?? measured;
+    if (!configuration) throw new Error("Read and save motor tuning before exporting this arm.");
+    downloadArmJSON({schema_version: 1, arms: {[label]: validateArmConfig(configuration)}}, `so101-arm-${label.toLowerCase()}-config.json`);
+    status.textContent = "Configuration exported · hardware unchanged.";
+  });
+  get("config-import").onclick = () => get("config-file").click();
+  get("config-file").onchange = async event => {
+    const file = event.target.files[0];
+    event.target.value = "";
+    if (!file) return;
+    setBusy(true);
+    try {
+      if (file.size > 50000) throw new Error("Configuration file is too large.");
+      const bundle = JSON.parse(await file.text());
+      const configurations = validateArmBundle(bundle);
+      if (!configurations[label] || Object.keys(configurations).length !== 1) throw new Error(`Choose a configuration for arm ${label} only.`);
+      const result = await api("config-import", {bundle});
+      dirty = false;
+      draft = copy(configurations[label]);
+      onSettings(result);
+      populate();
+      status.textContent = "Imported to this browser · hardware unchanged. Compare with USB before applying.";
+    } catch (error) { status.textContent = error.message; }
+    finally { setBusy(false); }
+  };
+  return {
+    update(settings) {
+      if (settings.imported_configurations?.includes(label)) {
+        dirty = false;
+        draft = copy(settings.configurations[label]);
+      }
+      measured = copy(settings.measured_configs?.[label] ?? measured);
+      if (measured && status.textContent.startsWith("Connect USB")) status.textContent = "Hardware read · draft is a browser copy. Apply requires torque off.";
+      if (!dirty) draft = copy(settings.configurations?.[label] ?? draft ?? measured);
+      // Do not overwrite edited input values when another card refreshes settings.
+      if (!dirty) populate();
+      else for (const joint of SERIAL_JOINTS) {
+        const m = measured?.motors[joint];
+        hardware.get(joint).textContent = m ? `${m.p}/${m.i}/${m.d} · ${m.power_on_cap / 10}/${m.active_cap / 10}%` : "Not read";
+      }
+    },
+    sync(locked, connected) {
+      get("tuning-read").disabled = locked || !connected;
+      get("tuning-apply").disabled = locked || !connected || !draft;
+      get("tuning-save").disabled = locked || !draft;
+      get("config-import").disabled = locked || connected;
+      get("config-export").disabled = locked;
+      for (const input of inputs.values()) input.disabled = locked || !draft;
+    },
+  };
+}

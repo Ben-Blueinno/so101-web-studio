@@ -642,9 +642,10 @@ function downloadPython(source, filename) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-hook("program-download", () => {
+hook("program-download", async () => {
   const filename = get("program-name").value.replace(/[^\w-]/g, "-") || "my-route";
-  downloadPython(code.value, filename);
+  const {configurations} = await api("export-configurations", {mode: activeMode});
+  downloadPython(armConfigSource(code.value, configurations), filename);
 });
 const exportDialog = get("export-dialog");
 const exportStatus = get("export-status");
@@ -663,7 +664,7 @@ get("generate-function").onclick = async () => {
   get("copy-function").disabled = get("download-function").disabled = true;
   exportDialog.showModal();
   try {
-    const {code: generated} = await api("export-lerobot", {source, label: "A"});
+    const {code: generated} = await api("export-lerobot", {source, label: "A", mode: activeMode});
     if (!isCurrent()) return;
     exportCode.value = generated;
     exportFrame.hidden = false;
@@ -716,6 +717,8 @@ get("program-file").onchange = async event => {
     if (file.size > 20000) throw new Error("This file is too large.");
     let text = await file.text();
     if (/\.json$/i.test(file.name)) text = routeToPython(JSON.parse(text));
+    const configurations = armConfigFromSource(text);
+    if (configurations) await api("config-import", {bundle: {schema_version: 1, arms: configurations}});
     openCode(text, file.name.replace(/\.(py|json)$/i, ""));
   } catch (error) {
     programStatus.textContent = error.message;
@@ -1015,6 +1018,7 @@ function createArmCards(label, data) {
     selectStudioValue(calibrationLibrary, selection || "");
     get("cal-view").disabled = !calibrationLibrary.value;
     showArmSetup();
+    tuningUI.update(data);
   }
   hook("profile-save", async () => {
     const values = Object.fromEntries(Object.entries(profileFields).map(([f, id]) => [f, get(id).value]));
@@ -1098,6 +1102,8 @@ function createArmCards(label, data) {
   });
 
 
+  const tuningUI = createArmTuningUI({label: armId, get, api: armApi, onSettings: showSettings,
+    setBusy(value) { actionPending = value; updateControls(); }});
   for (const trigger of document.querySelectorAll('[id^="' + armId + '-"][data-studio-menu]')) {
     attachStudioDropdown(trigger, document.getElementById(trigger.getAttribute("aria-controls")));
   }
@@ -1119,6 +1125,7 @@ function createArmCards(label, data) {
     for (const id of ["cal-read", "cal-apply", "cal-start", "cal-default", "cal-use", "cal-save", "cal-archive", "profile-save", "profile-remove"]) {
       get(id).disabled = locked || anyConnected || (id === "cal-apply" && !assignedCalibration());
     }
+    tuningUI.sync(locked, Boolean(initialized));
     get("profile-id").disabled = locked;
     for (const joint of Object.keys(JOINTS)) get("direction-" + joint).disabled = locked;
     get("rest-actions").hidden = !initialized && !returningToRest;

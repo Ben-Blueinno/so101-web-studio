@@ -17,6 +17,9 @@ const hostedArm = (() => {
     if (previous) stored = JSON.parse(previous);
   } catch { /* A new profile can still be used for this session. */ }
 
+  stored.configurations ??= {};
+  const measuredConfigs = {};
+
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   const followers = new Map();
   function snapshots() {
@@ -41,7 +44,8 @@ const hostedArm = (() => {
   }
 
   function settings() {
-    return {profiles: stored.profiles, ports: [], files: Object.keys(stored.files).sort()};
+    return {profiles: stored.profiles, ports: [], files: Object.keys(stored.files).sort(),
+            configurations: stored.configurations, measured_configs: measuredConfigs};
   }
 
   async function bridge(action, data = {}) {
@@ -126,12 +130,16 @@ const hostedArm = (() => {
         throw new Error("The servo calibration differs from the selected copy. Check the follower and its calibration file in Calibration.");
       }
       const directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, profile[joint] === "-1" ? -1 : 1]));
+      measuredConfigs[label] = await readArmConfig(bus);
       const arm = new BrowserFollower(bus, label, calibration, directions, await bus.positions());
       arm.validatePositions(arm.current);
       const rest = stored.rests[restKey(arm)];
       if (rest) {
         arm.validatePositions(rest);
         arm.rest = rest;
+      }
+      for (const joint of SERIAL_JOINTS) {
+        if ((await bus.read(SERVO_ID[joint], 55, 1))[0] !== 1) throw new Error("A motor EEPROM is unlocked. Support the arm and power-cycle motor power before reconnecting.");
       }
       followers.set(label, arm);
       follower = arm;
@@ -194,6 +202,7 @@ const hostedArm = (() => {
         labels.add(label);
         angles.push(fixed ?? null);
         const arm = followers.get(label);
+        if (arm?.tuningUnsafe) throw new Error("Disconnect and check motor tuning before preparing another movement.");
         const sign = arm?.directions[joint] ?? (stored.profiles[label][joint] === "-1" ? -1 : 1);
         let model = target;
         if (original.coordinates === "lerobot") {
@@ -371,13 +380,74 @@ const hostedArm = (() => {
     if (failed) throw failed.reason;
   }
 
+  function exportConfigurations(mode) {
+    return Object.fromEntries(["A", "B"].filter(label => label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual"))).flatMap(label => {
+      const config = stored.configurations[label] ?? measuredConfigs[label];
+      if (!config) return [];
+      const arm = followers.get(label);
+      const result = validateArmConfig(config);
+      if (arm && JSON.stringify(result.calibration) === JSON.stringify(arm.calibration)) {
+        result.directions ??= {...arm.directions};
+        const rest = stored.rests[restKey(arm)];
+        if (rest && !result.rest_raw) result.rest_raw = {...rest};
+      }
+      return [[label, result]];
+    }));
+  }
+
   async function dispatch(action, data) {
     if (data.label && data.label !== "A" && !STUDIO_RELEASE.modes.includes("dual")) {
       throw new Error("Two-arm mode is Coming soon in this release.");
     }
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
-    if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source)};
+    if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, exportConfigurations(data.mode))};
+    if (action === "export-configurations") return {configurations: exportConfigurations(data.mode)};
+    if (["config-read", "config-apply"].includes(action)) {
+      if (replay || calibrationSession) throw new Error("Finish the active route or calibration first.");
+      const arm = followers.get(data.label);
+      if (!arm) throw new Error("Connect this arm by USB first.");
+      if (action === "config-apply") {
+        if (!data.confirmed) throw new Error("Review and confirm tuning changes first.");
+        preview = offer = undefined;
+        try {
+          measuredConfigs[data.label] = await applyArmConfig(arm.bus, data.configuration);
+          arm.tuningUnsafe = false;
+        } catch (error) {
+          arm.tuningUnsafe = true;
+          throw error;
+        }
+      } else measuredConfigs[data.label] = await readArmConfig(arm.bus);
+      return {...settings(), configuration: measuredConfigs[data.label]};
+    }
+    if (action === "config-save") {
+      const configuration = validateArmConfig(data.configuration);
+      const profile = stored.profiles[data.label];
+      if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(profile[joint]))) {
+        configuration.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(profile[joint])]));
+      } else delete configuration.directions;
+      const rest = stored.rests[JSON.stringify([data.label, profile.id, configuration.calibration])];
+      if (rest) configuration.rest_raw = {...rest};
+      stored.configurations[data.label] = configuration;
+      save();
+      return settings();
+    }
+    if (action === "config-import") {
+      if (followers.size) throw new Error("Support and disconnect the arms before importing configuration. Import changes browser directions and rest metadata only.");
+      const configurations = validateArmBundle(data.bundle);
+      if (Object.hasOwn(configurations, "B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm configuration is Coming soon in this release.");
+      stored.configurations = {...stored.configurations, ...configurations};
+      for (const [label, configuration] of Object.entries(configurations)) {
+        if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) stored.profiles[label][joint] = String(sign);
+        if (configuration.rest_raw) {
+          const key = JSON.stringify([label, stored.profiles[label].id, configuration.calibration]);
+          stored.rests[key] = {...configuration.rest_raw};
+        }
+      }
+      preview = offer = undefined;
+      save();
+      return {...settings(), imported_configurations: Object.keys(configurations)};
+    }
     if (action === "cal-view") return {text: JSON.stringify(getCalibration(data.name), null, 2)};
     if (["cal-start", "cal-apply", "cal-status", "cal-next", "cal-cancel"].includes(action)) {
       return calibrateUSB(action, data);
@@ -397,11 +467,18 @@ const hostedArm = (() => {
       if (values.calibration_file) getCalibration(values.calibration_file);
       stored.profiles[data.label] = Object.fromEntries(Object.keys(emptyProfile()).map(field =>
         [field, String(values[field] ?? "").trim()]));
+      const config = stored.configurations[data.label];
+      if (config) {
+        if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(stored.profiles[data.label][joint]))) {
+          config.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(stored.profiles[data.label][joint])]));
+        } else delete config.directions;
+      }
       save();
       return settings();
     }
     if (action === "profile-remove") {
       stored.profiles[data.label] = emptyProfile();
+      delete stored.configurations[data.label];
       save();
       return settings();
     }
@@ -499,6 +576,7 @@ const hostedArm = (() => {
       case "read-pose":
       case "save-rest":
       case "prepare-rest":
+        if (action === "prepare-rest" && arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay) throw new Error("Finish or discard the active replay first.");
         arm.current = await arm.bus.positions();
         if (action === "read-pose") {
@@ -507,6 +585,8 @@ const hostedArm = (() => {
         } else if (action === "save-rest") {
           arm.validatePositions(arm.current);
           stored.rests[restKey(arm)] = arm.current;
+          const config = stored.configurations[arm.label];
+          if (config && JSON.stringify(config.calibration) === JSON.stringify(arm.calibration)) config.rest_raw = {...arm.current};
           save();
           arm.rest = arm.current;
           offer = undefined;
@@ -519,6 +599,7 @@ const hostedArm = (() => {
         }
         return arm.snapshot();
       case "return-rest": {
+        if (arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay || !offer || offer.token !== data.token || offer.label !== arm.label) throw new Error("Review the return to rest again.");
         const reviewed = offer;
         offer = preview = undefined;
