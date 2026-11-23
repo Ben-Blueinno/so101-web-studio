@@ -199,7 +199,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     nextAction = !connected ? "connect" : prerequisites.unsafe ? "tuning" : !prerequisites.holding ? "prepare"
       : !prerequisites.saved_rest ? "save-rest" : currentArm?.at_rest === false ? "rest"
       : !get("verification-name").value.trim() ? "name" : "preview";
-    alignment.sync(connected && !locked && !running && !previewing && ["prepare", "save-rest"].includes(nextAction));
+    alignment.sync(connected && !locked && !running && !previewing);
     manualGuide.show(!running && !previewing && ["prepare", "save-rest"].includes(nextAction)
       ? nextAction === "prepare" ? "open" : "support" : null, currentArm?.model_pose);
     const labels = {connect: "Connect USB", tuning: "Review motor settings", prepare: "Prepare arm",
