@@ -30,7 +30,11 @@ limits are different facts and must remain distinct.
 3. Read and save P/I/D and power-on/active caps. Applying tuning remains an explicit
    reviewed operation with all torques off, full readback, rollback and EEPROM lock.
    Never copy another arm's tuning or automatically increase gains/caps to force a pass.
-4. Read and explicitly save a supported, clear rest pose. Existing rest is never
+4. Provide a separately reviewed Hold current pose initialization action: read a stable
+   pose, write/read back those same holding goals, enable/read back all six torques,
+   and expose verified holding state. Never enable torque automatically on connection
+   or import. Keep physical support until holding is verified, then remove support
+   from movement paths. Read and explicitly save a supported, clear rest pose. Existing rest is never
    overwritten automatically. A stale rest is invalid after calibration changes.
 5. Define first-use test settings: selected joints, working target limits inside
    calibrated limits, small-check amplitude (default 3 degrees; gripper 3 percentage
@@ -89,3 +93,16 @@ P increases have not established a complete fix. Before further tuning, capture
 raw commanded/read-back goals and time-series encoder/drive/speed/voltage feedback
 and compare the actual servo motion configuration with the reference controller.
 Do not label these errors calibration failure or mechanical stops without evidence.
+
+## Evidence and implementation clarification
+
+User subsequently reported bench/support contact during failed elbow/wrist tests.
+Those measurements remain evidence of failed targets, not proof of a PID defect
+or usable mechanical endpoints. No further gain escalation is justified by them.
+The explicit Hold current pose transition addresses the practical gap between
+torque-off calibration/tuning and removing physical support for a movement test.
+
+Primary references reviewed November 23, 2026:
+- https://raw.githubusercontent.com/huggingface/lerobot/main/src/lerobot/robots/so_follower/so_follower.py
+- https://raw.githubusercontent.com/huggingface/lerobot/main/src/lerobot/motors/motors_bus.py
+- https://docs.waveshare.com/Memory_Map_Explanation/ST_Servo_Memory_Map_Explanation
