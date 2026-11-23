@@ -362,7 +362,15 @@ class BrowserFollower {
             axis.bestError = error;
             axis.lastProgress = now;
           }
-          if (now - axis.lastProgress >= 3000 || now - start >= timeout) {
+          // A low-effort integral correction can pause near its target. Keep
+          // observing briefly, without widening arrival tolerance or retrying goals.
+          const feedback = this.bus.feedback?.[joint];
+          const boundedSettling = joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
+            feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 &&
+            feedback.status === 0 && feedback.drive_pct >= 0 && feedback.drive_pct <= 30 &&
+            feedback.current_mA >= 0 && feedback.current_mA < 800 &&
+            feedback.voltage >= 7 && feedback.voltage <= 8 && feedback.temperature < 50;
+          if ((now - axis.lastProgress >= 3000 && !boundedSettling) || now - start >= timeout) {
             throw new Error(`${JOINTS[joint]} did not reach the target. Review the live pose before trying again.`);
           }
         }

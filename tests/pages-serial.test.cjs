@@ -314,3 +314,71 @@ test('a persistent feedback fault still permits measured abort holds for all act
   assert.deepEqual(run.commands.at(-1).values, {elbow_flex: 2000, shoulder_lift: 2000});
   assert.equal(bus.feedback.elbow_flex.status, 32);
 });
+
+test('allows bounded low-effort near-target settling without relaxing arrival accuracy', async () => {
+  const run = controller({targets: {elbow_flex: 2040},
+    onSample({now, pose, exactAt}) {
+      if (exactAt !== undefined) pose.elbow_flex = now < 5500 ? 2034 : 2040;
+      run.arm.bus.feedback = {elbow_flex: {sampled_at: now, drive_pct: 14, current_mA: 100,
+        voltage: 7.3, temperature: 28, status: 0}};
+    },
+  });
+  await run.arm.moveTogether(run.targets, run.expected);
+  assert.ok(run.clock() >= 6000);
+  assert.equal(run.commands.filter(c => c.register === 42).length, 1);
+});
+
+test('near-target settling remains bounded and never accepts a persistent 0.53 degree error', async () => {
+  const run = controller({targets: {elbow_flex: 2040},
+    onSample({now, pose, exactAt}) {
+      if (exactAt !== undefined) pose.elbow_flex = 2034;
+      run.arm.bus.feedback = {elbow_flex: {sampled_at: now, drive_pct: 14, current_mA: 100,
+        voltage: 7.3, temperature: 28, status: 0}};
+    },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach/);
+  assert.ok(run.clock() >= 8000 && run.clock() < 8500);
+});
+
+for (const [name, feedback] of Object.entries({
+  highDrive: {drive_pct: 31}, highCurrent: {current_mA: 800}, lowVoltage: {voltage: 6.9}, highVoltage: {voltage: 8.1}, hot: {temperature: 50},
+  fault: {status: 1}, stale: {sampled_at: -1000},
+})) {
+  test(`does not extend near-target settling with ${name} feedback`, async () => {
+    const run = controller({targets: {elbow_flex: 2040},
+      onSample({now, pose, exactAt}) {
+        if (exactAt !== undefined) pose.elbow_flex = 2034;
+        run.arm.bus.feedback = {elbow_flex: {sampled_at: now, drive_pct: 14, current_mA: 100,
+          voltage: 7.3, temperature: 28, status: 0, ...feedback}};
+      },
+    });
+    await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach/);
+    assert.ok(run.clock() >= 3000 && run.clock() < 3500);
+  });
+}
+
+test('Stop still interrupts the extended settling window', async () => {
+  const run = controller({targets: {elbow_flex: 2040},
+    onSample({now, pose, exactAt}) {
+      if (exactAt !== undefined) pose.elbow_flex = 2034;
+      run.arm.bus.feedback = {elbow_flex: {sampled_at: now, drive_pct: 14,
+        current_mA: 100, voltage: 7.3, temperature: 28, status: 0}};
+    },
+    onTick({now, arm}) { if (now >= 4000) arm.stopped = true; },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /Movement stopped/);
+  assert.equal(run.clock(), 4000);
+  assert.equal(run.commands.at(-1).values.elbow_flex, 2034);
+});
+
+test('a larger tracking error retains the three-second stop despite low drive', async () => {
+  const run = controller({targets: {elbow_flex: 2040},
+    onSample({now, pose, exactAt}) {
+      if (exactAt !== undefined) pose.elbow_flex = 2020;
+      run.arm.bus.feedback = {elbow_flex: {sampled_at: now, drive_pct: 14,
+        current_mA: 100, voltage: 7.3, temperature: 28, status: 0}};
+    },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach/);
+  assert.ok(run.clock() >= 3000 && run.clock() < 3500);
+});
