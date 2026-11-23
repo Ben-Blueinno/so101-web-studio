@@ -1,0 +1,119 @@
+# Connected-arm setup trial
+
+Status: in progress; hardware motion has not started in this trial.
+
+## Read-only inspection — 23 November 2026, 17:05 HKT
+
+The test agent claimed the existing local Web Studio Chrome tab at
+`http://127.0.0.1:8769/index.html`. It did not reload the page, disconnect USB,
+change settings, enable torque, or send a movement command.
+
+The tab showed an older first-use interface with separate Connect USB,
+Calibration, Motor tuning, Hold pose and Save rest controls. It had not yet
+loaded the simplified Connect → Prepare → Test interface in the current dev
+checkout.
+
+Observed state:
+
+- Mode: one tabletop follower; Arm A displayed as connected.
+- Robot: **Holding torque · Away from rest**.
+- Assigned calibration: `follower-A-usb-1795422179283.json`.
+- Calibration status: saved to this follower and verified on all six motors.
+  This filename differs from the calibration in the older hardware journal;
+  the discrepancy alone does not establish a calibration fault.
+- Existing historical movement report: failed, 11/48 commands; rest not
+  verified. Shoulder lift measured 8.53° against an 8.00° target (0.53° error).
+  Its recorded peak drive was 18.2%, peak phase current 143 mA, minimum voltage
+  7.10 V, and faults 0. These are historical results, not a new test.
+- Last displayed pose: pan 9.54°, lift 8.62°, elbow 5.89°, wrist flex 1.80°,
+  wrist roll 1.27°, gripper 49.52%.
+
+The agent selected **Read arm A pose** once. The fresh read failed with:
+
+> Servo 3 did not respond. Check arm power, cabling, and the selected USB port.
+
+The displayed angles must therefore be treated as stale. No automatic retry
+or movement followed. Holding torque may still be active despite the failed
+read, so physical support is required before disconnecting or reloading.
+
+The existing Python source was read without editing and retained:
+
+```python
+def route(robot):
+    robot.send_action({"A.wrist_roll.pos": -5})
+    robot.send_action({"A.wrist_roll.pos": 0})
+```
+
+## Pending physical workflow
+
+1. Confirm the arm is physically supported before disconnecting/reloading the
+   rendered manual-pose guide.
+2. Restore healthy USB communication and obtain a fresh six-joint pose and
+   calibration readback. Do not treat the historical UI state as live evidence.
+3. If performing a new calibration, have the user match the rendered midpoint
+   and sweep the required joints by hand with torque off. The agent cannot
+   perform these manual actions or infer completion without confirmation.
+4. Read back and verify calibration, then prepare an open posture away from
+   the bench/support, review Hold current pose, and explicitly save the new
+   clear rest pose.
+5. Preview small one-joint tests, warn before movement, monitor actual encoder
+   feedback, and verify each return to rest before the next joint. Preserve
+   the 0.5°/500 ms criteria unless the user explicitly changes them.
+6. Expand the reviewed working limits progressively only after small tests
+   pass. A complete workspace or mechanical-endpoint test has not been run.
+   Stop on failed tracking, unexpected drift, contact, fault or communication
+   loss. Previous bench/support contact is not evidence for increasing gains.
+
+No physical calibration, new rest capture, movement, gain change, or full-range
+verification has been completed by this trial so far.
+
+## Supported disconnect
+
+After the user confirmed **Arm supported; disconnect and update**, the agent
+used Robot → Disconnect arm A and accepted the support reminder. Studio
+reported **Browser simulator**, **0 of 1 connected**, and **Disconnected**.
+The previous Servo 3 error remained displayed. The UI confirms the connection
+was released, but it does not provide fresh torque-register evidence; keep the
+arm supported. The agent did not reload pending completion of the new guide.
+
+## Rendered guide and updated connection entry
+
+After the parent confirmed the guide was ready, the agent reloaded the
+supported, disconnected tab. Calibration now showed the simplified
+Connect → Prepare → Test interface and a rendered **Midpoint reference · place
+by hand**. The model visibly has an upright upper arm, level forearm pointing
+away from the base, and partly open gripper. The caption distinguishes this
+reference from measured feedback and from a movement command, asks for torque
+off and support, and cautions against forcing a joint or copying angles from
+an old calibration.
+
+The guide was visually inspected at the default desktop viewport and a
+390 × 844 mobile viewport. The mobile document width was 375 px within the
+390 px viewport; the guide and caption remained visible without horizontal
+overflow. The temporary viewport override was reset afterward.
+
+Screenshots: `/tmp/so101-midpoint-guide.jpg` and
+`/tmp/so101-midpoint-guide-mobile.jpg`.
+
+The agent then selected Setup and test → Connect USB. The page remained at
+Browser simulator with the connect control busy, pending the user's native
+Chrome USB serial chooser selection. The agent cannot select the controller
+through the page DOM. No calibration write, Hold or movement was sent.
+
+## Healthy reconnect and calibration preparation
+
+The user selected the controller. Studio connected Arm A with **Torque hold
+not verified**. A fresh Read arm A pose succeeded: **Read all six joints and
+updated the 3D starting pose**. It showed pan 9.54°, lift 8.62°, elbow 5.80°,
+wrist flex 1.80°, roll 1.27°, gripper 49.52%. The previous single Servo 3 timeout
+did not recur during this fresh read. No holding torque was enabled by the
+agent.
+
+With the user's support confirmation still in effect, the agent warned about
+connection release, disconnected through Robot's support confirmation, and
+opened Calibration → Calibrate new. The rendered midpoint model was visible
+inside the calibration confirmation itself; screenshot:
+`/tmp/so101-midpoint-dialog.jpg`. After Start calibration, Chrome required a
+separate controller selection for the calibration session. The workflow is
+waiting for that native chooser selection before midpoint capture. No
+midpoint has been captured and no ranges have been recorded by this trial.
