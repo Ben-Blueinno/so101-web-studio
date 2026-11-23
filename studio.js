@@ -42,11 +42,14 @@ function hook(id, fn, status = programStatus) {
   };
 }
 
-function confirmAction(message, buttonText = "Continue") {
+let confirmationPoseGuide;
+function confirmAction(message, buttonText = "Continue", poseGuide) {
   const dialog = get("confirm-dialog");
   dialog.returnValue = "";
   dialog.querySelector('button[value="confirm"]').textContent = buttonText;
   get("confirm-message").textContent = message;
+  confirmationPoseGuide ??= createManualPoseGuide(get, "confirm-pose");
+  confirmationPoseGuide.show(poseGuide?.kind, poseGuide?.pose);
   return new Promise(resolve => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), {once: true});
     dialog.showModal();
@@ -838,6 +841,8 @@ function createArmCards(label, data) {
   const armStatus = get("arm-status"), calStatusMessage = get("cal-status-message");
   const settingsStatus = get("settings-status"), calibrationLibrary = get("cal-library");
   const armApi = (action, data = {}) => api(action, {...data, label: armId});
+  const calibrationPoseGuide = createManualPoseGuide(get, "cal-pose");
+  calibrationPoseGuide.show("midpoint");
   const armName = () => activeMode === "dual" ? (armId === "A" ? "Right arm · A" : "Left arm · B") : "Arm A";
   function hook(id, fn, status = armStatus) {
     get(id).onclick = async () => {
@@ -870,12 +875,12 @@ function createArmCards(label, data) {
     armStatus.textContent = "Read all six joints and updated the 3D starting pose.";
   });
   armAction("hold-pose", async () => {
-    if (!await confirmAction(`Hold the current pose of ${armName()}? Keep the arm supported while current encoder goals are written, checked, and torque is enabled on all six motors. Torque can settle the arm. Remove supports from the movement path only after hold is verified.`, "Enable holding torque")) return;
+    if (!await confirmAction(`Hold the current pose of ${armName()}? Keep the arm supported while current encoder goals are written, checked, and torque is enabled on all six motors. Torque can settle the arm. Remove supports from the movement path only after hold is verified.`, "Enable holding torque", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     connected(await armApi("hold-pose", {confirmed: true}));
     armStatus.textContent = "Holding torque verified on all six motors. Check the arm holds its pose, then clear supports from the full test path before saving rest or moving.";
   });
   armAction("save-rest", async () => {
-    if (!await confirmAction(`Save the current position of ${armName()} as its rest pose?`)) return;
+    if (!await confirmAction(`Save the current position of ${armName()} as its rest pose?`, "Save rest", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     connected(await armApi("save-rest"));
     armStatus.textContent = "Saved the current position as rest for this follower.";
   });
@@ -907,7 +912,7 @@ function createArmCards(label, data) {
     armStatus.textContent = "Stop requested.";
   }, armStatus);
   armAction("disconnect", async () => {
-    if (!await confirmAction(`Support ${armName()} before disconnecting. Continue?`)) return;
+    if (!await confirmAction(`Support ${armName()} before disconnecting. Continue?`, "Disconnect", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     const result = await armApi("disconnect");
     if (result?.arms) acceptArms(result.arms);
     else connected();
@@ -925,11 +930,11 @@ function createArmCards(label, data) {
     get("cal-text").focus();
   }, calStatusMessage);
   armAction("cal-apply", async () => {
-    if (!await confirmAction(`Restore the assigned calibration file to ${armName()}? Support this arm before continuing because torque will be released.`)) return;
+    if (!await confirmAction(`Restore the assigned calibration file to ${armName()}? Support this arm before continuing because torque will be released.`, "Restore calibration", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     calStatusMessage.textContent = (await armApi("cal-apply", {...armLabel(), confirmed: true})).message;
   }, calStatusMessage);
   armAction("cal-start", async () => {
-    if (!await confirmAction(`Calibrate ${armName()}? Support this arm. Calibration releases torque and requires moving its joints by hand.`)) return;
+    if (!await confirmAction(`Calibrate ${armName()}? Support this arm. Calibration releases torque and requires moving its joints by hand. Match the midpoint reference after torque is off.`, "Start calibration", {kind: "midpoint"})) return;
     await armApi("cal-start", {...armLabel(), confirmed: true});
     calibrating = true;
     updateControls();
@@ -948,6 +953,7 @@ function createArmCards(label, data) {
     try {
       const {phase, message, sample, file} = await armApi("cal-status");
       calStatusMessage.textContent = message;
+      calibrationPoseGuide.show(["midpoint", "range"].includes(phase) ? phase : null);
       get("arm-sample").textContent = sample;
       calibrating = !["done", "error", "idle"].includes(phase);
       get("cal-controls").hidden = !calibrating;
@@ -1117,14 +1123,14 @@ function createArmCards(label, data) {
       if (target === "prepare") {
         const result = await armApi("config-read");
         showSettings(await armApi("config-save", {configuration: result.configuration}));
-        if (!await confirmAction(`Support Arm ${label}. Enable holding torque at its current position? Keep supporting it until hold is verified, then remove supports from the movement path.`, "Hold current pose")) return;
+        if (!await confirmAction(`Support Arm ${label}. Enable holding torque at its current position? Keep supporting it until hold is verified, then remove supports from the movement path.`, "Hold current pose", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
         connected(await armApi("hold-pose", {confirmed: true}));
         resetPreview();
         return;
       }
       if (target === "save-rest") {
         connected(await armApi("read-pose"));
-        if (!await confirmAction(`Save Arm ${label}'s current open pose as rest? The arm must hold this pose with the bench and supports clear of the movement path.`, "Save rest")) return;
+        if (!await confirmAction(`Save Arm ${label}'s current open pose as rest? The arm must hold this pose with the bench and supports clear of the movement path.`, "Save rest", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
         connected(await armApi("save-rest"));
         resetPreview();
         return;

@@ -101,6 +101,7 @@ test('fake-bus UI preview, confirmation and report preserve the Python program',
  const f=fixture(),buses=simulate(f);await ready(f);buses.forEach(b=>b.writes.length=0);
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,append(){},setAttribute(){},validity:{valid:true}}),nodes=new Map();
  f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
+ vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.makeVerificationUI=createArmVerificationUI;',f.ctx);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};const ui=f.ctx.makeVerificationUI({label:'A',get,api:(action,data)=>f.api.request(action,{...data,label:'A'}),setBusy(){},navigate(){}});
  await ui.refresh();await get('verification-preview').onclick();assert.equal(get('verification-run').disabled,false);assert.ok(frames.length>1);assert.equal(buses[0].writes.length,0);

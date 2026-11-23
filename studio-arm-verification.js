@@ -3,6 +3,7 @@
 function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) {
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
+  const manualGuide = createManualPoseGuide(get, "verification-pose");
   const fields = ["amplitude", "tolerance", "hold_ms", "step_size", "endpoint_inset"];
   let nextAction = "connect", currentArm, previewing = false;
   function invalidate() {
@@ -194,6 +195,8 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     nextAction = !connected ? "connect" : prerequisites.unsafe ? "tuning" : !prerequisites.holding ? "prepare"
       : !prerequisites.saved_rest ? "save-rest" : currentArm?.at_rest === false ? "rest"
       : !get("verification-name").value.trim() ? "name" : "preview";
+    manualGuide.show(!running && !previewing && ["prepare", "save-rest"].includes(nextAction)
+      ? nextAction === "prepare" ? "open" : "support" : null, currentArm?.model_pose);
     const labels = {connect: "Connect USB", tuning: "Review motor settings", prepare: "Prepare arm",
       "save-rest": "Save rest pose", rest: "Choose rest pose", name: "Name arm", preview: "Preview test"};
     get("verification-next").textContent = labels[nextAction];
