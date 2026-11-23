@@ -1,14 +1,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
-function fixture(){
+function fixture(options={}){
  const nodes=new Map(), calls=[],frames=[];let confirmed=true;
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,children:[],append(...n){this.children.push(...n);},setAttribute(){},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const settings={schema_version:1,joints,limits:Object.fromEntries(joints.map(j=>[j,[-3,3]])),amplitude:3,tolerance:.5,hold_ms:500,step_size:3,endpoint_inset:.5};
  const ctx=vm.createContext({SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},SO101_MODEL:{},createViewer:()=>pose=>frames.push(pose),setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
- const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};return {name:'Bench A',settings,running:false,current:false};};
- const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(){}});
+ const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding:true},arm:{at_rest:true}};};
+ const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
  return {get,ui,calls,frames,cancelConfirm:()=>confirmed=false};
 }
 test('preview renders reviewed poses before backend preview completion and confirmation runs once',async()=>{
@@ -21,4 +21,14 @@ test('cancelled confirmation sends no run; editing a criterion requires preview 
 });
 test('disconnected setup disables prerequisites and shows clear next action',async()=>{
  const f=fixture();f.ui.sync(false,false);assert.equal(f.get('verification-save').disabled,true);assert.equal(f.get('verification-preview').disabled,true);assert.equal(f.get('verification-name').disabled,true);assert.match(f.get('verification-status').textContent,/connect/i);
+});
+test('one next action connects first, then previews when preparation is complete',async()=>{
+ const f=fixture();f.ui.sync(false,false);assert.equal(f.get('verification-next').textContent,'Connect USB');
+ await f.get('verification-next').onclick();assert.ok(f.calls.some(c=>c[0]==='prepare'&&c[1]==='connect'));
+ await f.ui.refresh();f.ui.sync(false,true);assert.equal(f.get('verification-next').textContent,'Preview test');
+});
+test('first preview initializes and saves small settings without a separate save click',async()=>{
+ const f=fixture({empty:true});await f.ui.refresh();await f.get('verification-preview').onclick();
+ const save=f.calls.find(c=>c[0]==='verification-save');assert.ok(save);assert.equal(save[1].settings,undefined);
+ assert.equal(f.calls.at(-1)[0],'verification-previewed');
 });

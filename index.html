@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.11.23-first-use-r3">
+<link rel="stylesheet" href="studio.css?v=2026.11.23-first-use-simple-r1">
 <link rel="stylesheet" href="studio-editor.css?v=export-editor">
 <link rel="stylesheet" href="codebook.css?v=independent-cards">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
@@ -383,17 +383,15 @@ run_route(robot)</code></pre>
 <template id="arm-calibration-template">
   <section class="panel verification-card" aria-labelledby="verification-title">
     <div class="rail"><h2 data-field="verification-title">Setup and test</h2><button type="button" class="icon-action card-help" data-help-view="verification" aria-label="Help with setup and movement test" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
-    <p>Complete setup in order, then preview and supervise the movement test.</p>
-    <ol class="verification-links">
-      <li><button type="button" data-field="verification-link-connect">Connect USB</button></li>
-      <li><button type="button" data-field="verification-link-calibration">Calibration</button></li>
-      <li><button type="button" data-field="verification-link-tuning">Motor tuning</button></li>
-      <li><button type="button" data-field="verification-link-hold">Hold pose</button></li>
-      <li><button type="button" data-field="verification-link-rest">Save rest</button></li>
+    <ol class="verification-steps" aria-label="Arm setup progress">
+      <li data-field="verification-step-connect">1 · Connect</li>
+      <li data-field="verification-step-prepare">2 · Prepare</li>
+      <li data-field="verification-step-test">3 · Test</li>
     </ol>
-    <label class="verification-name">Physical arm name <input data-field="verification-name" maxlength="80" placeholder="e.g. Right bench arm" autocomplete="off"></label>
-    <p class="muted">Use a name you can recognize on the physical arm.</p>
+    <label class="verification-name">Arm name <input data-field="verification-name" maxlength="80" placeholder="e.g. Right bench arm" autocomplete="off"></label>
     <div class="verification-workspace"><div class="verification-settings">
+    <fieldset class="verification-joints"><legend>Joints to test</legend><div data-field="verification-joints"></div></fieldset>
+    <details class="verification-advanced"><summary>Test options</summary>
     <div class="table-scroll"><table class="verification-limits"><thead><tr><th scope="col">Test joint</th><th scope="col">Lower ° / %</th><th scope="col">Upper ° / %</th></tr></thead><tbody data-field="verification-body"></tbody></table></div>
     <details><summary>Movement and verification criteria</summary><div class="verification-criteria">
       <label>Small check ° / %<input type="number" data-field="verification-amplitude" min="0.1" max="10" step="any" value="3"></label>
@@ -402,20 +400,34 @@ run_route(robot)</code></pre>
       <label>Maximum step ° / %<input type="number" data-field="verification-step_size" min="0.1" max="5" step="any" value="3"></label>
       <label>Endpoint inset ° / %<input type="number" data-field="verification-endpoint_inset" min="0" max="10" step="any" value="0.5"></label>
     </div></details>
+    <div class="actions verification-secondary">
+      <button type="button" class="icon-action" data-field="verification-read" title="Reload saved test options" aria-label="Read saved setup"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-eye"/></svg></button>
+      <button type="button" class="icon-action" data-field="verification-save" title="Save test options" aria-label="Save physical arm name and test settings"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
+    </div></details>
+    <details class="verification-advanced"><summary>Calibration and motor settings</summary>
+      <div class="verification-links">
+        <button type="button" data-field="verification-link-connect">USB connection</button>
+        <button type="button" data-field="verification-link-calibration">Calibrate or restore</button>
+        <button type="button" data-field="verification-link-tuning">Motor tuning</button>
+        <button type="button" data-field="verification-link-hold">Hold pose</button>
+        <button type="button" data-field="verification-link-rest">Pose and rest</button>
+      </div>
+    </details>
     </div><div class="verification-preview-panel">
-    <div class="actions">
-      <button type="button" class="icon-action" data-field="verification-read" title="Read saved setup" aria-label="Read saved setup"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-eye"/></svg></button>
-      <button type="button" class="icon-action" data-field="verification-save" title="Save physical arm name and test settings" aria-label="Save physical arm name and test settings"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
-      <button type="button" class="icon-action primary" data-field="verification-preview" title="Preview movement test in 3D" aria-label="Preview movement test in 3D"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-play"/></svg></button>
-      <button type="button" class="icon-action" data-field="verification-run" title="Confirm and run supervised movement test" aria-label="Confirm and run supervised movement test" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-check"/></svg></button>
-      <button type="button" class="icon-action danger" data-field="verification-stop" title="Stop movement test or preview" aria-label="Stop movement test or preview" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-stop"/></svg></button>
-      <button type="button" class="icon-action" data-field="verification-export" title="Export movement report JSON" aria-label="Export movement report JSON" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-download"/></svg></button>
+    <div class="actions verification-main-actions">
+      <button type="button" class="primary" data-field="verification-next">Connect USB</button>
+      <button type="button" hidden data-field="verification-preview" aria-label="Preview movement test in 3D">Preview test</button>
+      <button type="button" class="primary" data-field="verification-run" aria-label="Confirm and run supervised movement test" hidden disabled>Run test</button>
+      <button type="button" class="danger" data-field="verification-stop" aria-label="Stop movement test or preview" hidden disabled>Stop</button>
     </div>
-    <p data-field="verification-status" role="status">Setup needed · connect, name this arm, save tuning and rest, then save setup.</p>
+    <p data-field="verification-status" role="status">Connect USB to begin.</p>
     <p data-field="verification-empty" class="verification-empty">Connect USB to read the arm.</p>
     <canvas hidden data-field="verification-viewer" class="verification-viewer" tabindex="0" aria-label="Arm movement test preview. Drag or use arrow keys to orbit."></canvas>
     <p data-field="verification-live" class="verification-live" aria-live="polite">Measured feedback appears here during the supervised test.</p>
-    <p data-field="verification-report" role="status">No movement report yet.</p>
+    <details class="verification-results"><summary>Results</summary>
+      <p data-field="verification-report" role="status">No movement report yet.</p>
+      <button type="button" class="icon-action" data-field="verification-export" title="Download test report" aria-label="Export movement report JSON" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-download"/></svg></button>
+    </details>
     <details><summary>Measured pose and motor feedback</summary><pre data-field="verification-feedback" class="verification-feedback"></pre></details>
     </div></div>
   </section>
@@ -513,7 +525,11 @@ run_route(robot)</code></pre>
   <div data-mode="single"><ol><li>Secure A, connect motor power and USB, and close other apps using its port. Use desktop Chrome or Edge.</li><li>Select Connect USB on Arm A’s card and choose its adapter. For a new arm, use Calibration first.</li><li>Select Pose and rest. The crosshair reads the current pose; the save icon records it as rest; the reset icon returns to rest after a warning.</li><li>The disconnect icon releases the connection. Support A before confirming.</li></ol></div>
   <div data-mode="dual"><ol><li>Secure both arms and connect motor power and a USB data cable for each. Use desktop Chrome or Edge.</li><li>On Right arm · A, select Connect USB and choose A’s adapter. On Left arm · B, choose B’s other adapter.</li><li>The cards are stacked. Each Pose and rest button opens that arm’s own controls; both panels can stay open.</li><li>Use each crosshair to read pose, save icon to record rest, and reset icon to return to rest after a warning. Support the named arm before disconnecting.</li></ol></div>
 </template>
-<template id="help-verification"><ol><li>Connect and name the physical arm in its Setup and test card. USB adapters and LeRobot IDs cannot identify a physical arm; confirm the name each time. <span data-mode="dual">In two-arm mode A is above B; test one arm at a time.</span></li><li>Use the links to the existing calibration, tuning, and rest controls. Calibration is manual: capture midpoint, sweep usable ranges by hand, skip wrist roll, then save. Reading calibration does not move the arm.</li><li>Read and save tuning without changing it. Applying changes remains a separate confirmed operation with all torques off. Support the arm and confirm Hold current pose in Robot. Keep support in place until torque hold is verified, then clear supports from every movement path. Read and explicitly save rest.</li><li>Save setup to initialize small ±3° / ±3 percentage-point limits. Select joints and explicitly edit limits to test a larger area inside calibration. Allowed error and hold are in Movement and verification criteria.</li><li>Play previews the exact route in the card’s own 3D view. Confirm and run starts only after the full preview. Watch every one-second warning. Stop remains available; a failed target or rest return ends the sequence without retry.</li><li>Export the report before closing if browser storage is unavailable. Settings or hardware changes make evidence historical. Imported reports never verify the connected arm; reconnect and run a fresh supervised test.</li></ol></template>
+<template id="help-verification"><ol>
+<li><strong>Connect.</strong> Select Connect USB and choose the controller. Enter a name you recognize on the physical arm. <span data-mode="dual">Use the separate A and B cards; test one arm at a time.</span></li>
+<li><strong>Prepare.</strong> Support the arm and select Prepare arm. Studio reads and saves the existing motor settings, then asks before enabling Hold current pose. Remove supports from the movement path only after holding is verified. Select Save rest pose for the current open position. An existing rest is never replaced automatically; Choose rest pose opens the rest controls.</li>
+<li><strong>Test.</strong> Select the joints, then Preview test. Studio saves the options automatically and previews small, bounded moves. Run test shows one confirmation. Watch the warnings and live feedback; Stop remains available. Each excursion returns to saved rest before the next begins.</li>
+</ol><p>Test options contains wider limits and accuracy settings. Calibration and motor settings opens manual midpoint/range capture, file restore and tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
 <template id="help-calibration">
   <div data-mode="single"><ol><li>Support A and disconnect it in Robot before changing calibration. A’s calibration controls and file editor are grouped together.</li><li>For new calibration, choose Calibrate new and A’s adapter. Capture midpoint, gently move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For an existing JSON, use Files → Import JSON, enter a name, and select the save icon. Files → Saved calibrations opens a saved copy with the eye icon.</li><li>Choose Files → Use for arm A, then Calibration actions → Restore saved calibration to write it to A.</li><li>Servo settings shows motor readback. Calibration file shows the browser’s assigned JSON. Return to Robot and connect A.</li></ol></div>
   <div data-mode="dual"><ol><li>Support and disconnect both arms in Robot. Calibration shows A above B, with each arm’s controls and files in its own group.</li><li>For new calibration, use that arm’s Calibrate new button and its own adapter. Capture midpoint, move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For existing files, use the matching arm’s Files → Import JSON, name it, and select its save icon. Files → Saved calibrations opens a saved copy.</li><li>Choose Use for arm A or B in that group’s Files menu. Calibration actions → Restore saved calibration writes the assigned values to the named arm.</li><li>Check each group’s Servo settings and Calibration file separately, then connect both arms in Robot.</li></ol></div>
@@ -592,18 +608,18 @@ run_route(robot)</code></pre>
 <script src="so101-tabletop-model.js?v=20261118-simultaneous"></script>
 <script src="so101-route-settings.js?v=20261118-simultaneous"></script>
 <script src="so101-viewer.js?v=mode-workspaces"></script>
-<script src="pages-compiler.js?v=2026.11.23-first-use-r3"></script>
-<script src="pages-serial.js?v=2026.11.23-first-use-r3"></script>
-<script src="arm-config.js?v=2026.11.23-first-use-r3"></script>
-<script src="arm-verification.js?v=2026.11.23-first-use-r3"></script>
-<script src="pages-arm.js?v=2026.11.23-first-use-r3"></script>
+<script src="pages-compiler.js?v=2026.11.23-first-use-simple-r1"></script>
+<script src="pages-serial.js?v=2026.11.23-first-use-simple-r1"></script>
+<script src="arm-config.js?v=2026.11.23-first-use-simple-r1"></script>
+<script src="arm-verification.js?v=2026.11.23-first-use-simple-r1"></script>
+<script src="pages-arm.js?v=2026.11.23-first-use-simple-r1"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
 <script src="python-editor.js?v=independent-cards"></script>
 <script src="codebook.js?v=independent-cards"></script>
 <script src="studio-dropdowns.js?v=control-row"></script>
-<script src="studio-arm-config.js?v=2026.11.23-first-use-r3"></script>
-<script src="studio-arm-verification.js?v=2026.11.23-first-use-r3"></script>
-<script src="studio.js?v=2026.11.23-first-use-r3"></script>
+<script src="studio-arm-config.js?v=2026.11.23-first-use-simple-r1"></script>
+<script src="studio-arm-verification.js?v=2026.11.23-first-use-simple-r1"></script>
+<script src="studio.js?v=2026.11.23-first-use-simple-r1"></script>
 </html>

@@ -114,5 +114,8 @@ test('first-use assets share one cache version through compiler and worker',()=>
 
 test('verification Help filters dual-arm instructions in single mode',()=>{
  const help=html.match(/<template id="help-verification">([\s\S]*?)<\/template>/)[1];
- assert.match(help,/<span data-mode="dual">In two-arm mode A is above B; test one arm at a time\.<\/span>/);
+ const dual=help.match(/<span data-mode="dual">([^<]+)<\/span>/)?.[1];
+ assert.ok(dual);assert.match(dual,/A.*B/);
+ const single=help.replace(/<span data-mode="dual">[^<]+<\/span>/g,'');
+ assert.ok(!single.includes(dual));
 });

@@ -506,3 +506,20 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 @media (max-width: 760px) { .verification-workspace { grid-template-columns: 1fr; gap: .75rem; } }
 .verification-empty { min-height: 150px; display: grid; place-items: center; padding: 1rem; border: 1px dashed var(--edge); border-radius: 12px; color: var(--muted); text-align: center; }
 .verification-viewer[hidden], .verification-empty[hidden] { display: none; }
+
+.verification-steps { display: flex; gap: .6rem; padding: 0; margin: .75rem 0 1.25rem; list-style: none; flex-wrap: wrap; }
+.verification-steps li { color: var(--muted); padding: .45rem .75rem; border-radius: 999px; font-size: .8rem; }
+.verification-steps [aria-current="step"] { color: var(--ink); background: var(--panel-soft, rgba(127,127,127,.12)); box-shadow: inset 0 0 0 1px var(--edge); }
+.verification-name { margin-bottom: 1.1rem; }
+.verification-joints { border: 0; margin: 0 0 1rem; padding: 0; min-width: 0; }
+.verification-joints legend { margin-bottom: .7rem; font-size: .85rem; font-weight: 600; }
+.verification-joints > div { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .65rem; }
+.verification-joints label { display: flex; align-items: center; gap: .5rem; font-size: .85rem; }
+.verification-joints input { width: auto; margin: 0; }
+.verification-advanced, .verification-results { margin-top: .8rem; }
+.verification-advanced summary, .verification-results summary { cursor: pointer; font-size: .8rem; color: var(--muted); }
+.verification-advanced .table-scroll { margin-top: .7rem; }
+.verification-main-actions { min-height: 2.7rem; }
+.verification-main-actions [hidden] { display: none; }
+@media(max-width: 480px) { .verification-joints > div { grid-template-columns: 1fr; } }
+.verification-main-actions [data-secondary="true"] { background: var(--surface); color: var(--ink); }
