@@ -170,3 +170,32 @@ for normal follower use and retained the tab at Chrome's controller chooser.
 No Hold, movement, tuning change or new rest capture followed calibration.
 The old saved rest and historical tests must not be treated as verified under
 these new calibration values.
+
+## Post-calibration read and incomplete pan sweep
+
+The user completed normal USB connection. The agent verified the assigned
+file remained `follower-A-usb-1795427231738.json` and selected Read arm A pose.
+All six joints responded and Studio updated the 3D starting pose: pan -12.84°,
+lift -104.79°, elbow 97.05°, wrist flex -5.23°, wrist roll -0.04°, gripper
+0.20%. Studio reported **Torque hold not verified**. This folded posture near
+the recorded ends was not saved as a new rest pose. The preview was captured
+at `/tmp/so101-postcalibration-preview.jpg`; the Python source was unchanged.
+
+The user confirmed that the full usable shoulder-pan sweep had been missed.
+Therefore, the 43.60° pan range is an incomplete capture, not a validated
+physical travel limit. A new full manual calibration was authorized. The
+workflow paused for current support confirmation before releasing the normal
+USB connection. No gain changes, synthetic endpoint values, Hold or physical
+movement commands were used to compensate for this incomplete capture.
+
+After the user confirmed **Arm supported; restart calibration**, the agent
+completed the supported disconnect and selected Calibrate new → Start
+calibration. The midpoint model was shown again in the confirmation. Chrome
+opened the native serial chooser for the new calibration session; controller
+selection is pending. No second midpoint was captured yet. The previous
+calibration remains available as its separate browser file.
+
+The user selected the controller and the second session reached Capture
+midpoint, confirming the verified torque-off prerequisite had succeeded.
+The rendered midpoint reference was visible again. The agent is waiting for
+the user's actual manual midpoint-positioning confirmation before capture.
