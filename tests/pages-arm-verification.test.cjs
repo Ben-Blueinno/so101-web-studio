@@ -205,3 +205,60 @@ test('failed raw register readback remains exportable as failure evidence',async
  const {configurations}=await f.api.request('export-configurations');const {spawnSync}=require('node:child_process');
  const checked=spawnSync('python3',['-c','import sys,json; from lerobot_export import validate_configs; validate_configs(json.load(sys.stdin))'],{cwd:__dirname+'/..',input:JSON.stringify(configurations),encoding:'utf8'});assert.equal(checked.status,0,checked.stderr);
 });
+
+async function recoveryFixture() {
+ const f=fixture(),buses=simulate(f);await ready(f);
+ const bus=buses[0];bus.goals.elbow_flex=2200;bus.goals.shoulder_lift=2100;
+ const plan=await f.api.request('prepare-rest',{label:'A'});bus.writes.length=0;
+ return {f,bus,plan};
+}
+for(const joint of ['elbow_flex','shoulder_lift','gripper'])test('recovery rejects '+joint+' drift during warning before entering controller',async()=>{
+ const {f,bus,plan}=await recoveryFixture();let controllerCalls=0;
+ f.ctx.enterRecoveryController=()=>{controllerCalls++;};
+ vm.runInContext('const originalRecoveryMove=BrowserFollower.prototype.moveTogether; BrowserFollower.prototype.moveTogether=function(...args){enterRecoveryController();return originalRecoveryMove.apply(this,args);};',f.ctx);
+ const timer=f.ctx.setTimeout;f.ctx.setTimeout=(callback,ms)=>{if(ms===1000)bus.goals[joint]+=20;return timer(callback,ms);};
+ await assert.rejects(f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true}),/starting pose|tolerance/i);
+ assert.equal(controllerCalls,0);assert.equal(bus.writes.length,0);
+});
+for(const joint of ['elbow_flex','shoulder_lift','gripper'])test('recovery rejects '+joint+' drift at controller final prewrite read',async()=>{
+ const {f,bus,plan}=await recoveryFixture();let inController=false;
+ f.ctx.enterRecoveryController=()=>{inController=true;};
+ vm.runInContext('const originalRecoveryMove=BrowserFollower.prototype.moveTogether; BrowserFollower.prototype.moveTogether=function(...args){enterRecoveryController();return originalRecoveryMove.apply(this,args);};',f.ctx);
+ const positions=bus.positions;let injected=false;bus.positions=async()=>{if(inController&&!injected){injected=true;bus.goals[joint]+=20;}return positions();};
+ await assert.rejects(f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true}),/starting pose|tolerance/i);
+ assert.equal(injected,true);
+ assert.ok(bus.writes.every(([reg,values])=>reg!==42||values[plan.steps[0].joint]!==plan.steps[0].raw_target),'never send the reviewed recovery target after drift');
+});
+for(const phase of ['warning','post-warning read','controller read'])test('Stop during recovery '+phase+' prevents the reviewed target',async()=>{
+ const {f,bus,plan}=await recoveryFixture();let warningDone=false,inController=false,stopped=false;
+ f.ctx.enterRecoveryController=()=>{inController=true;};
+ vm.runInContext('const originalRecoveryMove=BrowserFollower.prototype.moveTogether; BrowserFollower.prototype.moveTogether=function(...args){enterRecoveryController();return originalRecoveryMove.apply(this,args);};',f.ctx);
+ const timer=f.ctx.setTimeout;f.ctx.setTimeout=(callback,ms)=>{if(ms===1000){warningDone=true;if(phase==='warning'){stopped=true;void f.api.request('stop');}}return timer(callback,ms);};
+ const positions=bus.positions;bus.positions=async()=>{const pose=await positions();if(!stopped&&((phase==='post-warning read'&&warningDone&&!inController)||(phase==='controller read'&&inController))){stopped=true;await f.api.request('stop');}return pose;};
+ await assert.rejects(f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true}),/stop/i);
+ assert.equal(stopped,true);assert.ok(bus.writes.every(([reg,values])=>reg!==42||values[plan.steps[0].joint]!==plan.steps[0].raw_target));
+});
+test('recovery accepts sub-tolerance error and preserves intermediate inactive poses until their turn',async()=>{
+ const {f,bus,plan}=await recoveryFixture();const timer=f.ctx.setTimeout;let injected=false;
+ f.ctx.setTimeout=(callback,ms)=>{if(ms===1000&&!injected){injected=true;bus.goals.elbow_flex+=2;}return timer(callback,ms);};
+ const result=await f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true});assert.equal(result.at_rest,true);
+ const commands=bus.writes.filter(([reg])=>reg===42);assert.equal(commands.length,plan.steps.length);
+ assert.deepEqual(commands.map(([,values])=>values),Array.from(plan.steps,step=>({[step.joint]:step.raw_target})));
+});
+
+test('recovery rejects inactive intermediate-pose drift during movement',async()=>{
+ const {f,bus,plan}=await recoveryFixture();const positions=bus.positions;let injected=false;
+ bus.positions=async()=>{const pose=await positions();if(bus.writes.some(([reg,v])=>reg===42&&v.elbow_flex===plan.steps[0].raw_target)){injected=true;pose.shoulder_lift+=20;}return pose;};
+ await assert.rejects(f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true}),/stationary.*tolerance/i);
+ assert.equal(injected,true);assert.ok(bus.writes.every(([reg,v])=>reg!==42||v.elbow_flex!==plan.steps[1].raw_target));
+ assert.ok(bus.writes.every(([reg,v])=>reg!==42||v.shoulder_lift===undefined));
+});
+test('recovery never adopts sub-tolerance warning drift as its controller reference',async()=>{
+ const {f,bus,plan}=await recoveryFixture();let inController=false,injected=false;
+ f.ctx.enterRecoveryController=()=>{inController=true;};
+ vm.runInContext('const originalRecoveryMove=BrowserFollower.prototype.moveTogether; BrowserFollower.prototype.moveTogether=function(...args){enterRecoveryController();return originalRecoveryMove.apply(this,args);};',f.ctx);
+ const timer=f.ctx.setTimeout;f.ctx.setTimeout=(callback,ms)=>{if(ms===1000)bus.goals.elbow_flex+=4;return timer(callback,ms);};
+ const positions=bus.positions;bus.positions=async()=>{if(inController&&!injected){injected=true;bus.goals.elbow_flex+=4;}return positions();};
+ await assert.rejects(f.api.request('return-rest',{label:'A',token:plan.token,confirmed:true}),/starting pose|tolerance/i);
+ assert.equal(injected,true);assert.ok(bus.writes.every(([reg,v])=>reg!==42||v.elbow_flex!==plan.steps[0].raw_target));
+});

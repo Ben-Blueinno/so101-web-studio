@@ -313,8 +313,8 @@ class BrowserFollower {
     return raw;
   }
 
-  async moveTo(joint, target, expected) {
-    const [result] = await this.moveTogether({[joint]: target}, expected);
+  async moveTo(joint, target, expected, criteria = {}) {
+    const [result] = await this.moveTogether({[joint]: target}, expected, criteria);
     return result;
   }
 

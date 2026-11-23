@@ -755,7 +755,12 @@ const hostedArm = (() => {
           if (SERIAL_JOINTS.some(key => Math.abs(arm.current[key] - expected[key]) * arm.scale(key) > 0.5)) throw new Error("Recovery starting pose changed. Review a new recovery route.");
           await serialDelay(1000);
           if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
-          await arm.moveTo(joint, raw_target, expected);
+          arm.current = await arm.bus.positions();
+          if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
+          if (SERIAL_JOINTS.some(key => Math.abs(arm.current[key] - expected[key]) * arm.scale(key) > 0.5)) throw new Error("Recovery starting pose changed. Review a new recovery route.");
+          // Keep the reviewed intermediate pose as the reference, including
+          // inactive joints that have not yet returned to saved rest.
+          await arm.moveTo(joint, raw_target, expected, {tolerance: 0.5, stationary_raw: {...expected}});
           expected[joint] = raw_target;
         }
         arm.current = await arm.bus.positions();
