@@ -11,11 +11,12 @@
 ## Global Constraints
 
 - Approved spec: docs/superpowers/specs/2026-12-01-bench-aware-open-pose-design.md; user approved implementation in this chat on 1 December 2026.
+- Approved amendment: docs/superpowers/specs/2026-12-01-supervised-bench-lift-away-amendment.md; user subsequently selected “Implement supervised lift-away”. Its explicit nominal-geometry/feedback startup contract supersedes the full-envelope recovery gate only; keep full-envelope checking for ordinary motion and never imply full-envelope clearance during recovery.
 - Work only in the managed worktree on feat/bench-aware-open-pose, based on dev plus the approved design. No main changes, publication or force push.
 - No subagent may access browser/serial hardware or command physical movement. Root owns supervised hardware actions.
 - Keep LeRobot numerical units, user Python code, calibration, gains/caps and saved rest unchanged.
 - One confirmation for the complete rendered route; actual-feedback monitoring, warnings and Stop remain.
-- Preserve 0.5-unit arrival tolerance/500 ms and 2.5-unit planned/3-unit actual step ceilings. Account for the current 5-degree active path corridor; never silently remove it to find a path.
+- Preserve 0.5-unit arrival tolerance/500 ms and 2.5-unit planned/3-unit actual step ceilings. Account for the current 5-unit active path corridor (degrees for rotational joints, percentage points for the gripper), quantized down to encoder ticks; never silently remove it to find a path.
 - No collision-free physical claim from model-only evidence; no refusal-only implementation counted as satisfying the recorded contact-case automatic reach.
 - Whole-path checks cover fixed/moving gripper geometry, ordinary uncertainty-adjusted 10 mm separation, intended base mounting contact exemption, and the specified at-most-3 mm shallow recovery gate.
 
@@ -36,14 +37,15 @@
 
 ## Task 2: Deterministic bench-aware path planner
 
-**Files:** Create bench-planner.js and tests/bench-planner.test.cjs; modify open-pose.js and tests/open-pose.test.cjs. Depends on Task1 gate passing.
+**Files:** Create bench-planner.js and tests/bench-planner.test.cjs; extend bench-geometry.js and tests/bench-geometry.test.cjs with the approved nominal separating recovery check. Existing open-pose/controller integration belongs to Task3. Task1's original contact gate failed; the user's explicit recovery amendment now authorizes this task.
 
-**Interfaces:** `buildBenchPlan(configuration, startRaw, targetRaw, registration, geometry, options)` returns `{outcome, steps, minimum_clearance_m, closest_link, profile_fingerprint, reason}`; outcome is `checked` or `no_checked_route`. Each step preserves `{joint,raw_target,target,expected_raw}` and adds checked swept bounds and `kind` (`ordinary`/`lift_away`). `buildOpenPosePlan` uses this planner for physical plans, returning the complete reference/expected/criteria fields consumed by the existing runner.
+**Interfaces:** async `buildBenchPlan(configuration, startRaw, targetRaw, registration, geometry, options)` returns `{outcome, steps, minimum_clearance_m, closest_link, profile_fingerprint, reason}`; outcome is `checked` or `no_checked_route`. Each step preserves `{joint,raw_target,target,expected_raw}` and adds checked swept bounds and `kind` (`ordinary`/`lift_away`). A `lift_away` result must explicitly state that its bounds are nominal and supervised, not full-envelope certified. Add a separate `validateBenchPlan` function for independent rechecking. Task3 connects these interfaces to `buildOpenPosePlan`/the runner.
 
-- [ ] Add red regression tests for wrist-first failure versus checked raised route, a necessary temporary detour of an already-aligned joint, deterministic search budget exhaustion, raw-limit rejection, deeper contact rejection, and unknown gripper registration rejection.
-- [ ] Implement deterministic goal-directed ordering, raised waypoints and bounded search. Every graph edge uses Task1's whole-path check. Emit one-joint steps no larger than the existing planning ceiling. No fallback to the old unchecked reverse joint order.
-- [ ] Verify each produced plan from its actual start through its final pose with independent rechecking, including all lift-away constraints and final all-six midpoint-band tests.
-- [ ] Run `node --test tests/bench-planner.test.cjs tests/open-pose.test.cjs` and commit. Report API and measured search cost for the recorded case. Independent spec/quality review before Task3.
+- [ ] Add red regression tests for wrist-first failure versus a supervised raised route for both recorded poses, a necessary temporary detour, deterministic search exhaustion, raw-limit and deeper-contact rejection, unknown jaw registration, and false full-envelope success claims.
+- [ ] Extend the kernel with an exact nominal recovery sweep: every initially low/offending vertex must not descend through the whole arc and must improve at its end; other vertices must create no new nominal table contact. Enforce the at-most-3 mm initial band and declared mesh/mount uncertainty. Keep the full-envelope result beside it so UI/report cannot conflate the two contracts.
+- [ ] Implement deterministic goal-directed ordering, raised waypoints and bounded search with cooperative cancellation/yielding. Recovery commands have a 1-unit hard fresh-position ceiling, with 0.5-unit nominal increments reserving the existing 0.5-unit start tolerance; ordinary increments remain 2.5/3. Use full-envelope ordinary sweeps as soon as a checked ordinary route is available. No fixed wrist-first fallback.
+- [ ] Verify every produced plan independently from start to final target, including mode transitions and all affected regions. Preserve unknown physical registration status. Test a registered illustrative default profile with 2 mm declared mounting uncertainty, 0.5-degree per-joint angular registration/tracking uncertainty, mandatory mesh quantization, and explicit standard homing jaw reference of (GRIP_MIN+GRIP_MAX)/2 with direct 1:1 servo-to-jaw ratio. These are declared model assumptions for first-use review, not measured physical bounds.
+- [ ] Run `node --test tests/bench-planner.test.cjs tests/bench-geometry.test.cjs` and commit. Report exact API/profile schema and measured search cost for both recorded cases. Independent spec/quality review before Task3.
 
 ## Task 3: USB enforcement, canonical previews and student workflow
 
@@ -55,6 +57,7 @@
 - [ ] Make all measured previews use the same canonical physical registration while keeping Python/LeRobot units unchanged. Render the actual tabletop plane, closest geometry and active motor. The explicit jaw-angle reference must remain separate from UI percentages.
 - [ ] Keep one Reach button and one route confirmation. Its first-use review compares actual pose to the rendered pose without asking hand positioning. Show minimum checked clearance and any lift-away label; preserve 5-second holding countdown, per-edge warning, Stop and final measured verification.
 - [ ] Recheck fresh all-six positions, bounds, scene and configuration before holding and every edge. Never retry/replan automatically after tracking failure. Protect range excursions, rest returns and direct Python route deployment with the same validator; identify rejected user-code steps without editing their code.
+- [ ] Apply the amendment only to explicitly offered lift-away startup steps; user Python routes/range tests cannot use it as an unchecked override. Enforce recovery's actual 1-unit command ceiling and check nominal separating direction on fresh measurements. Retain 0.5-unit/500 ms arrival verification, and require measured separating progress before advancing a recovery step that actually commanded motion; already-reached targets may be recorded without writing a reverse target. Stop on measured worsening beyond the declared uncertainty, absent progress, stale feedback or any ordinary tracking failure. Keep the 5-unit outer fault monitor.
 - [ ] Update Start/help text for this single-arm dev stage, bump all first-use asset cache tokens coherently, and distinguish model checks from observed physical acceptance. No public publication.
 - [ ] Run the full Node suite, existing Python suite and `git diff --check`. Review the whole branch independently. Test in browser with fake USB before any real arm movement.
 - [ ] Root performs a separately warned real trial only when geometry/controller feasibility and registration are supported. Record measured feedback, outcome and remaining original six-joint range goal. Never claim a successful real automatic reach from tests or a blocked route alone.
@@ -62,8 +65,8 @@
 ## Progress ledger
 
 - [x] Baseline checked: all 237 Node tests passed in the managed worktree.
-- [ ] Task1 implementation and independent review.
-- [ ] Known contact-case feasibility gate passed.
+- [x] Task1 implementation 3c249b4; independent spec and quality review passed, no Critical/Important findings. Report /tmp/so101-bench-task-1-review.md. Minor follow-up: assert both moving and base quantization deductions exactly in its regression test.
+- [x] Original known-contact full-envelope gate FAILED for all 704 first targets. User explicitly approved supervised lift-away amendment; proceed under its different, visibly labelled contract, not as a claim the original gate passed.
 - [ ] Task2 implementation and independent review.
 - [ ] Task3 implementation and independent review.
 - [ ] Whole-branch review and browser acceptance.
