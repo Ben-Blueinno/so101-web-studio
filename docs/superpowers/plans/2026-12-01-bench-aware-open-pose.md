@@ -81,7 +81,7 @@
 - [x] Task1 implementation 3c249b4; independent spec and quality review passed, no Critical/Important findings. Report /tmp/so101-bench-task-1-review.md. Minor quantization regression gap fixed in Task2.
 - [x] Original known-contact full-envelope gate FAILED for all 704 first targets. User explicitly approved supervised lift-away amendment; proceed under its different, visibly labelled contract, not as a claim the original gate passed.
 - [x] Task2 implementation1332da0 + review fixes40e91d7. Independent spec and quality PASS, both Important findings resolved. Report /tmp/so101-bench-task-2-review.md;26focused/263fullNode tests passed. Use deeply frozen validated_plan for execution. Model-only routes:44supervised+48ordinary and41supervised+56ordinary; physical acceptance still pending.
-- [ ] Task3 implementation and independent review.
+- [x] Task3 implementation47412c6 and fixesedd7207/969b1d1. Independent spec and quality PASS at969b1d1, zero open findings. The review caught and closed recovery-watch handoff reversal, feedback gaps/settling, unreviewed Hold correction and per-packet history resets.305Node/11Python passed; root independently checked three final packet/deadline/ownership regressions. API/report:/tmp/so101-bench-task-3-report.md; review:/tmp/so101-bench-task-3-review.md. Physical behavior remains unverified.
 - [ ] Task4 implementation and independent review.
 - [ ] Whole-branch review and browser acceptance.
 - [ ] Physical acceptance and original range-test continuation.
