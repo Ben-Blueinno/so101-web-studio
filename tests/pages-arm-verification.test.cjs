@@ -390,6 +390,29 @@ async function openReady(f,label='A') {
  const buses=simulate(f);f.ctx.Date={now:()=>f.ctx.performance.now()};
  await f.api.connectUSB(label,'dual');return buses;
 }
+test('failed open reach retains stationary drift evidence through abort and final reads',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];
+ const prepared=await f.api.request('open-pose-prepare',{label:'A'});
+ await f.api.request('open-pose-previewed',{label:'A',token:prepared.token});
+ const positions=bus.positions;let drifted=false;
+ bus.positions=async()=>{
+  const actual=await positions(),last=bus.writes.at(-1);
+  if(!drifted&&last?.[0]===42&&Object.keys(last[1]).join()==='gripper'){
+   drifted=true;actual.wrist_flex+=7;
+  }
+  return actual;
+ };
+ const value=await f.api.request('open-pose-run',{label:'A',token:prepared.token,confirmed:true});
+ assert.equal(value.report.outcome,'failed');assert.match(value.report.error,/stationary.*wrist_flex.*measured.*expected.*tolerance/s);
+ assert.equal(value.report.steps.length,1);const failed=value.report.steps[0];
+ assert.equal(failed.snapshot.motion_failure.joints[0].joint,'wrist_flex');
+ assert.equal(failed.snapshot.motion_trace.at(-1).actual_raw.wrist_flex,2007);
+ assert.equal(value.report.final_snapshot.motion_trace.at(-1).actual_raw.wrist_flex,2007);
+ assert.equal(value.report.final_pose.wrist_flex,2000);
+ const singleGoals=bus.writes.filter(([reg,values])=>reg===42&&Object.keys(values).length===1);
+ assert.equal(singleGoals.length,2,'one commanded gripper target and existing abort hold; no next step');
+ assert.ok(bus.writes.every(([reg])=>reg===40||reg===42));
+});
 test('open preparation and completed preview are read-only and require one explicit run confirmation',async()=>{
  const f=fixture(),buses=await openReady(f);const before=JSON.stringify([...f.storage]);
  const p=await f.api.request('open-pose-prepare',{label:'A'});assert.ok(p.token);assert.ok(p.plan.steps.length);assert.equal(buses[0].writes.length,0);assert.equal(JSON.stringify([...f.storage]),before);

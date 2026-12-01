@@ -398,6 +398,59 @@ test('verification stationary-rest gate catches transient drift during motion',a
  const run=controller({onSample({now,pose,exactAt}){if(exactAt!==undefined&&now>=150&&now<=200)pose.wrist_roll=2010;else pose.wrist_roll=2000;}});
  await assert.rejects(run.arm.moveTogether(run.targets,run.expected,{tolerance:.5,hold_ms:500,stationary_raw:run.expected}),/stationary|rest/i);
 });
+
+test('stationary failures name all drifting motors and retain the decisive sample before abort reads', async () => {
+  let movingReads = 0;
+  const run = controller({targets: {gripper: 2040}, onSample({pose, exactAt}) {
+    if (exactAt !== undefined && ++movingReads === 1) {
+      pose.shoulder_lift = 2007;
+      pose.wrist_flex = 1993;
+    } else {
+      pose.shoulder_lift = 2000;
+      pose.wrist_flex = 2000;
+    }
+  }});
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected,
+    {tolerance: .5, hold_ms: 500, stationary_raw: run.expected}), error => {
+      assert.match(error.message, /stationary.*shoulder_lift.*wrist_flex/s);
+      assert.match(error.message, /measured.*expected.*error.*tolerance/s);
+      return true;
+    });
+  const snapshot = run.arm.snapshot(), decisive = snapshot.motion_trace.at(-1);
+  assert.equal(decisive.actual_raw.shoulder_lift, 2007);
+  assert.equal(decisive.actual_raw.wrist_flex, 1993);
+  assert.equal(decisive.stationary_raw.shoulder_lift, 2000);
+  assert.ok(decisive.stationary_errors.shoulder_lift > .5);
+  assert.equal(decisive.stationary_tolerance, .5);
+  assert.deepEqual(Array.from(snapshot.motion_failure.joints, entry => entry.joint), ['shoulder_lift', 'wrist_flex']);
+  assert.equal(snapshot.motion_failure.joints[0].actual_raw, 2007);
+  assert.equal(snapshot.motion_failure.joints[0].expected_raw, 2000);
+  assert.equal(snapshot.motion_failure.joints[0].tolerance, .5);
+  assert.equal(run.arm.current.shoulder_lift, 2000, 'later abort read cannot replace failure evidence');
+  assert.equal(run.commands.length, 2, 'only original target and existing abort hold');
+  assert.ok(run.commands.every(command => Object.keys(command.values).join() === 'gripper'));
+});
+
+test('stationary diagnostics retain the independent reviewed-start corridor with looser criteria', async () => {
+  const run = controller({onSample({pose, exactAt}) {
+    if (exactAt !== undefined) pose.wrist_flex = 2030;
+  }});
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected,
+    {tolerance: 5, hold_ms: 500, stationary_raw: run.expected}), /left the reviewed starting pose.*wrist_flex/);
+  assert.equal(run.arm.snapshot().motion_failure.joints[0].tolerance, 2);
+});
+
+test('stationary diagnostics keep reviewed-start and saved-rest references independent', async () => {
+  const run = controller({onSample({pose, exactAt}) {
+    if (exactAt !== undefined) pose.wrist_flex = 2030;
+  }});
+  const rest = {...run.expected, wrist_flex: 2030};
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected,
+    {tolerance: 5, hold_ms: 500, stationary_raw: rest}), /left the reviewed starting pose.*wrist_flex/);
+  const sample = run.arm.snapshot().motion_trace.at(-1);
+  assert.equal(sample.reviewed_raw.wrist_flex, 2000);
+  assert.equal(sample.stationary_raw.wrist_flex, 2030);
+});
 test('verification rejects drift in follower first read before any goal or torque write',async()=>{
  const run=controller({holding:false,onSample({pose}){pose.wrist_roll=2010;}});
  await assert.rejects(run.arm.moveTogether(run.targets,run.expected,{tolerance:.5,hold_ms:500,stationary_raw:run.expected}),/rest|starting/i);assert.equal(run.commands.length,0);
