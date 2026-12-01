@@ -173,7 +173,7 @@ function validateVerificationReport(report) {
   if (Object.hasOwn(report, "range_fault")) {
     const fault = report.range_fault, cal = config.calibration[fault?.joint];
     if (!object(fault) || !cal || fault.code !== "JOINT_OUT_OF_RANGE" || !["A", "B"].includes(fault.label) ||
-        !["current", "saved_rest", "target"].includes(fault.source) || !Number.isSafeInteger(fault.raw) ||
+        !["current", "saved_rest", "target", "reference"].includes(fault.source) || !Number.isSafeInteger(fault.raw) ||
         fault.minimum_raw !== cal.range_min || fault.maximum_raw !== cal.range_max ||
         (fault.raw >= cal.range_min && fault.raw <= cal.range_max) || report.outcome === "completed" ||
         (fault.source === "current" && (fault.raw < 0 || fault.raw > 4095)) ||

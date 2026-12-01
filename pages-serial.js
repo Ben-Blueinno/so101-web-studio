@@ -205,7 +205,8 @@ class ServoRangeError extends Error {
     const {range_min, range_max} = arm.calibration[joint];
     const unit = joint === "gripper" ? "%" : "°";
     const actual = arm.units(joint, raw), minimum = arm.units(joint, range_min), maximum = arm.units(joint, range_max);
-    const description = source === "saved_rest" ? "saved rest is outside the current calibration"
+    const description = source === "reference" ? "default open-pose reference is outside the current calibration"
+      : source === "saved_rest" ? "saved rest is outside the current calibration"
       : source === "target" ? "programmed target is outside its calibrated limits" : "measured position is outside its calibrated limits";
     super(`${JOINTS[joint]} ${description}: ${raw} ticks (${actual.toFixed(2)}${unit}); allowed ${range_min}–${range_max} ticks (${minimum.toFixed(2)}–${maximum.toFixed(2)}${unit}).`);
     this.name = "ServoRangeError";

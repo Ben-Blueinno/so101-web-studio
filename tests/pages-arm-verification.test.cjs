@@ -12,7 +12,7 @@ function fixture(options={}){
  const bus={async calibration(){return structuredClone(cal);},async positions(){return Object.fromEntries(joints.map(j=>[j,2000]));},async read(id,reg,width){if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];if(reg===40)return [bus.torque??0];if(reg===42){const v=bus.goals?.[joints[id-1]]??2000;return [v&255,v>>8];}return [0];},async write(...args){writes.push(args);if(args[0]===40)bus.torque=Object.values(args[1])[0];if(args[0]===42)bus.goals={...bus.goals,...args[1]};},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
  const ctx=vm.createContext({SO101_ROUTE_SETTINGS:{home:{}},JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
- for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','midpoint-reference.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
+ for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','midpoint-reference.js','open-pose.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
  return {api:ctx.arm,config,writes,ctx,bus,storage};
 }
@@ -102,7 +102,7 @@ test('failed return stops before next excursion and quota failure retains export
 test('fake-bus UI preview, confirmation and report preserve the Python program',async()=>{
  const f=fixture(),buses=simulate(f);await ready(f);buses.forEach(b=>b.writes.length=0);
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,append(){},setAttribute(){},validity:{valid:true}}),nodes=new Map();
- f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
+ f.ctx.createOpenPoseUI=()=>({active:()=>false,sync(){},invalidate(){}});f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.makeVerificationUI=createArmVerificationUI;',f.ctx);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};const ui=f.ctx.makeVerificationUI({label:'A',get,api:(action,data)=>f.api.request(action,{...data,label:'A'}),setBusy(){},navigate(){}});
@@ -382,4 +382,119 @@ for(const badRead of [1,2])test(`rest recovery diagnoses out-of-range read ${bad
  const p=await f.api.request('prepare-rest',{label:'A'});bus.writes.length=0;const positions=bus.positions;let reads=0;
  bus.positions=async()=>{const pose=await positions();if(++reads===badRead)pose.elbow_flex=99;return pose;};
  await assert.rejects(f.api.request('return-rest',{label:'A',token:p.token,confirmed:true}),error=>{assert.equal(error.range_fault.source,'current');assert.equal(error.range_fault.raw,99);return true;});assert.equal(bus.writes.length,0);
+});
+
+async function openReady(f,label='A') {
+ await f.api.request('profile-save',{label,values:{id:'open-'+label,...Object.fromEntries(joints.map(j=>[j,'1']))}});
+ const buses=simulate(f);f.ctx.Date={now:()=>f.ctx.performance.now()};
+ await f.api.connectUSB(label,'dual');return buses;
+}
+test('open preparation and completed preview are read-only and require one explicit run confirmation',async()=>{
+ const f=fixture(),buses=await openReady(f);const before=JSON.stringify([...f.storage]);
+ const p=await f.api.request('open-pose-prepare',{label:'A'});assert.ok(p.token);assert.ok(p.plan.steps.length);assert.equal(buses[0].writes.length,0);assert.equal(JSON.stringify([...f.storage]),before);
+ await assert.rejects(f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true}),/preview/i);assert.equal(buses[0].writes.length,0);
+ const fresh=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:fresh.token});
+ await assert.rejects(f.api.request('open-pose-run',{label:'A',token:fresh.token}),/confirm/i);assert.equal(buses[0].writes.length,0);
+ await f.api.request('open-pose-cancel',{label:'A',token:fresh.token});await assert.rejects(f.api.request('open-pose-run',{label:'A',token:fresh.token,confirmed:true}),/preview/i);assert.equal(buses[0].writes.length,0);
+});
+test('open route holds and reaches only unreached joints, preserves rest and settings, and finishes with fresh feedback',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];bus.pose.wrist_roll=bus.goals.wrist_roll=2040;
+ await f.api.request('save-rest',{label:'A'});const before=JSON.stringify([...f.storage]);
+ const p=await f.api.request('open-pose-prepare',{label:'A'});assert.equal(p.plan.commanded_joints.includes('wrist_roll'),false);
+ await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ const value=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});
+ assert.equal(value.report.outcome,'completed');assert.equal(value.report.comparison.matched,true);assert.equal(bus.pose.wrist_roll,2040);assert.equal(JSON.stringify([...f.storage]),before);
+ const goalWrites=bus.writes.filter(([reg])=>reg===42);assert.equal(goalWrites[0][1].wrist_roll,2040,'holding writes only its actual starting goal');assert.ok(goalWrites.slice(1).every(([,targets])=>!Object.hasOwn(targets,'wrist_roll')));
+ assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.saved_rest,true);
+});
+test('already aligned open preparation is a no-op without torque or target writes',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];for(const j of joints)bus.pose[j]=bus.goals[j]=2040;
+ const p=await f.api.request('open-pose-prepare',{label:'A'});assert.equal(p.already_reached,true);assert.equal(p.token,null);assert.equal(p.plan.steps.length,0);assert.equal(bus.writes.length,0);assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.holding,false);
+});
+test('open run rejects fresh calibration, tuning, or pose changes after review before any writes',async()=>{
+ for(const change of ['calibration','tuning','pose']){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+  if(change==='pose')bus.pose.elbow_flex=bus.goals.elbow_flex=2050;
+  if(change==='calibration'){const original=bus.calibration;bus.calibration=async()=>{const c=await original();c.elbow_flex.homing_offset=1;return c;};}
+  if(change==='tuning'){const original=bus.read;bus.read=async(id,reg,width)=>reg===21?[24,32,0]:original(id,reg,width);}
+  await assert.rejects(f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true}),/changed|moved|preview/i);assert.equal(bus.writes.length,0);
+ }
+});
+test('Stop during pending open preparation cannot create a usable offer',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const positions=bus.positions;let release;
+ bus.positions=()=>new Promise(resolve=>{release=resolve;});const prepare=f.api.request('open-pose-prepare',{label:'A'});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();assert.ok(release);await f.api.request('stop');bus.positions=positions;release({...bus.pose});
+ await assert.rejects(prepare,/stopped/i);await assert.rejects(f.api.request('open-pose-previewed',{label:'A',token:'id'}),/preview/i);assert.equal(bus.writes.length,0);
+});
+test('cancelling pending open preparation invalidates its future offer',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const positions=bus.positions;let release;
+ bus.positions=()=>new Promise(resolve=>{release=resolve;});const prepare=f.api.request('open-pose-prepare',{label:'A'});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();await f.api.request('open-pose-cancel',{label:'A'});bus.positions=positions;release({...bus.pose});
+ await assert.rejects(prepare,/cancelled/i);assert.equal(bus.writes.length,0);
+});
+test('open reference outside a valid imported range is classified as reference, without changing current fault or limits',async()=>{
+ const f=fixture();await f.api.request('profile-save',{label:'A',values:{...Object.fromEntries(joints.map(j=>[j,'1']))}});
+ f.config.calibration.elbow_flex.range_min=2100;f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,2200]));
+ await f.api.connectUSB('A','single');
+ await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),error=>{assert.equal(error.range_fault.source,'reference');assert.equal(error.range_fault.raw,2047);return true;});
+ assert.equal((await f.api.request('verification-status',{label:'A'})).arm.range_fault,null);assert.equal(f.writes.length,0);
+});
+test('open reach blocks unverified directions and zero motor output rather than applying settings',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/directions/i);assert.equal(f.writes.length,0);
+ const g=fixture(),buses=await openReady(g),bus=buses[0],read=bus.read;
+ bus.read=async(id,reg,width)=>reg===48?[0,0]:read(id,reg,width);
+ await assert.rejects(g.api.request('open-pose-prepare',{label:'A'}),/zero.*Settings/i);assert.equal(bus.writes.length,0);
+});
+test('Stop cancels open run queued behind alignment before hold or target writes',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ const positions=bus.positions;let release;bus.positions=()=>new Promise(resolve=>{release=resolve;});const alignment=f.api.request('midpoint-reference',{label:'A'});
+ for(let i=0;i<100&&!release;i++)await Promise.resolve();const queued=f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true}).then(v=>({v}),error=>({error}));
+ await f.api.request('stop');bus.positions=positions;release({...bus.pose});await alignment;const result=await queued;assert.match(result.error.message,/stopped|cancelled/i);assert.equal(bus.writes.length,0);
+});
+test('Stop during hold fresh prewrite validation prevents the first holding goal and torque enable',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ const positions=bus.positions;let reads=0;bus.positions=async()=>{const pose=await positions();if(++reads===3)await f.api.request('stop');return pose;};
+ const value=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(value.report.outcome,'stopped');assert.equal(bus.writes.length,0);
+});
+test('holding countdown is cached, carries a five-second deadline, and Stop prevents all staged targets',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ const timer=f.ctx.setTimeout;let warning;
+ f.ctx.setTimeout=(callback,ms)=>{if(ms===500){const status=f.api.request('open-pose-status',{label:'A'});status.then(s=>{warning=s.warning;});f.api.request('stop');}return timer(callback,ms);};
+ const value=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(value.report.outcome,'stopped');assert.equal(warning.holding,true);assert.equal(warning.delay_ms,5000);assert.ok(Number.isFinite(warning.deadline_ms));assert.equal(warning.joint,undefined);
+ const goalWrites=bus.writes.filter(([reg])=>reg===42);assert.equal(goalWrites.length,1);assert.equal(Object.keys(goalWrites[0][1]).length,6);assert.ok(bus.writes.every(([reg])=>reg===40||reg===42));
+});
+test('an initially aligned motor leaving the midpoint band after preview rejects the route before holding',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];bus.pose.wrist_roll=bus.goals.wrist_roll=2028;
+ const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});bus.pose.wrist_roll=bus.goals.wrist_roll=2027;
+ await assert.rejects(f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true}),/initially aligned/i);assert.equal(bus.writes.length,0);
+});
+for(const action of ['stop','open-pose-cancel'])test(`open preparation waiting for an earlier telemetry scan cannot rearm after ${action}`,async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const positions=bus.positions;let release;
+ bus.positions=()=>new Promise(resolve=>{release=resolve;});const telemetry=f.api.request('telemetry');for(let i=0;i<100&&!release;i++)await Promise.resolve();assert.ok(release);
+ const prepare=f.api.request('open-pose-prepare',{label:'A'});await Promise.resolve();await f.api.request(action,{label:'A'});
+ bus.positions=positions;release({...bus.pose});await telemetry;await assert.rejects(prepare,/stopped|cancelled/i);
+ await assert.rejects(f.api.request('open-pose-previewed',{label:'A',token:'id'}),/preview/i);assert.equal(bus.writes.length,0);
+});
+test('already aligned preparation remains read-only even when motor output is zero',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];for(const j of joints)bus.pose[j]=bus.goals[j]=2040;const read=bus.read;
+ bus.read=async(id,reg,width)=>reg===48?[0,0]:read(id,reg,width);
+ const p=await f.api.request('open-pose-prepare',{label:'A'});assert.equal(p.already_reached,true);assert.equal(p.token,null);assert.equal(bus.writes.length,0);
+});
+test('cancelled open preparation preserves an existing program deployment preview',async()=>{
+ const f=fixture();await openReady(f);
+ f.ctx.hostedPython={parse:async()=>({schema:'so101-tabletop-route-v2',coordinates:'lerobot',steps:[{follower:'A',joint:'wrist_roll',position_deg:0}]})};f.ctx.routeActions=step=>step.actions??[step];
+ const existing=await f.api.request('compile',{label:'A',mode:'single',source:programSource});
+ const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-cancel',{label:'A',token:p.token});
+ const deployment=await f.api.request('deploy',{preview_id:existing.preview_id});assert.ok(deployment.plan_id||deployment.id);assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.holding,false);
+ await f.api.request('discard');const again=await f.api.request('compile',{label:'A',mode:'single',source:programSource});
+ const next=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:next.token});await f.api.request('open-pose-run',{label:'A',token:next.token,confirmed:true});
+ await assert.rejects(f.api.request('deploy',{preview_id:again.preview_id}),/preview/i);
+});
+test('a previously cached hold is rechecked and restored after actual servo torque resets off',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+ const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ let powered=false,torqueReads=0;const read=bus.read,write=bus.write;
+ bus.read=async(id,reg,width)=>{if(reg===40){torqueReads++;return [powered?1:0];}return read(id,reg,width);};
+ bus.write=async(reg,values)=>{if(reg===40)powered=true;return write(reg,values);};
+ const value=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(value.report.outcome,'completed');assert.equal(value.running,false);assert.ok(torqueReads>=12);assert.ok(bus.writes.some(([reg])=>reg===40));assert.equal(value.arm.holding,true);
 });
