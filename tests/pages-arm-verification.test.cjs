@@ -104,7 +104,7 @@ test('failed return stops before next excursion and quota failure retains export
 test('fake-bus UI preview, confirmation and report preserve the Python program',async()=>{
  const f=fixture(),buses=simulate(f);await ready(f);buses.forEach(b=>b.writes.length=0);
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,append(){},setAttribute(){},validity:{valid:true}}),nodes=new Map();
- f.ctx.createOpenPoseUI=()=>({active:()=>false,sync(){},invalidate(){}});f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
+ f.ctx.createOpenPoseUI=()=>({active:()=>false,sync(){},invalidate(){},clearClearance(){}});f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.makeVerificationUI=createArmVerificationUI;',f.ctx);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};const ui=f.ctx.makeVerificationUI({label:'A',get,api:(action,data)=>f.api.request(action,{...data,label:'A'}),setBusy(){},navigate(){}});

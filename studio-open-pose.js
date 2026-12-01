@@ -14,29 +14,41 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   const clearance = get("open-pose-clearance");
   const mm = metres => Number.isFinite(metres) ? (metres * 1000).toFixed(1) + " mm" : "unavailable";
   const linkName = name => name?.replace(/_so101_v1|_link$/g, "").replace(/_/g, " ");
-  let route;
+  let route, lastPose;
+  function draw(pose, highlight) {
+    lastPose = pose;
+    render(pose, highlight);
+  }
+  function clearClearance() {
+    clearance.hidden = true;
+    clearance.textContent = "";
+  }
   function routeSummary(prepared) {
     const closest = linkName(prepared.closest_link ?? prepared.bench?.closest_link);
     const suffix = closest ? " · closest buffered link " + closest : "";
     if (prepared.recovery_label) return [
       "Recovery under supervision · nominal starting clearance " + mm(prepared.nominal_initial_clearance_m) + ".",
       "Full-buffer diagnostic across the route " + mm(prepared.minimum_clearance_m) + suffix + ". Recovery lacks the required 10 mm full-buffer clearance.",
-      "Ordinary segment conservative minimum " + mm(prepared.ordinary_minimum_m) + ".",
+      "Ordinary segment checked full-corridor minimum " + mm(prepared.ordinary_minimum_m) + ".",
     ].join(" ");
-    return "Ordinary route · conservative minimum " + mm(prepared.ordinary_minimum_m) + suffix + ".";
+    return "Ordinary route · checked full-corridor minimum " + mm(prepared.ordinary_minimum_m) + suffix + ".";
   }
-  function showClearance(bench, step, measured = false) {
+  function showClearance({bench, step, sample, unavailable}) {
     const bounds = step?.bounds;
-    const recovery = step?.kind === "lift_away" || (!step && route?.recovery_label && phase !== "running");
-    const link = measured ? bench?.closest_link : (bounds?.full_envelope ?? bounds)?.closest_link ?? bench?.closest_link;
-    const value = measured || !bounds ? recovery ? bench?.nominal_clearance_m : bench?.conservative_clearance_m
-      : recovery ? bounds.nominal_minimum_m : bounds.minimum_m;
-    const basis = recovery ? "Recovery under supervision · nominal" : "Ordinary full-buffer";
+    const recovery = step?.kind === "lift_away";
+    const link = sample ? bench?.closest_link : unavailable ? undefined : (bounds?.full_envelope ?? bounds)?.closest_link;
     clearance.hidden = false;
-    clearance.textContent = [basis + (measured ? " current " : " clearance ") + mm(value),
-      recovery && "nominal start " + mm(route?.nominal_initial_clearance_m),
-      Number.isFinite(route?.ordinary_minimum_m) && "ordinary route minimum " + mm(route.ordinary_minimum_m),
-      link && "closest buffered link " + linkName(link)].filter(Boolean).join(" · ");
+    clearance.textContent = [
+      unavailable,
+      sample && sample + " · conservative static clearance estimate " + mm(bench?.conservative_clearance_m),
+      sample && (!route || route.recovery_label) && Number.isFinite(bench?.nominal_clearance_m)
+        && "nominal static estimate " + mm(bench.nominal_clearance_m),
+      recovery && bounds && "Recovery under supervision · checked nominal edge minimum " + mm(bounds.nominal_minimum_m),
+      step?.kind === "ordinary" && bounds && "Checked ordinary edge · full-corridor minimum " + mm(bounds.minimum_m),
+      route?.plan.steps.length && Number.isFinite(route.ordinary_minimum_m)
+        && "Checked ordinary route · full-corridor minimum " + mm(route.ordinary_minimum_m),
+      link && (sample ? "closest buffered link in sample " : recovery ? "edge diagnostic closest buffered link " : "closest buffered link on edge ") + linkName(link),
+    ].filter(Boolean).join(" · ");
     return link;
   }
   function showRecord(prepared, report, bench) {
@@ -59,8 +71,15 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     const completed = value.progress?.completed ?? report?.steps?.filter(s => s.outcome === "completed").length ?? 0;
     const checkedStep = step ?? ((value.running || failed) ? route?.plan.steps[completed] : undefined);
     const activeJoint = step?.joint ?? (failed && report.final_snapshot?.motion_failure ? checkedStep?.joint : undefined);
-    const closestLink = showClearance(value.bench, checkedStep, true);
-    if (value.model_pose) render(value.model_pose, activeJoint || closestLink ? {joint:activeJoint, closestLink, mode: "physical"} : undefined);
+    const finalUnavailable = report?.final_pose === null || report?.final_read_error;
+    const closestLink = finalUnavailable
+      ? showClearance({unavailable:"Final clearance unavailable · final encoder read failed. Viewer may show earlier feedback."})
+      : showClearance({
+        bench:value.bench, step:value.running ? step : undefined,
+        sample:value.already_reached ? "Read-only measured sample" : report?.final_pose ? "Final measured sample" : "Last reported encoder sample",
+      });
+    if (value.model_pose || lastPose) draw(value.model_pose ?? lastPose,
+      activeJoint || closestLink ? {joint:activeJoint, closestLink, mode:"physical"} : undefined);
     if (value.arm) onArm(value.arm);
     if (phase !== "running") return;
     if (cancelled) status.textContent = "Stop requested · waiting for measured feedback.";
@@ -85,7 +104,13 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     try {
       const value = await api("open-pose-status");
       if (current === operation && phase === "running") show(value);
-    } catch (error) { if (current === operation && phase === "running") status.textContent = `Feedback unavailable · ${error.message}`; }
+    } catch (error) {
+      if (current === operation && phase === "running") {
+        status.textContent = `Feedback unavailable · ${error.message}`;
+        showClearance({unavailable:"Clearance sample unavailable · viewer shows earlier feedback."});
+        if (lastPose) draw(lastPose);
+      }
+    }
     if (current === operation && phase === "running") pollTimer = setTimeout(poll, 200);
   }
   async function cancelOffer() {
@@ -106,7 +131,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   button.onclick = async () => {
     if (active() || locked || !connected) return;
     operation++;
-    phase = "preparing"; cancelled = false; token = undefined; route = undefined; clearance.hidden = true;
+    phase = "preparing"; cancelled = false; token = undefined; route = lastPose = undefined; clearClearance();
     status.hidden = false; status.textContent = "Preparing a read-only preview of the path to open pose…";
     controls(); setBusy(true);
     try {
@@ -114,12 +139,10 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       token = prepared.token ?? prepared.review_token;
       if (cancelled) { await cancelOffer(); return; }
       if (prepared.plan.outcome !== "checked") {
-        if (prepared.model_poses?.[0]) render(prepared.model_poses[0], {closestLink:prepared.bench?.closest_link});
+        const closestLink = showClearance({bench:prepared.bench, sample:"Measured start"});
+        if (prepared.model_poses?.[0]) draw(prepared.model_poses[0], {closestLink});
         showRecord(prepared, undefined, prepared.bench);
         status.textContent = "No checked route · " + (prepared.plan.reason ?? "unknown planner outcome");
-        clearance.hidden = false;
-        clearance.textContent = "Measured start · nominal model clearance " + mm(prepared.bench?.nominal_clearance_m)
-          + " · closest buffered link " + (linkName(prepared.bench?.closest_link) ?? "unavailable");
         onResult(false);
         return;
       }
@@ -129,9 +152,9 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         throw new Error("The open-pose preview is incomplete. Prepare it again before moving.");
       }
       if (prepared.already_reached && !token && !prepared.requires_model_match) {
-        if (prepared.model_poses[0]) render(prepared.model_poses[0]);
-        status.textContent = "All six joints already match the open reference within ±0.5% of calibrated travel. No movement or torque change was requested.";
-        showClearance(prepared.bench);
+        const closestLink = showClearance({bench:prepared.bench, sample:"Read-only measured sample"});
+        if (prepared.model_poses[0]) draw(prepared.model_poses[0], {closestLink});
+        status.textContent = "Read-only check found all six joints already within ±0.5% of the open reference. It requested no movement or torque change.";
         onResult(true);
         return;
       }
@@ -140,8 +163,8 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       for (let index = 0; index < prepared.model_poses.length; index++) {
         if (cancelled) { await cancelOffer(); return; }
         const step = prepared.plan.steps[index - 1];
-        const closestLink = showClearance(prepared.bench, step);
-        render(prepared.model_poses[index], {joint:step?.joint, mode:"simulation", closestLink});
+        const closestLink = step ? showClearance({step}) : showClearance({bench:prepared.bench, sample:"Measured start"});
+        draw(prepared.model_poses[index], {joint:step?.joint, mode:"simulation", closestLink});
         status.textContent = `Preview only · ${index}/${prepared.plan.total_count} moves${step ? " · " + JOINTS[step.joint] : " · current pose"}`;
         await new Promise(resolve => setTimeout(resolve, 80));
       }
@@ -150,10 +173,10 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       if (cancelled) { await cancelOffer(); return; }
       phase = "confirming";
       const actual = prepared.model_poses[0];
-      render(actual, {closestLink:prepared.bench?.closest_link});
-      showClearance(prepared.bench);
+      const closestLink = showClearance({bench:prepared.bench, sample:"Measured start"});
+      draw(actual, {closestLink});
       const readOnly = prepared.already_reached;
-      const summary = routeSummary(prepared);
+      const summary = readOnly ? "" : routeSummary(prepared);
       const prompt = readOnly
         ? "All six joints already match the midpoint. This review reads the encoders without changing goals or torque."
         : `Review all ${prepared.plan.total_count} checked moves on Arm ${label}, including any temporary detours. Confirming enables holding torque if needed. After holding is verified, clear hands and supports during the 5-second countdown. Each movement has a 1-second warning. Watch the arm and keep Stop within reach.`;
@@ -179,7 +202,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       show(value);
       if (value.already_reached) {
         showRecord(prepared, undefined, value.bench);
-        status.textContent = "Measured open pose and model match confirmed. No movement or torque change was requested.";
+        status.textContent = "Read-only review confirmed the measured open pose and model match. It requested no movement or torque change.";
         onResult(true);
         return;
       }
@@ -192,6 +215,10 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     } catch (error) {
       onResult(false);
       status.textContent = error.message;
+      if (phase === "running") {
+        showClearance({unavailable:"Final clearance unavailable · viewer may show earlier feedback."});
+        if (lastPose) draw(lastPose);
+      }
       if (token) { try { await cancelOffer(); } catch {} }
     } finally {
       clearTimeout(pollTimer);
@@ -200,9 +227,9 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     }
   };
   return {
-    active,
+    active, clearClearance,
     sync(isLocked, isConnected) {
-      if (!isConnected && connected && !active()) { status.hidden = true; clearance.hidden = true; route = undefined; }
+      if (!isConnected && connected && !active()) { status.hidden = true; clearClearance(); route = lastPose = undefined; }
       locked = isLocked; connected = isConnected;
       if (!connected && active()) void stopOperation("Connection changed · stopping the open-pose operation.");
       controls();

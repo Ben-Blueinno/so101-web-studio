@@ -4,11 +4,16 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
   let reachResult;
-  let referencePose;
+  let referencePose, alignmentOwnsFrame = false, openPoseFrame;
   const alignment = createMidpointReferenceUI({get, api,
-    onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); },
-    onClear() { if (referencePose && !running && !previewing) render(referencePose); }});
-  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, render, onArm, onRunStart: onOpenPoseRunStart,
+    onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); alignmentOwnsFrame = true; },
+    onClear() { if (alignmentOwnsFrame) render(referencePose); }});
+  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, onArm, onRunStart: onOpenPoseRunStart,
+    render(pose, highlight) {
+      alignmentOwnsFrame = false;
+      openPoseFrame = JSON.stringify(pose);
+      drawPose(pose, highlight);
+    },
     onResult(reached) { reachResult = reached; }});
   const fields = ["amplitude", "tolerance", "hold_ms", "step_size", "endpoint_inset"];
   let nextAction = "connect", currentArm, previewing = false;
@@ -68,6 +73,12 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     dirty = false;
   }
   function render(pose, joint) {
+    alignmentOwnsFrame = false;
+    openPoseFrame = undefined;
+    openPose.clearClearance();
+    drawPose(pose, joint);
+  }
+  function drawPose(pose, joint) {
     get("verification-viewer").hidden = false;
     get("verification-empty").hidden = true;
     draw ??= createViewer(get("verification-viewer"), SO101_MODEL, null);
@@ -82,7 +93,8 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     currentArm = value.arm;
     hasSettings = Boolean(value.settings);
     if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed. Review the new small limits, then Preview test. Previous results are historical.";
-    if (value.arm?.model_pose && !previewing && !alignment.active() && !openPose.active()) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
+    if (!value.running && value.arm?.model_pose && !previewing && !alignment.active() && !openPose.active()
+      && JSON.stringify(value.arm.model_pose) !== openPoseFrame) render(value.arm.model_pose);
     if (value.running) {
       const warning = value.warning, progress = value.progress;
       status.textContent = warning && value.phase !== "moving"
@@ -244,6 +256,8 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       get(id).title = !ready || prerequisites.holding === false ? "Complete the preparation step above first" : id === "verification-save" ? "Save test options" : "Preview movement test in 3D";
     }
     if (!connected) {
+      openPoseFrame = undefined;
+      alignmentOwnsFrame = false;
       get("verification-viewer").hidden = true;
       get("verification-empty").hidden = false;
       get("verification-empty").textContent = "Connect USB to read the arm.";

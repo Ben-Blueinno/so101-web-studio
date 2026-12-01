@@ -1,21 +1,21 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function fixture(){
- const nodes=new Map(),calls=[],frames=[],busy=[],arms=[],timers=new Map();let next=0,confirm=true,confirmations=0,review,runStarts=0,stopAtFrame=0, responder;
+ const nodes=new Map(),calls=[],frames=[],clearances=[],busy=[],arms=[],timers=new Map();let next=0,confirm=true,confirmations=0,review,runStarts=0,stopAtFrame=0, responder;
  const get=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',setAttribute(){}});return nodes.get(id);};
  const prepared={token:'open-review',plan:{outcome:'checked',steps:[{joint:'elbow_flex',raw_target:2047,target:0}],total_count:1,criteria:{max_step:3,tolerance:.5,hold_ms:500,band_percent:.5},start_raw:{elbow_flex:2030},targets_raw:{elbow_flex:2047}},model_poses:[{elbow_flex:1},{elbow_flex:0}]};
- const result={running:false,arm:{label:'A',pose:{'elbow_flex.pos':0}},model_pose:{elbow_flex:0},report:{outcome:'completed',steps:[{}],comparison:{matched:true}}};
+ const result={running:false,arm:{label:'A',pose:{'elbow_flex.pos':0}},model_pose:{elbow_flex:0},report:{outcome:'completed',final_pose:{elbow_flex:2047},steps:[{}],comparison:{matched:true}}};
  const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex'},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
  let ui;
- ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
- ui.sync(false,true);return {ui,get,calls,frames,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(){stopAtFrame=1;}};
+ ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);clearances.push(get('open-pose-clearance').textContent);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
+ ui.sync(false,true);return {ui,get,calls,frames,clearances,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(){stopAtFrame=1;}};
 }
 test('Reach open pose previews every bounded frame before one confirmation and one run',async()=>{const f=fixture();await f.get('reach-open-pose').onclick();assert.equal(f.confirmations(),1);assert.equal(f.frames[0][0],f.prepared.model_poses[0]);assert.equal(f.frames[1][0],f.prepared.model_poses[1]);assert.deepEqual(f.calls.map(c=>c[0]),['open-pose-prepare','open-pose-previewed','open-pose-run']);assert.equal(f.calls.at(-1)[1].confirmed,true);assert.equal(f.calls.at(-1)[1].token,'open-review');assert.deepEqual(f.busy,[true,false]);assert.equal(f.arms.length,1);assert.match(f.get('open-pose-status').textContent,/reached|verified/i);});
 test('cancelled confirmation invalidates the offer and never runs or saves rest',async()=>{const f=fixture();f.cancelConfirm();await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.equal(f.calls.at(-1)[0],'open-pose-cancel');assert.equal(f.calls.some(c=>c[0]==='save-rest'),false);});
 test('Stop during preview prevents preview authorization and every motor command',async()=>{const f=fixture();f.stopPreview();await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-previewed'),false);assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.equal(f.confirmations(),0);assert.ok(f.calls.some(c=>c[0]==='stop'));});
 test('disconnected or externally locked cards disable Reach while active Stop remains available',()=>{const f=fixture();f.ui.sync(false,false);assert.equal(f.get('reach-open-pose').disabled,true);f.ui.sync(true,true);assert.equal(f.get('reach-open-pose').disabled,true);f.ui.sync(false,true);assert.equal(f.get('reach-open-pose').disabled,false);});
 
-test('already aligned response performs no confirmation, preview authorization, torque or run',async()=>{const f=fixture();f.prepared.already_reached=true;f.prepared.token=null;f.prepared.plan.steps=[];f.prepared.plan.total_count=0;f.prepared.model_poses=[{elbow_flex:0}];await f.get('reach-open-pose').onclick();assert.deepEqual(f.calls.map(c=>c[0]),['open-pose-prepare']);assert.equal(f.confirmations(),0);assert.match(f.get('open-pose-status').textContent,/already.*±0.5%.*No movement or torque/s);});
+test('already aligned response performs no confirmation, preview authorization, torque or run',async()=>{const f=fixture();f.prepared.already_reached=true;f.prepared.token=null;f.prepared.plan.steps=[];f.prepared.plan.total_count=0;f.prepared.model_poses=[{elbow_flex:0}];await f.get('reach-open-pose').onclick();assert.deepEqual(f.calls.map(c=>c[0]),['open-pose-prepare']);assert.equal(f.confirmations(),0);assert.match(f.get('open-pose-status').textContent,/read-only check.*already.*±0.5%.*requested no movement or torque/is);});
 test('Stop while preparation is awaiting prevents authorization and motion after the reply arrives',async()=>{const f=fixture();let resolve;f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>{resolve=r;}):undefined);const started=f.get('reach-open-pose').onclick();await Promise.resolve();assert.equal(f.get('open-pose-stop').hidden,false);await f.get('open-pose-stop').onclick();resolve(f.prepared);await started;assert.equal(f.calls.some(c=>c[0]==='open-pose-previewed'||c[0]==='open-pose-run'),false);assert.deepEqual(f.busy,[true,false]);});
 test('run polling shows held countdown and Stop remains active without saving rest',async()=>{const f=fixture();let finish;const warning={running:true,phase:'warning',warning:{joint:'elbow_flex',target:0,raw_target:2047,holding:true,delay_ms:5000,deadline_ms:Date.now()+4000},progress:{completed:0,total:1},arm:{label:'A',holding:true,pose:{'elbow_flex.pos':1}},model_pose:{elbow_flex:1}};f.setResponder(action=>action==='open-pose-run'?new Promise(r=>{finish=r;}):action==='open-pose-status'?warning:undefined);const started=f.get('reach-open-pose').onclick();while(!finish)await Promise.resolve();assert.equal(f.get('open-pose-stop').disabled,false);await f.timer(200);assert.match(f.get('open-pose-status').textContent,/Holding verified.*moving in [1-5] seconds/);await f.get('open-pose-stop').onclick();finish({...f.result,report:{outcome:'stopped',error:'Stopped'}});await started;assert.match(f.get('open-pose-status').textContent,/stopped/);assert.equal(f.calls.some(c=>c[0]==='save-rest'),false);});
 test('program invalidation during preview stops and cancels rather than authorizing stale movement',async()=>{const f=fixture();let resolve;f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>{resolve=r;}):undefined);const started=f.get('reach-open-pose').onclick();await Promise.resolve();f.ui.invalidate();resolve(f.prepared);await started;assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.ok(f.calls.some(c=>c[0]==='stop'));});
@@ -86,4 +86,31 @@ test('failure disclosure preserves the last measured pose, separate decisive sam
   assert.equal(details.error_ticks.elbow_flex,-15);
   assert.equal(details.motion_failure.actual_raw.elbow_flex,2040);
   assert.equal(details.targets_raw.elbow_flex,2047);
+});
+
+test('measured clearance uses the static sample and the preview uses the checked corridor', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{bench:{conservative_clearance_m:.014343,closest_link:'gripper_link'},ordinary_minimum_m:.013671});
+  Object.assign(f.prepared.plan.steps[0],{kind:'ordinary',bounds:{minimum_m:.013671,closest_link:'moving_jaw_so101_v1_link'}});
+  f.result.bench={conservative_clearance_m:.015,closest_link:'wrist_flex_link'};
+  await f.get('reach-open-pose').onclick();
+  assert.match(f.clearances[0],/measured start.*static.*14\.3 mm/i);
+  assert.match(f.clearances[1],/checked ordinary edge.*full-corridor minimum 13\.7 mm/i);
+  assert.match(f.clearances.at(-1),/final measured sample.*static.*15\.0 mm/i);
+  assert.match(f.clearances.at(-1),/checked ordinary route.*full-corridor minimum 13\.7 mm/i);
+  assert.equal(f.frames.at(-1)[1].closestLink,'wrist_flex_link');
+});
+
+test('failed final encoder read removes the stale point estimate and closest link', async () => {
+  const f=fixture();
+  f.result.bench={conservative_clearance_m:.012,closest_link:'gripper_link'};
+  f.result.report={outcome:'failed',error:'serial read failed',final_pose:null,final_read_error:'serial read failed',steps:[]};
+  await f.get('reach-open-pose').onclick();
+  assert.match(f.get('open-pose-status').textContent,/failed.*serial read failed/);
+  assert.match(f.get('open-pose-clearance').textContent,/final clearance unavailable.*final encoder read failed/i);
+  assert.doesNotMatch(f.get('open-pose-clearance').textContent,/12\.0 mm|closest buffered link|current/i);
+  assert.equal(f.frames.at(-1)[1]?.closestLink,undefined);
+  const details=JSON.parse(f.get('verification-feedback').textContent);
+  assert.equal(details.final_raw,null);
+  assert.equal(details.final_read_error,'serial read failed');
 });

@@ -11,18 +11,24 @@ const hostedArm = (() => {
   const emptyProfile = () => Object.fromEntries([
     ["port", ""], ["id", ""], ["calibration_file", ""], ...SERIAL_JOINTS.map(joint => [joint, ""]),
   ]);
-  let stored = {profiles: {A: emptyProfile(), B: emptyProfile()}, files: {}, rests: {}};
-  try {
+  const emptySetup = () => ({
+    profiles: {A: emptyProfile(), B: emptyProfile()}, files: {}, rests: {}, configurations: {}, verifications: {},
+  });
+  function readSetup() {
     const previous = localStorage.getItem(storageKey);
-    if (previous) stored = JSON.parse(previous);
-  } catch { /* A new profile can still be used for this session. */ }
+    const setup = previous ? JSON.parse(previous) : emptySetup();
+    setup.configurations ??= {};
+    setup.verifications ??= {};
+    return setup;
+  }
+  let stored = emptySetup();
+  try { stored = readSetup(); }
+  catch { /* A new profile can still be used for this session. */ }
 
-  stored.configurations ??= {};
   const measuredConfigs = {};
 
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   const followers = new Map();
-  stored.verifications ??= {};
   let verificationOffer, verificationRun, motionRequest, referenceRead, stopRevision = 0;
   let openOffer, openRun;
   const openReports = {}, openRevisions = {};
@@ -222,9 +228,9 @@ const hostedArm = (() => {
     openRun = undefined;
     return openPoseStatus(label);
   }
-  function persistVerification(entry) {
+  async function persistVerification(label, entry) {
     delete entry.persistence_error;
-    try { save(); }
+    try { await save(setup => { setup.verifications[label] = entry; }); }
     catch { entry.persistence_error = "Report retained in this session only: browser storage is full or unavailable. Export JSON before closing."; }
   }
   async function verificationAction(action, data) {
@@ -241,7 +247,7 @@ const hostedArm = (() => {
       entry.settings = validateVerificationSettings(data.settings ?? entry.settings ?? defaultVerificationSettings(config), config);
       verificationOffer = undefined;
       delete verifiedSession[label];
-      persistVerification(entry);
+      await persistVerification(label, entry);
       return verificationStatus(label);
     }
     if (replay || calibrationSession) throw new Error("Finish the active route or calibration before testing.");
@@ -308,7 +314,7 @@ const hostedArm = (() => {
       entry.settings = criteria;
       entry.report = report;
       if (report.outcome === "completed") verifiedSession[label] = JSON.stringify([fingerprint, criteria, verificationRevisions[label] ?? 0]);
-      persistVerification(entry);
+      await persistVerification(label, entry);
       return verificationStatus(label);
     } finally { verificationRun = undefined; }
   }
@@ -330,8 +336,17 @@ const hostedArm = (() => {
   }
   let calibrationStatus = {phase: "idle", message: "", sample: ""}, calibrationRead;
 
-  function save() {
-    localStorage.setItem(storageKey, JSON.stringify(stored));
+  async function save(update, requireLock = false) {
+    // Every setup writer edits the latest document under the same origin lock.
+    const commit = async () => {
+      const setup = readSetup();
+      const result = await update(setup);
+      localStorage.setItem(storageKey, JSON.stringify(setup));
+      return result;
+    };
+    if (navigator.locks) return navigator.locks.request(storageKey, commit);
+    if (requireLock) throw new Error("Browser storage coordination is unavailable. Reopen Studio in desktop Chrome or Edge to save the first open rest.");
+    return commit();
   }
 
   function settings() {
@@ -374,6 +389,57 @@ const hostedArm = (() => {
 
   function restKey(arm) {
     return JSON.stringify([arm.label, stored.profiles[arm.label].id, arm.calibration]);
+  }
+
+  async function saveRest(arm, firstOpen) {
+    const label = arm.label, profile = stored.profiles[label], key = restKey(arm);
+    const config = await save(async setup => {
+      const configuration = setup.configurations[label];
+      const matchingConfig = configuration && JSON.stringify(configuration.calibration) === JSON.stringify(arm.calibration) ? configuration : undefined;
+      if (firstOpen) {
+        const file = profile.calibration_file?.split(/[/\\]/).at(-1);
+        if (JSON.stringify(setup.profiles[label]) !== JSON.stringify(profile)
+          || (file && JSON.stringify(setup.files[file]) !== JSON.stringify(arm.calibration)))
+          throw new Error("This arm’s browser profile changed. Reload Studio and review the setup before saving rest.");
+        if (Object.hasOwn(setup.rests, key)) {
+          const existing = setup.rests[key];
+          if (!SERIAL_JOINTS.every(joint => Number.isInteger(existing?.[joint])))
+            throw new Error("This arm already has a saved rest with missing or invalid encoder values. Review it in Robot.");
+          arm.validatePositions(existing, "saved_rest");
+          stored.rests[key] = arm.rest = existing;
+          if (matchingConfig) stored.configurations[label] = matchingConfig;
+          throw new Error("This arm already has a saved rest. Review it in Robot.");
+        }
+        arm.bench.requireMatch();
+        if (!arm.holding || arm.holdUnverified) throw new Error("Confirm holding before saving this open rest.");
+        await arm.bench.checkConfig(arm.benchConfig);
+        arm.holding = false;
+        arm.torqueState = "unknown";
+        arm.holdUnverified = true;
+        const states = [];
+        for (const j of SERIAL_JOINTS) states.push((await arm.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0]);
+        arm.holding = states.every(torque => torque === 1);
+        arm.torqueReleased = states.every(torque => torque === 0);
+        arm.holdUnverified = !arm.holding && !arm.torqueReleased;
+        arm.torqueState = arm.holding ? "on" : arm.torqueReleased ? "off" : "unknown";
+        if (!arm.holding) throw new Error("Torque hold was lost. Support the arm and review holding before saving rest.");
+      }
+      arm.current = await arm.bus.positions();
+      arm.validatePositions(arm.current);
+      if (firstOpen) {
+        if (!checkMidpointReference(arm.current, arm.calibration).matched)
+          throw new Error("Confirm holding and reach the open midpoint again before saving this rest.");
+        arm.bench.requireMatch();
+        arm.bench.readSample(arm.current);
+        arm.bench.checkPose(arm.current);
+      }
+      setup.rests[key] = {...arm.current};
+      if (matchingConfig) matchingConfig.rest_raw = {...arm.current};
+      return matchingConfig;
+    }, firstOpen);
+    stored.rests[key] = arm.rest = arm.current;
+    if (config) stored.configurations[label] = config;
+    offer = undefined;
   }
 
   function getCalibration(name) {
@@ -669,10 +735,10 @@ const hostedArm = (() => {
       }));
       // Keep a browser copy even if the cable is unplugged during the write.
       stored.files[name] = saved;
-      save();
+      await save(setup => { setup.files[name] = saved; });
       await session.bus.writeCalibration(registers, session.before);
       stored.profiles[session.label].calibration_file = name;
-      save();
+      await save(setup => { setup.profiles[session.label].calibration_file = name; });
       return closeCalibration("done", "Calibration saved to this follower and verified on all six motors. Connect by USB to use it.", name);
     } catch (error) {
       return closeCalibration("error", error.message);
@@ -777,33 +843,47 @@ const hostedArm = (() => {
       return {...settings(), configuration: measuredConfigs[data.label]};
     }
     if (action === "config-save") {
+      const label = data.label;
       const configuration = validateArmConfig(data.configuration);
-      const profile = stored.profiles[data.label];
-      if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(profile[joint]))) {
-        configuration.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(profile[joint])]));
-      } else delete configuration.directions;
-      const rest = stored.rests[JSON.stringify([data.label, profile.id, configuration.calibration])];
-      if (rest) configuration.rest_raw = {...rest};
-      stored.configurations[data.label] = configuration;
-      save();
+      await save(setup => {
+        const profile = setup.profiles[label];
+        if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(profile[joint]))) {
+          configuration.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(profile[joint])]));
+        } else delete configuration.directions;
+        const rest = setup.rests[JSON.stringify([label, profile.id, configuration.calibration])];
+        if (rest) configuration.rest_raw = {...rest};
+        setup.configurations[label] = configuration;
+      });
+      stored.configurations[label] = configuration;
       return settings();
     }
     if (action === "config-import") {
       if (followers.size) throw new Error("Support and disconnect the arms before importing configuration. Import changes browser directions and rest metadata only.");
       const configurations = validateArmBundle(data.bundle);
       if (Object.hasOwn(configurations, "B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm configuration is Coming soon in this release.");
-      stored.configurations = {...stored.configurations, ...configurations};
-      for (const [label, configuration] of Object.entries(configurations)) {
-        if (configuration.verification) stored.verifications[label] = detached(configuration.verification);
-        delete verifiedSession[label];
-        if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) stored.profiles[label][joint] = String(sign);
-        if (configuration.rest_raw) {
-          const key = JSON.stringify([label, stored.profiles[label].id, configuration.calibration]);
-          stored.rests[key] = {...configuration.rest_raw};
+      const setup = await save(next => {
+        Object.assign(next.configurations, configurations);
+        for (const [label, configuration] of Object.entries(configurations)) {
+          if (configuration.verification) next.verifications[label] = detached(configuration.verification);
+          if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) next.profiles[label][joint] = String(sign);
+          if (configuration.rest_raw) {
+            const key = JSON.stringify([label, next.profiles[label].id, configuration.calibration]);
+            next.rests[key] = {...configuration.rest_raw};
+          }
         }
+        return next;
+      });
+      for (const label of Object.keys(configurations)) {
+        stored.profiles[label] = setup.profiles[label];
+        stored.configurations[label] = setup.configurations[label];
+        if (configurations[label].verification) stored.verifications[label] = setup.verifications[label];
+        if (configurations[label].rest_raw) {
+          const key = JSON.stringify([label, setup.profiles[label].id, configurations[label].calibration]);
+          stored.rests[key] = setup.rests[key];
+        }
+        delete verifiedSession[label];
       }
       preview = offer = undefined;
-      save();
       return {...settings(), imported_configurations: Object.keys(configurations)};
     }
     if (action === "cal-view") return {text: JSON.stringify(getCalibration(data.name), null, 2)};
@@ -823,39 +903,53 @@ const hostedArm = (() => {
     if (action === "profile-save") {
       const values = data.values;
       if (values.calibration_file) getCalibration(values.calibration_file);
-      stored.profiles[data.label] = Object.fromEntries(Object.keys(emptyProfile()).map(field =>
+      const profile = Object.fromEntries(Object.keys(emptyProfile()).map(field =>
         [field, String(values[field] ?? "").trim()]));
-      const config = stored.configurations[data.label];
-      if (config) {
-        if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(stored.profiles[data.label][joint]))) {
-          config.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(stored.profiles[data.label][joint])]));
-        } else delete config.directions;
-      }
-      save();
+      const config = await save(setup => {
+        setup.profiles[data.label] = profile;
+        const configuration = setup.configurations[data.label];
+        if (configuration) {
+          if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(profile[joint]))) {
+            configuration.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(profile[joint])]));
+          } else delete configuration.directions;
+        }
+        return configuration;
+      });
+      stored.profiles[data.label] = profile;
+      if (config) stored.configurations[data.label] = config;
       return settings();
     }
     if (action === "profile-remove") {
-      stored.profiles[data.label] = emptyProfile();
+      const profile = emptyProfile();
+      await save(setup => {
+        setup.profiles[data.label] = profile;
+        delete setup.configurations[data.label];
+      });
+      stored.profiles[data.label] = profile;
       delete stored.configurations[data.label];
-      save();
       return settings();
     }
     if (action === "cal-save") {
       if (!/^[A-Za-z0-9_-]{1,60}$/.test(data.name)) throw new Error("Use letters, numbers, underscores, or hyphens.");
       const name = data.name + ".json";
-      if (Object.hasOwn(stored.files, name) && !data.replace) throw new Error("Choose a new calibration name.");
-      stored.files[name] = validateCalibration(JSON.parse(data.text));
-      save();
+      const calibration = validateCalibration(JSON.parse(data.text));
+      await save(setup => {
+        if (Object.hasOwn(setup.files, name) && !data.replace) throw new Error("Choose a new calibration name.");
+        setup.files[name] = calibration;
+      });
+      stored.files[name] = calibration;
       return settings();
     }
     if (action === "cal-archive") {
-      for (const profile of Object.values(stored.profiles)) {
-        if (profile.calibration_file.split(/[/\\]/).at(-1) === data.name) {
-          throw new Error("Remove the calibration from its profile first.");
+      await save(setup => {
+        for (const profile of Object.values(setup.profiles)) {
+          if (profile.calibration_file.split(/[/\\]/).at(-1) === data.name) {
+            throw new Error("Remove the calibration from its profile first.");
+          }
         }
-      }
+        delete setup.files[data.name];
+      });
       delete stored.files[data.name];
-      save();
       return settings();
     }
     if (action === "cal-read") {
@@ -981,43 +1075,15 @@ const hostedArm = (() => {
         if (action === "prepare-rest") offer = undefined;
         if (action === "prepare-rest" && arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay) throw new Error("Finish or discard the active replay first.");
-        if (action === "save-rest" && data.first_open_rest === true) {
-          if (stored.rests[restKey(arm)]) throw new Error("This arm already has a saved rest. Review it in Robot.");
-          arm.bench.requireMatch();
-          if (!arm.holding || arm.holdUnverified) throw new Error("Confirm holding before saving this open rest.");
-          await arm.bench.checkConfig(arm.benchConfig);
-          arm.holding = false;
-          arm.torqueState = "unknown";
-          arm.holdUnverified = true;
-          const states = [];
-          for (const j of SERIAL_JOINTS) states.push((await arm.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0]);
-          arm.holding = states.every(torque => torque === 1);
-          arm.torqueReleased = states.every(torque => torque === 0);
-          arm.holdUnverified = !arm.holding && !arm.torqueReleased;
-          arm.torqueState = arm.holding ? "on" : arm.torqueReleased ? "off" : "unknown";
-          if (!arm.holding) throw new Error("Torque hold was lost. Support the arm and review holding before saving rest.");
+        if (action === "save-rest") {
+          await saveRest(arm, data.first_open_rest === true);
+          return arm.snapshot();
         }
         arm.current = await arm.bus.positions();
         arm.validatePositions(arm.current);
         if (action === "read-pose") {
           arm.initial = arm.current;
           preview = offer = undefined;
-        } else if (action === "save-rest") {
-          arm.validatePositions(arm.current);
-          if (data.first_open_rest === true) {
-            if (!checkMidpointReference(arm.current, arm.calibration).matched)
-              throw new Error("Confirm holding and reach the open midpoint again before saving this rest.");
-            arm.bench.requireMatch();
-            if (stored.rests[restKey(arm)]) throw new Error("This arm already has a saved rest. Review it in Robot.");
-            arm.bench.readSample(arm.current);
-            arm.bench.checkPose(arm.current);
-          }
-          stored.rests[restKey(arm)] = arm.current;
-          const config = stored.configurations[arm.label];
-          if (config && JSON.stringify(config.calibration) === JSON.stringify(arm.calibration)) config.rest_raw = {...arm.current};
-          save();
-          arm.rest = arm.current;
-          offer = undefined;
         } else {
           if (!stored.rests[restKey(arm)]) throw new Error("Explicitly save this arm’s supported rest before recovery.");
           const start = {...arm.current}, target = {...arm.rest};
