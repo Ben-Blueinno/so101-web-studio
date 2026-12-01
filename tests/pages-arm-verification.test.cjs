@@ -470,7 +470,7 @@ test('open reach blocks invalid direction settings and zero motor output rather 
  const f=fixture();await f.api.request('profile-save',{label:'A',values:{elbow_flex:'invalid'}});await f.api.connectUSB('A','single');await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/directions/i);assert.equal(f.writes.length,0);
  const g=fixture(),buses=await openReady(g),bus=buses[0],read=bus.read;
  bus.read=async(id,reg,width)=>reg===48?[0,0]:read(id,reg,width);
- await assert.rejects(g.api.request('open-pose-prepare',{label:'A'}),/zero.*Settings/i);assert.equal(bus.writes.length,0);
+ await assert.rejects(g.api.request('open-pose-prepare',{label:'A'}),/zero.*Open Motor tuning and arm profile/i);assert.equal(bus.writes.length,0);
 });
 test('Stop cancels open run queued behind alignment before hold or target writes',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
