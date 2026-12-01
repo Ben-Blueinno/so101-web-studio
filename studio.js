@@ -24,7 +24,10 @@ let activeMode = "single";
 let cleanProgram, guideDraw, guideFrame;
 
 async function api(action, data = {}) {
-  const result = await hostedArm.request(action, data);
+  let result;
+  try { result = await hostedArm.request(action, data); }
+  catch (error) { rangeFaultUI.error(error); throw error; }
+  rangeFaultUI.result(action, result);
   if (result?.profiles) {
     settings = result;
     for (const card of armCards.values()) card.setSettings(result);
@@ -43,10 +46,11 @@ function hook(id, fn, status = programStatus) {
 }
 
 let confirmationPoseGuide;
-function confirmAction(message, buttonText = "Continue", poseGuide) {
+function confirmAction(message, buttonText = "Continue", poseGuide, cancelText = "Cancel") {
   const dialog = get("confirm-dialog");
   dialog.returnValue = "";
   dialog.querySelector('button[value="confirm"]').textContent = buttonText;
+  dialog.querySelector('button[value="cancel"]').textContent = cancelText;
   get("confirm-message").textContent = message;
   confirmationPoseGuide ??= createManualPoseGuide(get, "confirm-pose");
   confirmationPoseGuide.show(poseGuide?.kind, poseGuide?.pose);
@@ -55,6 +59,25 @@ function confirmAction(message, buttonText = "Continue", poseGuide) {
     dialog.showModal();
   });
 }
+
+const rangeFaultUI = createRangeFaultUI({
+  confirm: confirmAction,
+  canPrompt: () => !moving && !returningToRest && !calibrating && !actionPending
+    && !compiling && !simulating && !get("confirm-dialog").open,
+  navigate(label, view) {
+    selectView(view);
+    if (view === "calibration") {
+      const control = get(label + "-cal-start");
+      get(label + "-calibration-title").scrollIntoView({block: "start", behavior: "instant"});
+      (control.disabled ? get(label + "-calibration-title") : control).focus();
+    } else {
+      get(label + "-component-controls").hidden = false;
+      get("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
+      get("component-" + label).scrollIntoView({block: "start", behavior: "instant"});
+      get("component-controls-trigger-" + label).focus();
+    }
+  },
+});
 
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 function selectView(view) {
@@ -1105,7 +1128,11 @@ function createArmCards(label, data) {
   }, calFilesStatus);
 
   async function connectArm() {
-    const result = await hostedArm.connectUSB(label, activeMode);
+    rangeFaultUI.retry(label);
+    let result;
+    try { result = await hostedArm.connectUSB(label, activeMode); }
+    catch (error) { rangeFaultUI.error(error); throw error; }
+    rangeFaultUI.result("connect", result);
     showSettings(await armApi("settings"));
     populateProfile();
     connected(result);

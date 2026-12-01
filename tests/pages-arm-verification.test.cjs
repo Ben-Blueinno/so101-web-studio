@@ -4,10 +4,11 @@ const fs=require('node:fs');
 const vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 const programSource='def route(robot):\n    robot.send_action({"A.elbow_flex.pos": 0})\n';
-function fixture(){
+function fixture(options={}){
  const cal=Object.fromEntries(joints.map((j,i)=>[j,{id:i+1,drive_mode:0,homing_offset:0,range_min:100,range_max:4000}]));
  const config={schema_version:1,robot_model:'so101_follower',calibration:cal,motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}])),directions:Object.fromEntries(joints.map(j=>[j,-1])),rest_raw:Object.fromEntries(joints.map(j=>[j,1700]))};
  const writes=[];const storage=new Map();
+ if(options.stored)storage.set("so101-web-studio:usb-setup:v1",JSON.stringify(options.stored));
  const bus={async calibration(){return structuredClone(cal);},async positions(){return Object.fromEntries(joints.map(j=>[j,2000]));},async read(id,reg,width){if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];if(reg===40)return [bus.torque??0];if(reg===42){const v=bus.goals?.[joints[id-1]]??2000;return [v&255,v>>8];}return [0];},async write(...args){writes.push(args);if(args[0]===40)bus.torque=Object.values(args[1])[0];if(args[0]===42)bus.goals={...bus.goals,...args[1]};},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
  const ctx=vm.createContext({SO101_ROUTE_SETTINGS:{home:{}},JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
@@ -338,4 +339,47 @@ for(const action of ['deploy','move'])test(`Stop invalidates ${action} waiting b
  const queued=f.api.request(action,{label:'A',preview_id:'id',plan_id:'id',index:0}).then(value=>({value}),error=>({error}));
  await f.api.request('stop');f.bus.positions=positions;release(Object.fromEntries(joints.map(j=>[j,2047])));await reference;
  const result=await queued;assert.match(result.error.message,/stopped/i);assert.equal(f.writes.length,0);
+});
+
+test('connection diagnoses measured range failure before closing USB, with exact raw bounds and no writes',async()=>{
+ const f=fixture();let closed=0;f.bus.close=async()=>{closed++;};
+ f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,j==='elbow_flex'?99:2000]));
+ await assert.rejects(f.api.connectUSB('A','single'),error=>{
+  assert.equal(error.code,'JOINT_OUT_OF_RANGE');assert.equal(error.range_fault.source,'current');assert.equal(error.range_fault.joint,'elbow_flex');assert.equal(error.range_fault.raw,99);assert.equal(error.range_fault.minimum_raw,100);assert.equal(error.range_fault.maximum_raw,4000);return true;
+ });
+ assert.equal(closed,1);assert.equal(f.writes.length,0);assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.connected,false);
+});
+test('connection distinguishes a corrupt saved rest from valid hardware and preserves the saved file',async()=>{
+ const first=fixture();await first.api.connectUSB('A','single');await first.api.request('save-rest',{label:'A'});
+ const stored=JSON.parse(first.storage.get('so101-web-studio:usb-setup:v1'));Object.values(stored.rests)[0].elbow_flex=99;
+ const f=fixture({stored});let closed=0;f.bus.close=async()=>{closed++;};
+ await assert.rejects(f.api.connectUSB('A','single'),error=>{assert.equal(error.range_fault.source,'saved_rest');assert.equal(error.range_fault.raw,99);assert.match(error.message,/saved rest.*current calibration/);return true;});
+ assert.equal(closed,1);assert.equal(f.writes.length,0);assert.equal(Object.values(JSON.parse(f.storage.get('so101-web-studio:usb-setup:v1')).rests)[0].elbow_flex,99);
+});
+test('live midpoint disagreement inside calibrated travel is not a calibration range fault',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');const r=await f.api.request('midpoint-reference',{label:'A'});
+ assert.equal(r.matched,false);assert.ok(r.unreached.length);assert.equal(r.range_fault,null);assert.equal(f.writes.length,0);
+ f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,j==='elbow_flex'?99:2000]));
+ await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),error=>{assert.equal(error.range_fault.source,'current');return true;});
+ const failed=await f.api.request('verification-status',{label:'A'});assert.equal(failed.arm.range_fault.raw,99);assert.equal(failed.arm.range_fault.joint,'elbow_flex');assert.equal(f.writes.length,0);
+});
+test('telemetry records a fresh measured range fault, then clears it only after a valid six-joint sample',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,j==='elbow_flex'?99:2000]));
+ const bad=await f.api.request('telemetry');assert.equal(bad.live,false);assert.equal(bad.arms.A.range_fault.source,'current');assert.equal(bad.arms.A.range_fault.raw,99);
+ f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,2000]));const good=await f.api.request('telemetry');assert.equal(good.live,true);assert.equal(good.arms.A.range_fault,null);assert.equal(f.writes.length,0);
+});
+for(const action of ['read-pose','save-rest','hold-pose'])test(`fresh out-of-range current read blocks ${action} without goal or torque writes`,async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,j==='elbow_flex'?99:2000]));
+ await assert.rejects(f.api.request(action,{label:'A',confirmed:true}),error=>{assert.equal(error.range_fault.source,'current');return true;});assert.equal(f.writes.length,0);
+});
+
+test('verification preparation classifies a fresh range fault before the generic rest tolerance check',async()=>{
+ const f=fixture();await ready(f);f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,j==='elbow_flex'?99:2000]));
+ await assert.rejects(f.api.request('verification-prepare',{label:'A'}),error=>{assert.equal(error.range_fault.source,'current');assert.equal(error.range_fault.raw,99);return true;});assert.equal(f.writes.length,0);
+});
+for(const badRead of [1,2])test(`rest recovery diagnoses out-of-range read ${badRead} without writing a new goal`,async()=>{
+ const f=fixture(),buses=simulate(f);await ready(f);const bus=buses[0];bus.pose.elbow_flex=bus.goals.elbow_flex=2200;
+ const p=await f.api.request('prepare-rest',{label:'A'});bus.writes.length=0;const positions=bus.positions;let reads=0;
+ bus.positions=async()=>{const pose=await positions();if(++reads===badRead)pose.elbow_flex=99;return pose;};
+ await assert.rejects(f.api.request('return-rest',{label:'A',token:p.token,confirmed:true}),error=>{assert.equal(error.range_fault.source,'current');assert.equal(error.range_fault.raw,99);return true;});assert.equal(bus.writes.length,0);
 });

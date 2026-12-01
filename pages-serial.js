@@ -200,6 +200,21 @@ class ServoSerial {
   }
 }
 
+class ServoRangeError extends Error {
+  constructor(arm, joint, raw, source) {
+    const {range_min, range_max} = arm.calibration[joint];
+    const unit = joint === "gripper" ? "%" : "°";
+    const actual = arm.units(joint, raw), minimum = arm.units(joint, range_min), maximum = arm.units(joint, range_max);
+    const description = source === "saved_rest" ? "saved rest is outside the current calibration"
+      : source === "target" ? "programmed target is outside its calibrated limits" : "measured position is outside its calibrated limits";
+    super(`${JOINTS[joint]} ${description}: ${raw} ticks (${actual.toFixed(2)}${unit}); allowed ${range_min}–${range_max} ticks (${minimum.toFixed(2)}–${maximum.toFixed(2)}${unit}).`);
+    this.name = "ServoRangeError";
+    this.code = "JOINT_OUT_OF_RANGE";
+    this.range_fault = {code: this.code, label: arm.label, joint, source, raw,
+      minimum_raw: range_min, maximum_raw: range_max, actual, minimum, maximum, unit};
+  }
+}
+
 class BrowserFollower {
   constructor(bus, label, calibration, directions, current) {
     this.bus = bus;
@@ -242,7 +257,7 @@ class BrowserFollower {
     return {label: this.label, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
       model_pose: this.model(this.current), preview_start: this.model(this.initial),
-      at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}};
+      range_fault: this.rangeFault ?? null, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}};
   }
 
   recordDriveFeedback(joints) {
@@ -270,13 +285,23 @@ class BrowserFollower {
     }).join(" · ");
   }
 
-  validatePositions(pose) {
+  validatePositions(pose, source = "current") {
+    if (source === "current") {
+      const invalid = SERIAL_JOINTS.find(joint => !Number.isInteger(pose?.[joint]) || pose[joint] < 0 || pose[joint] > 4095);
+      if (invalid) throw new Error(`${JOINTS[invalid]} encoder read is missing or invalid. Read the arm again; calibration has not been diagnosed.`);
+    }
     for (const [joint, raw] of Object.entries(pose)) {
       const {range_min, range_max} = this.calibration[joint];
-      if (!Number.isInteger(raw) || raw < range_min || raw > range_max) {
-        throw new Error(`${JOINTS[joint]} is outside its calibrated limits.`);
+      if (!Number.isInteger(raw) || (source === "current" && (raw < 0 || raw > 4095))) {
+        throw new Error(`${JOINTS[joint]} returned an invalid encoder position. Read the arm again; calibration has not been diagnosed.`);
+      }
+      if (raw < range_min || raw > range_max) {
+        const error = new ServoRangeError(this, joint, raw, source);
+        if (source === "current") this.rangeFault = error.range_fault;
+        throw error;
       }
     }
+    if (source === "current") this.rangeFault = undefined;
   }
 
   verifyStartingPose(expected, actual) {
@@ -306,10 +331,11 @@ class BrowserFollower {
 
   target(joint, goal) {
     const {range_min, range_max} = this.calibration[joint];
-    if (!(this.units(joint, range_min) <= goal && goal <= this.units(joint, range_max))) {
-      throw new Error(`${JOINTS[joint]} target is outside its calibrated limits.`);
-    }
+    if (!Number.isFinite(goal)) throw new Error(`${JOINTS[joint]} target must be a finite number.`);
     const raw = Math.round(this.origin(joint) + goal / this.scale(joint));
+    if (!(this.units(joint, range_min) <= goal && goal <= this.units(joint, range_max))) {
+      throw new ServoRangeError(this, joint, raw, "target");
+    }
     return raw;
   }
 
@@ -324,9 +350,9 @@ class BrowserFollower {
         !Number.isInteger(holdMS) || holdMS < 500 || holdMS > 5000) throw new Error("Invalid movement verification criteria.");
     if (criteria.stationary_raw !== undefined) {
       if (!criteria.stationary_raw || SERIAL_JOINTS.some(joint => !Number.isInteger(criteria.stationary_raw[joint]))) throw new Error("Invalid stationary saved rest.");
-      this.validatePositions(criteria.stationary_raw);
+      this.validatePositions(criteria.stationary_raw, "saved_rest");
     }
-    this.validatePositions(targets);
+    this.validatePositions(targets, "target");
     this.moving = true;
     this.activeJoints = Object.keys(targets);
     this.motionSummary = {};
@@ -430,7 +456,7 @@ class BrowserFollower {
             if (goal !== target) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
           }
         } catch {
-          throw new Error(`${error.message} Could not hold the measured position; use the power cutoff if motion continues.`);
+          throw new Error(`${error.message} Could not hold the measured position; use the power cutoff if motion continues.`, {cause: error});
         }
       }
       throw error;

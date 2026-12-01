@@ -97,4 +97,28 @@ class MetadataBoundaryTest(unittest.TestCase):
         config=json.loads(json.dumps(CONFIG));config['verification']={'report':{'schema_version':1,'outcome':'completed','steps':[None],'at_rest':'false','configuration':{'robot_model':'other'}}}
         with self.assertRaises(ValueError): validate_configs({'A':config})
 
+
+class RangeFaultReportTest(unittest.TestCase):
+    def report(self):
+        value=json.loads((Path(__file__).parent / "fixtures" / "verification-report.json").read_text())
+        value["outcome"]="failed"
+        value["error"]="measured joint outside calibration, then returned in range"
+        cal=value["configuration"]["calibration"]["elbow_flex"]
+        low,high=cal["range_min"],cal["range_max"]
+        raw=low-1
+        scale=360/4095
+        origin=(low+high)/2
+        value["range_fault"]=dict(code="JOINT_OUT_OF_RANGE",label="A",joint="elbow_flex",source="current",raw=raw,minimum_raw=low,maximum_raw=high,actual=(raw-origin)*scale,minimum=(low-origin)*scale,maximum=(high-origin)*scale,unit="°")
+        return value
+
+    def test_optional_range_fault_round_trips_and_rejects_incoherent_diagnostics(self):
+        from lerobot_export import validate_verification_report
+        report=self.report()
+        validate_verification_report(report)
+        for field,value in (("source","midpoint"),("raw",2050),("raw",True),("minimum_raw",0),("actual",0),("unit","radians")):
+            bad=json.loads(json.dumps(report))
+            bad["range_fault"][field]=value
+            with self.assertRaises(ValueError):
+                validate_verification_report(bad)
+
 if __name__=='__main__': unittest.main()
