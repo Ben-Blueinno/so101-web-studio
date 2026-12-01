@@ -1,0 +1,211 @@
+const {test} = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const fixture = require("./fixtures/bench-contact-arm-a.json");
+
+const root = path.resolve(__dirname, "..");
+const sources = ["so101-route-settings.js", "so101-tabletop-model.js", "so101-viewer.js", "bench-geometry.js", "bench-planner.js"];
+const api = Function(sources.filter(p => fs.existsSync(path.join(root, p))).map(p =>
+  fs.readFileSync(path.join(root, p), "utf8")).join("\n") + `
+  return {model:SO101_MODEL, settings:SO101_ROUTE_SETTINGS, geo:createBenchGeometry(SO101_MODEL,SO101_ROUTE_SETTINGS), transform, multiply, rotate,
+    map:benchRawPose, defaults: typeof defaultBenchRegistration === "function" && defaultBenchRegistration,
+    build: typeof buildBenchPlan === "function" && buildBenchPlan, validate: typeof validateBenchPlan === "function" && validateBenchPlan};
+`)();
+const joints = Object.keys(fixture.calibration);
+const goal = Object.fromEntries(joints.map(j => [j, 2047]));
+const cfg = {calibration:fixture.calibration, directions:fixture.directions};
+function registration() {
+  assert.equal(typeof api.defaults, "function", "registered model assumptions must be explicit");
+  return api.defaults(api.model, api.settings);
+}
+const scale = j => j === "gripper" ? 100 / (2931 - 1468) : 360/4095;
+const angles = (raw, reg) => api.map(raw, cfg.calibration, cfg.directions, reg).angles_rad;
+
+// Independent recording audit: rotate each actual world-space vertex about the
+// active pivot using Rodrigues' formula (the kernel projects three FK frames).
+function point(matrix, p, w) {
+  return [0,1,2].map(i => matrix[i]*p[0] + matrix[i+4]*p[1] + matrix[i+8]*p[2] + w*matrix[i+12]);
+}
+const localVertices = Object.fromEntries(Object.entries(api.model.links).filter(([name]) => name !== "base_link")
+  .map(([name,visuals]) => [name,visuals.flatMap(([mesh,xyz,rpy]) => {
+    const data = Buffer.from(api.model.meshes[mesh],"base64"), unique = new Map(), frame = api.transform(xyz,rpy);
+    for (let i=0; i<data.length; i+=6) {
+      const xyz = [0,2,4].map(d => data.readInt16LE(i+d)*api.model.meshUnit);
+      unique.set(xyz.join(","),xyz);
+    }
+    return Array.from(unique.values(),p=>point(frame,p,1));
+  })]));
+function harmonicMin(a,b,c,lo,hi) {
+  const evaluate = q => a+b*Math.cos(q)+c*Math.sin(q);
+  const minPhase = Math.atan2(-c,-b);
+  const interior = minPhase + 2*Math.PI*Math.ceil((lo-minPhase)/(2*Math.PI));
+  return Math.min(evaluate(lo),evaluate(hi),interior <= hi ? evaluate(interior) : Infinity);
+}
+function auditRecovery(step, reg) {
+  const {joint,expected_raw,raw_target,bounds} = step;
+  const start = angles(expected_raw,reg);
+  const dq = angles({...expected_raw,[joint]:raw_target},reg)[joint] - start[joint];
+  const full = bounds.full_envelope;
+  const [c0,c1] = full.active_interval_rad.map(q=>q-start[joint]);
+  const lo = Math.min(dq,0), hi = Math.max(dq,0), sign = Math.sign(dq);
+  const frames = {base_link:api.transform([0,0,0],[0,0,0])};
+  const moving = new Set();
+  let pivot, axis;
+  for (const [j,parent,child,xyz,rpy,u] of api.model.joints) {
+    const origin = api.multiply(frames[parent],api.transform(xyz,rpy));
+    if (j === joint) {
+      pivot = origin.slice(12,15);
+      axis = point(origin,u,0);
+    }
+    if (j === joint || moving.has(parent)) moving.add(child);
+    frames[child] = api.multiply(origin,api.rotate(u,start[j]));
+    const margin = full.per_link[child];
+    const uncertainty = margin.mesh_error_m + margin.plane_error_m + margin.tracking_error_m;
+    let low = 0, worstGain = Infinity;
+    for (const p of localVertices[child]) {
+      const world = point(frames[child],p,1), z = world[2]-api.geo.bench_z_m;
+      let b = 0, c = 0;
+      if (moving.has(child)) {
+        const r = world.map((x,i) => x-pivot[i]);
+        const parallel = axis.reduce((sum,v,i) => sum+v*r[i],0);
+        b = r[2]-parallel*axis[2];
+        c = axis[0]*r[1]-axis[1]*r[0];
+      }
+      const a = z-b;
+      if (z > 0) assert.ok(harmonicMin(a,b,c,lo,hi) > 0,child+" introduced contact");
+      if (harmonicMin(a,b,c,c0,c1)-uncertainty >= .010) continue;
+      const gain = b*(Math.cos(dq)-1)+c*Math.sin(dq);
+      assert.ok(gain > 0,child+" low vertex failed to rise");
+      assert.ok(harmonicMin(0,sign*c,-sign*b,lo,hi) >= -1e-12,child+" low vertex descended");
+      low++;
+      worstGain = Math.min(worstGain,gain);
+    }
+    assert.equal(low,bounds.per_link[child].low_vertices);
+    if (low) assert.ok(Math.abs(worstGain-bounds.per_link[child].minimum_gain_m) < 1e-12);
+  }
+}
+function build(start, target, reg, options) {
+  assert.equal(typeof api.build, "function", "asynchronous bench planner must exist");
+  return api.build(cfg, start, target, reg, api.geo, options);
+}
+
+test("standard home jaw and mounting assumptions preserve pending physical registration", () => {
+  const r = registration();
+  assert.equal(r.status, "unverified");
+  assert.equal(r.jaw_at_2047_rad, api.settings.gripperAngles.reduce((a,b)=>a+b)/2);
+  assert.equal(r.jaw_rad_per_motor_rad, 1);
+  assert.equal(r.mount_error_m, .002);
+  for (const j of joints) assert.equal(r.tracking_rad[j], Math.PI / 360);
+});
+for (const [name,start] of Object.entries(fixture.poses)) {
+  test(name + " needs a nominal separating start followed by full-envelope steps to 2047", async () => {
+    const reg = registration();
+    const wrist = api.geo.recoverySweep(angles(start,reg), "wrist_flex",
+      angles({...start,wrist_flex:start.wrist_flex-5},reg).wrist_flex, reg, {calibration:cfg.calibration,registration:reg});
+    assert.equal(wrist.valid,false);
+    const plan = await build(start,goal,reg);
+    assert.equal(plan.outcome,"checked",plan.reason);
+    assert.equal(plan.registration_status,"unverified");
+    assert.equal(plan.contract,"nominal_supervised_then_full_envelope");
+    assert.equal(plan.full_envelope_certified,false);
+    assert.equal(plan.steps[0].kind,"lift_away");
+    assert.equal(plan.steps.at(-1).kind,"ordinary");
+    const pose = {...start};
+    let ordinary = false;
+    for (const s of plan.steps) {
+      assert.deepEqual(s.expected_raw,pose);
+      const recovering = s.kind === "lift_away";
+      if (recovering) {
+        assert.equal(ordinary,false);
+        assert.equal(s.max_fresh_units,1);
+        auditRecovery(s, reg);
+        assert.equal(s.bounds.contract,"nominal_supervised");
+        assert.ok(Object.values(s.bounds.per_link).some(l => l.low_vertices && l.minimum_gain_m > 0));
+      } else {
+        ordinary = true;
+        assert.equal(s.bounds.valid,true);
+        assert.ok(s.bounds.minimum_m >= .010);
+      }
+      assert.ok(Math.abs(pose[s.joint]-s.raw_target)*scale(s.joint) <= (recovering ? .5 : 2.5));
+      pose[s.joint] = s.raw_target;
+    }
+    assert.deepEqual(pose,goal);
+    assert.equal((await api.validate(cfg,start,goal,reg,api.geo,plan)).valid,true);
+    const bad = structuredClone(plan);
+    bad.full_envelope_certified = true;
+    assert.equal((await api.validate(cfg,start,goal,reg,api.geo,bad)).valid,false);
+    bad.full_envelope_certified = false;
+    bad.steps[0].bounds.full_envelope.minimum_m = 1;
+    assert.equal((await api.validate(cfg,start,goal,reg,api.geo,bad)).valid,false);
+  });
+}
+test("a wrist-only goal across the bench trough requires a temporary raised waypoint",async () => {
+  const reg = registration();
+  const start = {...fixture.poses.reported_bench_contact,shoulder_lift:2047,elbow_flex:2420};
+  const target = {...start,wrist_flex:2047};
+  const plan = await build(start,target,reg);
+  assert.equal(plan.outcome,"checked",plan.reason);
+  assert.ok(plan.steps.some(s=>s.joint === "shoulder_lift" && s.raw_target !== 2047));
+  assert.equal(plan.steps.filter(s=>s.joint === "shoulder_lift").at(-1).raw_target,2047);
+  assert.equal((await api.validate(cfg,start,target,reg,api.geo,plan)).valid,true);
+});
+test("budget exhaustion and cancellation return no partial executable route",async () => {
+  const start = fixture.poses.reported_bench_contact, reg = registration();
+  const opts = {max_checks:2};
+  const a = await build(start,goal,reg,opts), b = await build(start,goal,reg,opts);
+  assert.equal(a.outcome,"no_checked_route");
+  assert.deepEqual(a,b);
+  assert.match(a.reason,/budget/i);
+  assert.deepEqual(a.steps,[]);
+  const abort = new AbortController();
+  const cancelled = await build(start,goal,reg,{signal:abort.signal,yield_every:1,yield_control:async()=>abort.abort()});
+  assert.match(cancelled.reason,/cancel/i);
+  assert.deepEqual(cancelled.steps,[]);
+});
+test("raw limits, deep contact and inconsistent/unknown registration fail closed",async () => {
+  const reg = registration(), start = fixture.poses.reported_bench_contact;
+  for (const [from,to,profile,reason] of [
+    [{...start,wrist_roll:-1},goal,reg,/range/],
+    [start,{...goal,elbow_flex:3115},reg,/range/],
+    [{...start,shoulder_lift:2047},goal,reg,/band|depth/],
+    [start,goal,{...reg,jaw_at_2047_rad:undefined},/jaw/i],
+    [start,goal,{...reg,status:"inconsistent"},/registration/i]
+  ]) {
+    const plan = await build(from,to,profile);
+    assert.equal(plan.outcome,"no_checked_route");
+    assert.match(plan.reason,reason);
+    assert.deepEqual(plan.steps,[]);
+  }
+});
+test("a positive 3.17 mm start may rise until an ordinary finish is available", async () => {
+  const start = {...fixture.poses.reported_bench_contact,shoulder_lift:1978};
+  const reg = registration(), current = api.geo.pose(angles(start,reg),reg);
+  assert.ok(current.nominal_minimum_m > .003 && !current.valid);
+  const plan = await build(start,goal,reg);
+  assert.equal(plan.outcome,"checked",plan.reason);
+  assert.equal(plan.steps[0].kind,"lift_away");
+  assert.equal(plan.steps.at(-1).kind,"ordinary");
+});
+test("clear starts use ordinary motion and stale registration or calibration invalidates the offer",async () => {
+  const reg = registration(), start = {...goal, shoulder_pan:2010};
+  const plan = await build(start,goal,reg);
+  assert.equal(plan.outcome,"checked",plan.reason);
+  assert.ok(plan.steps.every(s => s.kind === "ordinary" && s.max_fresh_units === 3));
+  assert.equal(plan.full_envelope_certified,true);
+  const changed = structuredClone(cfg);
+  changed.calibration.shoulder_pan.homing_offset++;
+  for (const [c,r] of [[changed,reg],[cfg,{...reg,mount_error_m:.0021}],[cfg,{...reg,status:"verified"}]]) {
+    assert.equal((await api.validate(c,start,goal,r,api.geo,plan)).valid,false);
+  }
+});
+test("a command cannot depend on the controller corridor crossing a calibrated raw limit",async () => {
+  const c = structuredClone(cfg);
+  c.calibration.shoulder_pan.range_min = 2046;
+  c.calibration.shoulder_pan.range_max = 2052;
+  const plan = await api.build(c,goal,{...goal,shoulder_pan:2048},registration(),api.geo,{max_checks:32});
+  assert.equal(plan.outcome,"no_checked_route");
+  assert.ok(plan.blocked_checks.calibrated_raw_corridor > 0);
+  assert.equal(plan.blocked_checks.tabletop,0);
+  assert.deepEqual(plan.steps,[]);
+});

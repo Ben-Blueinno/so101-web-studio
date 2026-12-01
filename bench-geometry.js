@@ -136,7 +136,7 @@ function createBenchGeometry(model, routeSettings) {
     return a + Math.min(b*Math.cos(lo) + c*Math.sin(lo), b*Math.cos(hi) + c*Math.sin(hi));
   }
 
-  function evaluate(angles, profile, active, end, envelope) {
+  function evaluate(angles, profile, active, end, envelope, recovery = false) {
     const sweeping = active !== null;
     const reasons = [], drift = {};
     const mount = allowance(profile?.mount_error_m, "mount_error_m");
@@ -174,25 +174,50 @@ function createBenchGeometry(model, routeSettings) {
     const world = frames(angles);
     const basis = sweeping ? [0, Math.PI/2, Math.PI].map(q => frames({...angles, [active]: q})) : null;
     let minimum_m = Infinity, nominal_minimum_m = Infinity, closest_link;
-    const per_link = {};
+    const per_link = {}, regions = {}, recoveryReasons = reasons.slice();
+    let lowCount = 0;
     for (const link of links.values()) {
       const extra = allowance(profile?.extra_mesh_error_m?.[link.name], link.name + " extra_mesh_error_m");
       // A rigid rotation of radius R through an unknown |delta| <= d displaces
       // at most 2R sin(min(d, pi)/2). Triangle inequality covers concurrent drift.
       let tracking = 0;
       for (const [name, r] of link.levers) tracking += 2 * r * Math.sin(Math.min(Math.PI, drift[name]) / 2);
+      const meshMount = 2 * quantization + extra + mount;
+      const band = Math.min(.003, meshMount);
       let nominal = Infinity, corridor = Infinity;
+      let low = 0, newContact = 0, worstGain = Infinity, worstSlope = Infinity, startMin = Infinity;
       const moving = sweeping && link.levers.has(active);
       for (const p of link.points) {
+        let startZ, endZ, pathLow, corridorLow, slope = 0;
         if (moving) {
           const z0 = pointAt(basis[0][link.name], p, 2), z90 = pointAt(basis[1][link.name], p, 2);
           const z180 = pointAt(basis[2][link.name], p, 2);
           const a = (z0 + z180) / 2, b = (z0 - z180) / 2, c = z90 - a;
-          nominal = Math.min(nominal, minimumArc(a, b, c, ...nominalInterval));
-          corridor = Math.min(corridor, minimumArc(a, b, c, ...activeInterval));
+          pathLow = minimumArc(a, b, c, ...nominalInterval);
+          corridorLow = minimumArc(a, b, c, ...activeInterval);
+          if (recovery) {
+            startZ = pointAt(world[link.name], p, 2);
+            endZ = a + b*Math.cos(end) + c*Math.sin(end);
+            // dZ/dq = c cos(q) - b sin(q); sign changes for reverse travel.
+            const direction = Math.sign(end - angles[active]);
+            slope = minimumArc(0, direction*c, -direction*b, ...nominalInterval);
+          }
         } else {
-          nominal = Math.min(nominal, pointAt(world[link.name], p, 2));
-          corridor = nominal;
+          startZ = endZ = pathLow = corridorLow = pointAt(world[link.name], p, 2);
+        }
+        nominal = Math.min(nominal, pathLow);
+        corridor = Math.min(corridor, corridorLow);
+        if (recovery) {
+          startMin = Math.min(startMin, startZ - bench_z_m);
+          // Protect each vertex whose full-envelope lower bound is below the
+          // ordinary clearance, including stationary vertices. A link minimum
+          // alone could mask a different vertex moving down into the bench.
+          if (corridorLow - bench_z_m - meshMount - tracking < .010) {
+            low++;
+            worstGain = Math.min(worstGain, endZ - startZ);
+            worstSlope = Math.min(worstSlope, slope);
+          }
+          if (startZ > bench_z_m && pathLow <= bench_z_m) newContact++;
         }
       }
       nominal -= bench_z_m;
@@ -204,12 +229,34 @@ function createBenchGeometry(model, routeSettings) {
         mesh_error_m: quantization + extra, plane_error_m: quantization + mount, tracking_error_m: tracking};
       nominal_minimum_m = Math.min(nominal_minimum_m, nominal);
       if (lower < minimum_m) { minimum_m = lower; closest_link = link.name; }
+      if (recovery) {
+        if (startMin < -band) recoveryReasons.push(link.name + " exceeds initial contact depth band");
+        if (low && (worstSlope < -1e-12 || worstGain <= 1e-12)) recoveryReasons.push(link.name + " has a low vertex that does not rise");
+        if (newContact) recoveryReasons.push(link.name + " creates new nominal contact");
+        regions[link.name] = {start_minimum_m: startMin, band_m: band, low_vertices: low,
+          minimum_gain_m: low ? worstGain : null, minimum_slope_m_per_rad: low ? worstSlope : null,
+          new_contact_vertices: newContact};
+        lowCount += low;
+      }
     }
     if (minimum_m < .010) reasons.push("below 10 mm ordinary clearance");
-    return {minimum_m, nominal_minimum_m, closest_link, per_link, valid: reasons.length === 0, reasons,
+    const full = {minimum_m, nominal_minimum_m, closest_link, per_link, valid: reasons.length === 0, reasons,
       ...(sweeping ? {active_interval_rad: activeInterval} : {})};
+    if (!recovery) return full;
+    if (!lowCount) recoveryReasons.push("ordinary clearance available");
+    return {contract: "nominal_supervised", full_envelope_certified: false,
+      valid: !recoveryReasons.length, reasons: recoveryReasons, nominal_minimum_m,
+      per_link: regions, full_envelope: full};
   }
-  return Object.freeze({bench_z_m, pose: (angles, profile) => evaluate(angles, profile, null),
+  // Bind a persisted registration to the complete geometry and angular limits.
+  const geometrySource = JSON.stringify([model, routeSettings]);
+  let digest;
+  function fingerprint() {
+    return digest ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(geometrySource))
+      .then(bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
+  }
+  return Object.freeze({bench_z_m, fingerprint, pose: (angles, profile) => evaluate(angles, profile, null),
+    recoverySweep: (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true),
     sweep: (angles, joint, end, profile, envelope) => {
       if (typeof joint !== "string") throw new Error("Invalid sweep joint.");
       return evaluate(angles, profile, joint, end, envelope);

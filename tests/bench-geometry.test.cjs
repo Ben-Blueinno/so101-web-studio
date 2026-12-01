@@ -123,11 +123,50 @@ test("quantization, extra geometry, mount and per-ancestor tracking margins cann
   const p = g.pose(a, syntheticProfile);
   const profile = {...syntheticProfile, extra_mesh_error_m: {arm: .002, tip: .004}, mount_error_m: .003, tracking_rad: {elbow_flex: .01, gripper: .02}};
   const lo = g.pose(a, profile);
-  assert.ok(p.per_link.arm.nominal_minimum_m - p.per_link.arm.minimum_m >= Math.sqrt(3) * .0005);
+  const quantization = Math.sqrt(3) * .0005;
+  near(p.per_link.arm.mesh_error_m, quantization);
+  near(p.per_link.arm.plane_error_m, quantization);
+  near(p.per_link.arm.nominal_minimum_m - p.per_link.arm.minimum_m, 2 * quantization);
   assert.ok(p.per_link.arm.minimum_m - lo.per_link.arm.minimum_m >= .005 + 2 * 2 * Math.sin(.005) - 1e-12);
   assert.throws(() => g.pose(a, {...profile, tracking_rad: {elbow_flex: 0}}), /gripper/);
   assert.throws(() => g.pose(a, {...profile, mount_error_m: -.001}), /mount/);
   assert.throws(() => g.pose(a, {...profile, extra_mesh_error_m: {arm: 0}}), /tip/);
+});
+
+test("nominal recovery requires each low vertex to rise throughout the arc", () => {
+  const m = analyticModel();
+  const v = [0, 0, 0];
+  m.links.base_link = [["point", v, v]];
+  // At q=0 the first two vertices have z=0. Both appear in the same link.
+  // Rotation about Y raises the first (-X) and lowers the second (+X).
+  m.links.arm = [["point", [-2, 0, 0], v], ["point", v, v]];
+  m.joints[0][3] = v;
+  m.joints[0][4] = v;
+  const check = (q, end) => {
+    const g = geometry(m, analyticSettings);
+    assert.equal(typeof g.recoverySweep, "function");
+    return g.recoverySweep({elbow_flex:q, gripper:0}, "elbow_flex", end, syntheticProfile, envelope);
+  };
+  const split = check(0, .01);
+  assert.equal(split.valid, false);
+  assert.equal(split.per_link.arm.low_vertices, 2);
+  assert.ok(split.per_link.arm.minimum_gain_m < 0);
+  m.links.arm.pop();
+  const rising = check(0, .01);
+  assert.equal(rising.valid, true);
+  assert.equal(rising.full_envelope.valid, false);
+  assert.equal(rising.contract, "nominal_supervised");
+  assert.equal(rising.per_link.arm.low_vertices, 1);
+  // The endpoint rises, but the arc passes its crest and descends before arrival.
+  const crest = check(0, 2);
+  assert.ok(crest.per_link.arm.minimum_gain_m > 0);
+  assert.equal(crest.valid, false);
+  // A previously clear vertex descends through the plane and clears it again.
+  m.links.arm.push(["point", [1, 0, .02], v]);
+  assert.ok(check(0, 1.5*Math.PI).per_link.arm.new_contact_vertices > 0);
+  // Even 2 mm of initial penetration exceeds the 1.73 mm quantization band.
+  m.links.arm = [["point", [-2, 0, -.002], v]];
+  assert.equal(check(0, .01).valid, false);
 });
 
 let audit;
