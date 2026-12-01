@@ -168,11 +168,13 @@ const hostedArm = (() => {
       bench.checkEdge(arm.current,{[first.joint]:first.raw_target},first);
     } else bench.checkPose(arm.current);
     bench.confirmMatch();
+    arm.resetMotionEvidence();
     if (!validated.steps.length) {
       openRun = undefined;
       return {...openPoseStatus(label),already_reached:true};
     }
     const run = openRun;
+    const holdingEvidence = {stationary_preload:null};
     run.progress = {completed: 0, total: reviewed.plan.total_count};
     delete openReports[label];
     if (!run.stopRequested) arm.stopped = false;
@@ -194,10 +196,11 @@ const hostedArm = (() => {
       if (arm.holding) arm.torqueState = "on";
       const first = validated.steps[0];
       const guardHolding = raw => bench.checkEdge(raw,{[first.joint]:first.raw_target},first);
-      await holdSupportedPose(arm, reviewed.plan.start_raw, identity, guardHolding);
+      await holdSupportedPose(arm, reviewed.plan.start_raw, identity, guardHolding, holdingEvidence);
       unchanged();
       arm.current = await arm.bus.positions();
       unchanged(); bench.readSample(arm.current); requireReviewedPose(); guardHolding(arm.current);
+      run.phase = "holding_countdown";
       const deadline = Date.now() + 5000;
       run.warning = {holding: true, delay_ms: 5000, deadline_ms: deadline};
       while (Date.now() < deadline) {
@@ -208,6 +211,7 @@ const hostedArm = (() => {
         unchanged(); bench.readSample(arm.current); requireReviewedPose(); guardHolding(arm.current);
       }
       run.warning = undefined;
+      run.phase = "warning";
       const report = await runOpenPosePlan({arm, configuration, plan: reviewed.plan, validated, benchConfig:identity,
         stopped: () => run.stopRequested === true,
         delay: serialDelay,
@@ -216,10 +220,14 @@ const hostedArm = (() => {
       openReports[label] = {...reviewed.summary,registration:bench.registration,...report};
     } catch (error) {
       arm.stopped = true;
+      if (["holding", "holding_countdown"].includes(run.phase) && (!run.stopRequested || error.incomplete_scan)) {
+        arm.recordMotionFailure(error, {}, {phase:run.phase, ...holdingEvidence});
+      }
       const report = {schema_version: 1, operation: "reach_open_pose", outcome: run.stopRequested ? "stopped" : "failed", steps: [], error: String(error.message ?? error), final_pose: null, unrun_count: reviewed.plan.total_count};
       try {
         arm.current = await arm.bus.positions(); arm.validatePositions(arm.current);
         report.final_pose = {...arm.current};
+        report.final_read_at = performance.now();
       } catch (finalError) { report.final_read_error = String(finalError.message ?? finalError); }
       report.final_snapshot = detached(arm.snapshot());
       for (let depth = 0, cause = error; cause && depth < 8; depth++, cause = cause.cause) if (cause.range_fault) { report.range_fault = detached(cause.range_fault); break; }
@@ -801,7 +809,7 @@ const hostedArm = (() => {
     }));
   }
 
-  async function holdSupportedPose(arm, expectedRaw, identity, guard) {
+  async function holdSupportedPose(arm, expectedRaw, identity, guard, holdingEvidence) {
     if (arm.holding) return arm.snapshot();
     if (!motionRequest.stopRequested) arm.stopped = false;
     const requireReviewedHold = pose => {
@@ -815,7 +823,7 @@ const hostedArm = (() => {
     arm.validatePositions(arm.current); requireReviewedHold(arm.current); guard(arm.current);
     if (arm.stopped) throw new Error("Hold stopped before torque enable. Keep supporting the arm.");
     if (SERIAL_JOINTS.some(joint => Math.abs(before[joint] - arm.current[joint]) * arm.scale(joint) > 0.5)) throw new Error("The supported pose is not stable. Keep supporting the arm and read again.");
-    try { await arm.holdCurrentPose(identity, raw => { requireReviewedHold(raw); guard(raw); }); }
+    try { await arm.holdCurrentPose(identity, raw => { requireReviewedHold(raw); guard(raw); }, holdingEvidence); }
     catch (error) { if (arm.holdUnverified) arm.tuningUnsafe = true; throw error; }
     if (!arm.holding) throw new Error("Hold was not verified. Keep supporting the arm.");
     preview = offer = verificationOffer = undefined;

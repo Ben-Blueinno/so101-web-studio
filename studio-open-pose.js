@@ -72,7 +72,9 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     const failed = report?.outcome === "failed" || report?.outcome === "stopped";
     const completed = value.progress?.completed ?? report?.steps?.filter(s => s.outcome === "completed").length ?? 0;
     const checkedStep = step ?? ((value.running || failed) ? route?.plan.steps[completed] : undefined);
-    const activeJoint = step?.joint ?? (failed && report.final_snapshot?.motion_failure ? checkedStep?.joint : undefined);
+    const failure = report?.final_snapshot?.motion_failure;
+    const failedHold = failure?.phase === "holding" || failure?.phase === "holding_countdown";
+    const activeJoint = step?.joint ?? (failed && failure && !failedHold ? checkedStep?.joint : undefined);
     const finalUnavailable = report?.final_pose === null || report?.final_read_error;
     const lastSampleLabel = value.arm?.pose_source === "last_complete_scan" ? "Last complete pose before the interrupted scan" : "Last reported encoder sample";
     const closestLink = finalUnavailable

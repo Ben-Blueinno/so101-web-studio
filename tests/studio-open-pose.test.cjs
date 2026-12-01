@@ -124,3 +124,12 @@ test("incomplete fault scan distinguishes unavailable fault clearance and later 
   assert.match(details.fault_clearance,/unavailable.*incomplete/i);
   assert.equal(details.final_read_at,200);
 });
+
+test("a countdown fault does not highlight the first unissued displacement",async()=>{
+  const f=fixture();
+  f.result.report={outcome:"failed",error:"Wrist flex status 0x10",final_pose:{elbow_flex:2075},
+    final_snapshot:{motion_failure:{phase:"holding_countdown",measurement_source:"incomplete_scan",
+      targets_raw:{},actual_raw:{wrist_flex:2051}}},steps:[]};
+  await f.get("reach-open-pose").onclick();
+  assert.equal(f.frames.at(-1)[1]?.joint,undefined);
+});

@@ -657,3 +657,65 @@ test("range report persistence recovers after quota failure when durable evidenc
   assert.equal(second.persistence_error,undefined);
   assert.equal(JSON.parse([...entries.values()][0]).verifications.A.report.ended_at,second.report.ended_at);
 });
+
+for (const retainedHold of [true,false]) test("consecutive reaches isolate countdown fault evidence with " +
+    (retainedHold ? "existing holding torque" : "a new stationary preload"), async()=>{
+  const start={...home,elbow_flex:2075};
+  let attempt=1, faulted=false, countdown=false;
+  const f=setup(start,{delay(ms){
+    if(attempt===2 && ms===500) countdown=true;
+    return ms;
+  }});
+  await f.connect();
+  const read=f.bus.read.bind(f.bus);
+  f.bus.read=async(id,reg,count)=>{
+    if(reg!==56) return read(id,reg,count);
+    const joint=joints[id-1], bytes=Array(15).fill(0);
+    let raw=f.goals[joint];
+    if(!faulted && attempt===1 && joint==="elbow_flex" && f.writes.some(w=>displacement(w.reg,w.values))){
+      bytes[9]=32; raw-=2; faulted=true;
+    }
+    if(!faulted && attempt===2 && countdown && joint==="wrist_flex"){
+      bytes[9]=16; raw=2051; faulted=true;
+    }
+    bytes[0]=raw&255; bytes[1]=raw>>8; bytes[6]=74; bytes[7]=32;
+    return bytes;
+  };
+  f.bus.positions=vm.runInContext("ServoSerial.prototype.positions",f.ctx);
+  const first=(await f.run(await f.request("open-pose-prepare"))).report;
+  assert.match(first.final_snapshot.motion_failure.reason,/elbow.*0x20/i);
+  if(!retainedHold) await f.request("release-torque",{confirmed:true});
+  Object.assign(f.goals,start);
+  attempt=2; faulted=false;
+  const before=f.writes.length;
+  const second=(await f.run(await f.request("open-pose-prepare"))).report;
+  const failure=second.final_snapshot.motion_failure;
+  assert.equal(second.outcome,"failed");
+  assert.match(second.error,/wrist.*0x10/i);
+  assert.match(failure.reason,/wrist.*0x10/i);
+  assert.equal(failure.phase,"holding_countdown");
+  assert.equal(failure.measurement_source,"incomplete_scan");
+  assert.deepEqual(Object.keys(failure.actual_raw),joints.slice(0,4));
+  assert.deepEqual(Object.keys(failure.feedback),joints.slice(0,4));
+  assert.equal(failure.actual_raw.wrist_flex,2051);
+  assert.equal(failure.feedback.wrist_flex.status,16);
+  assert.ok(failure.last_complete_scan.read_at < failure.feedback.wrist_flex.sampled_at);
+  assert.equal(failure.last_complete_scan.actual_raw.wrist_flex,2047);
+  assert.equal(failure.abort_hold_raw,undefined);
+  assert.equal(second.final_pose.wrist_flex,2047);
+  assert.ok(second.final_read_at>=failure.read_at);
+  assert.equal(second.steps.length,0);
+  assert.deepEqual(Object.keys(failure.targets_raw),[]);
+  assert.deepEqual(Object.keys(second.final_snapshot.motion_goals),[]);
+  assert.deepEqual(Array.from(second.final_snapshot.motion_trace),[]);
+  assert.deepEqual(Object.keys(second.final_snapshot.motion_summary),[]);
+  const writes=f.writes.slice(before);
+  assert.equal(writes.filter(w=>displacement(w.reg,w.values)).length,0);
+  if(retainedHold) {
+    assert.equal(failure.stationary_preload,null);
+    assert.equal(writes.length,0);
+  } else {
+    assert.deepEqual(writes.map(w=>w.reg),[42,40]);
+    assert.deepEqual(structuredClone(failure.stationary_preload),{status:"sent",targets_raw:start});
+  }
+});

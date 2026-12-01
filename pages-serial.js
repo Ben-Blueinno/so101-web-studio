@@ -349,7 +349,7 @@ class BrowserFollower {
     return {guard, sample};
   }
 
-  async holdCurrentPose(identity = this.benchConfig, check = raw => this.bench.checkPose(raw)) {
+  async holdCurrentPose(identity = this.benchConfig, check = raw => this.bench.checkPose(raw), holdingEvidence) {
     if (this.holding || this.stopped) return;
     await this.benchPrewrite(identity, check);
     if (this.stopped) throw new Error("Hold stopped.");
@@ -357,7 +357,9 @@ class BrowserFollower {
     this.torqueReleased = false;
     this.torqueState = "unknown";
     this.holdUnverified = true;
+    if (holdingEvidence) holdingEvidence.stationary_preload = {status:"attempted", targets_raw:{...hold}};
     await this.bus.write(SERIAL_REG.goal, hold, 2);
+    if (holdingEvidence) holdingEvidence.stationary_preload.status = "sent";
     for (const [joint, id] of Object.entries(SERVO_ID)) {
       const goal = word(await this.bus.read(id, SERIAL_REG.goal, 2));
       if (goal !== hold[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
@@ -401,11 +403,18 @@ class BrowserFollower {
     return result;
   }
 
-  recordMotionFailure(error, targets) {
+  resetMotionEvidence() {
+    this.motionSummary = {};
+    this.motionTrace = [];
+    this.motionGoals = {};
+    this.motionFailure = undefined;
+  }
+
+  recordMotionFailure(error, targets, context = {}) {
     if (this.motionFailure?.actual_raw) return;
     const partial = error.incomplete_scan;
     const previous = partial && this.bus.lastCompleteScan;
-    this.motionFailure = {...this.motionFailure, code:this.motionFailure?.code ?? "MOTION_CHECK_FAILED",
+    this.motionFailure = {...this.motionFailure, ...context, code:this.motionFailure?.code ?? "MOTION_CHECK_FAILED",
       reason:String(error.message), targets_raw:{...targets},
       actual_raw:{...(partial ? partial.actual_raw : this.current)},
       measurement_source:partial ? "incomplete_scan" : "complete_scan",
@@ -447,10 +456,7 @@ class BrowserFollower {
     this.validatePositions(targets, "target");
     this.moving = true;
     this.activeJoints = Object.keys(targets);
-    this.motionSummary = {};
-    this.motionTrace = [];
-    this.motionGoals = {};
-    this.motionFailure = undefined;
+    this.resetMotionEvidence();
     let issued = false;
     const step = criteria.bench_step, recovery = step?.kind === "lift_away";
     const identity = criteria.bench_config ?? this.benchConfig;
