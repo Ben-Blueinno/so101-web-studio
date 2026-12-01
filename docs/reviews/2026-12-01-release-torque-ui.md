@@ -61,8 +61,21 @@ unconfirmed write, active-owner rejection, all-six off/readback, partial failure
 no torque-on rollback, Stop before/after the packet, post-release pose failures,
 unchanged goals/rest/settings and default-direction guarded execution.
 
-The coordinating reviewer supported and disconnected the old holding session,
-then reloaded the updated Studio while preserving calibration
-`follower-A-usb-1796096069160.json`. A user USB selection and live Release test
-are still pending. No new live Release or Reach action is claimed by this
-implementation review.
+## Live Release acceptance — 1 December 2026
+
+The user confirmed physical support and reconnected Arm A in the updated local
+Studio. The coordinating reviewer executed one Release torque confirmation in
+Chrome. Fresh accessibility-tree readback showed **Connected A**, **1 of 1
+connected**, **Torque off**, and:
+
+> All six motor holding torques are verified off. Keep Arm A supported.
+
+The pose remained readable. Calibration `follower-A-usb-1796096069160.json`
+was preserved. No reaching move, gain change, calibration change, rest change
+or publication occurred during this acceptance check. Screenshot:
+`/tmp/so101-2026-12-01-release-torque-verified.png`.
+
+Live Release acceptance passed. Live **Reach open pose** acceptance remains
+pending; the Release result does not verify automatic reaching or movement
+ranges. This hardware evidence was supplied by the coordinating reviewer; the
+implementation agent only recorded it in this document.
