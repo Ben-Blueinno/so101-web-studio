@@ -9,16 +9,18 @@ const home = Object.fromEntries(joints.map(j => [j,2047]));
 
 function setup(start, options = {}) {
   let now = 0, torque = 0;
+  const advance = ms => { now += ms; };
   const writes = [], goals = {...start}, registers = structuredClone(fixture.motors);
   const bus = {feedback:{}, async calibration(){return structuredClone(fixture.calibration);},
     async positions(){
       const pose = {...goals};
-      options.sample?.(pose, writes);
+      options.sample?.(pose, writes, now, advance);
       for (const j of joints) this.feedback[j] = {sampled_at:now, position_raw:pose[j], status:0,
         drive_pct:10,current_mA:120,voltage:7.4,temperature:32};
       options.feedback?.(this.feedback, writes);
       return pose;
     }, async read(id, reg){
+      options.read?.(reg, writes);
       const j = joints[id-1], m = registers[j];
       if (reg === 21) return [m.p,m.d,m.i];
       if (reg === 55) return [1];
@@ -29,10 +31,10 @@ function setup(start, options = {}) {
       writes.push({reg,values:{...values}});
       if(reg===42) Object.assign(goals,values);
       if(reg===40) torque=Object.values(values)[0];
-      options.write?.(reg,values,registers);
+      options.write?.(reg,values,registers,now);
     },async close(){}};
   const ctx = vm.createContext({atob,TextEncoder,crypto,structuredClone,performance:{now:()=>now},Date:{now:()=>now},
-    setTimeout:(cb,ms)=>{now+=ms;cb();},localStorage:{getItem:()=>null,setItem(){}},
+    setTimeout:(cb,ms)=>{advance(options.delay?.(ms, writes) ?? ms);cb();},localStorage:{getItem:()=>null,setItem(){}},
     navigator:{serial:{requestPort:async()=>({getInfo:()=>({usbVendorId:1}),connected:true})}},bus});
   require("./bench-usb-harness.cjs").loadBench(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname,"..","so101-viewer.js"),"utf8"),ctx);
@@ -151,9 +153,10 @@ test("a failed recovery keeps the decisive sample before its measured abort hold
   assert.match(s.motion_failure.reason,/contact|worsen/i);
   assert.equal(s.motion_trace.at(-1).actual_raw.elbow_flex,start.elbow_flex+40);
 });
-test("ordinary initial hold accepts bounded two-tick jitter without repeated goal writes",async()=>{
+test("confirmed ordinary initial hold accepts bounded two-tick jitter without repeated goal writes",async()=>{
   const f=setup(home,{sample(p,w){if(w.length===1){p.shoulder_lift+=2;p.wrist_roll-=1;}}});
-  await f.connect();const r=await f.request("hold-pose",{confirmed:true});
+  await f.connect();await f.run(await f.request("open-pose-prepare"));
+  const r=await f.request("hold-pose",{confirmed:true});
   assert.equal(r.holding,true);assert.deepEqual(f.writes.map(w=>w.reg),[42,40]);
 });
 test("hardware calibration mismatch revokes active model match without changing calibration",async()=>{
@@ -232,4 +235,150 @@ test("recovery stops when a separating encoder excursion reverses beyond its reg
   assert.equal(r.report.outcome,"failed");assert.match(r.report.error,/worsen|reverse/i);
   assert.equal(r.report.steps.length,1);
   assert.equal(f.writes.filter(w=>w.reg===42 && Object.keys(w.values).length===1).length,2);
+});
+
+test("unverified manual Hold refuses a two-tick correction before torque-on", async () => {
+  const f = setup(home, {sample(raw, writes) {
+    if (writes.length === 1) { raw.shoulder_lift += 2; raw.wrist_roll--; }
+  }});
+  await f.connect();
+  await assert.rejects(f.request("hold-pose", {confirmed:true}), /model match/i);
+  assert.deepEqual(f.writes.map(w => w.reg), [42]);
+});
+
+const displacement = (reg, values) => reg === 42 && Object.keys(values).length === 1;
+for (const phase of ["post-arrival", "warning", "prewrite", "inside no-write", "after no-write"]) {
+  test("retains recovery reversal evidence at " + phase, async () => {
+    let issuedAt, samples = 0, nextConfig = false, injected = false;
+    const f = setup(fixture.poses.reported_bench_contact, {
+      write(reg, values, _settings, now) { if (displacement(reg, values)) issuedAt ??= now; },
+      read(reg) { if (samples >= 12 && reg === 21) nextConfig = true; },
+      sample(raw, writes, now) {
+        if (issuedAt === undefined || writes.filter(w => displacement(w.reg,w.values)).length !== 1) return;
+        samples++;
+        const elapsed = now - issuedAt;
+        raw.elbow_flex = 2464;
+        if (phase === "after no-write" && elapsed > 1500) raw.elbow_flex = 2459;
+        if (phase === "inside no-write" && samples === 1) raw.elbow_flex = 2461;
+        const reverse = phase === "post-arrival" ? samples === 12 :
+          phase === "warning" ? elapsed > 500 && elapsed < 1000 :
+          phase === "prewrite" ? nextConfig :
+          phase === "inside no-write" ? elapsed > 1500 && elapsed < 2000 : elapsed > 2000 && elapsed < 2500;
+        if (reverse && !injected) {
+          injected = true;
+          raw.elbow_flex = phase === "after no-write" ? 2465 : phase === "inside no-write" ? 2467 : 2473;
+        }
+      },
+    });
+    await f.connect();
+    const {report} = await f.run(await f.request("open-pose-prepare"));
+    assert.equal(report.outcome, "failed", "movement advanced past the unobserved reversal");
+    assert.ok(injected, "the guarded phase was observed");
+    assert.match(report.error, /revers/i);
+    const failure = report.final_snapshot.motion_failure;
+    assert.equal(failure.actual_raw.elbow_flex, phase === "after no-write" ? 2465 : phase === "inside no-write" ? 2467 : 2473);
+    const goals = f.writes.filter(w => displacement(w.reg,w.values));
+    assert.equal(goals.length, 2, "one displacement followed by one measured abort Hold");
+    assert.equal(goals[0].values.elbow_flex, 2469);
+    if (phase === "after no-write") assert.equal(report.steps[1].no_write, true);
+  });
+}
+
+for (const phase of ["first recovery sample", "recovery settling", "final hold"]) {
+  test("a feedback blackout during " + phase + " cannot verify arrival", async () => {
+    let issued = false, delayed = false, goalCount = 0, planned;
+    const f = setup(phase === "final hold" ? {...home, elbow_flex:2100} : fixture.poses.reported_bench_contact, {
+      write(reg, values) { if (displacement(reg,values)) { issued = true; goalCount++; } },
+      sample(_raw, _writes, _now, advance) {
+        if (issued && !delayed && phase === "first recovery sample") { advance(1750); delayed = true; }
+      },
+      delay(ms) {
+        if (issued && !delayed && ((phase === "recovery settling" && ms === 50) ||
+            (phase === "final hold" && goalCount === planned && ms === 100))) {
+          delayed = true;
+          return 1750;
+        }
+        return ms;
+      },
+    });
+    await f.connect();
+    const preview = await f.request("open-pose-prepare");
+    planned = preview.plan.total_count;
+    const {report} = await f.run(preview);
+    assert.ok(delayed);
+    assert.equal(report.outcome, "failed");
+    assert.match(report.error, /feedback.*gap|gap.*feedback/i);
+    assert.match(report.final_snapshot.motion_failure.reason, /feedback.*gap|gap.*feedback/i);
+    if (phase !== "final hold") assert.equal(report.steps.length, 1);
+  });
+}
+
+test("explicit stationary Hold works on an unverified arm without correction", async () => {
+  const f = setup(home);
+  await f.connect();
+  const result = await f.request("hold-pose", {confirmed:true});
+  assert.equal(result.holding, true);
+  assert.equal(result.bench.model_match, "unverified");
+  assert.deepEqual(f.writes.map(w => w.reg), [42,40]);
+  assert.deepEqual(f.writes[0].values, home);
+});
+
+test("packet skew and a wall-clock jump preserve a full final holding interval", async () => {
+  let goals = 0, planned, finalDelays = 0, wallOffset = 0;
+  const f = setup({...home, elbow_flex:2100}, {
+    write(reg, values) { if (displacement(reg,values)) goals++; },
+    sample(_raw, _writes, _now, advance) { advance(18); },
+    feedback(packets) { joints.forEach((j,i) => { packets[j].sampled_at -= (5-i)*3; }); },
+    delay(ms) {
+      if (goals === planned && ms === 100) { finalDelays++; wallOffset += 3600000; }
+      return ms;
+    },
+  });
+  f.ctx.Date.now = () => f.ctx.performance.now() + wallOffset;
+  await f.connect();
+  const preview = await f.request("open-pose-prepare");
+  planned = preview.plan.total_count;
+  const {report} = await f.run(preview);
+  assert.equal(report.outcome, "completed", report.error);
+  assert.ok(finalDelays >= 5, "each poll and skewed serial scan accounts for only 118 monotonic ms");
+});
+
+test("a single encoder feedback gap stops recovery even with timely complete scans", async () => {
+  let issued = false, scans = 0;
+  const f = setup(fixture.poses.reported_bench_contact, {
+    write(reg, values) { if (displacement(reg,values)) issued = true; },
+    sample(_raw, _writes, _now, advance) {
+      if (issued && ++scans <= 2) advance(scans === 1 ? 215 : 290);
+    },
+    feedback(packets) {
+      if (scans === 1) packets.shoulder_pan.sampled_at -= 215;
+    },
+  });
+  await f.connect();
+  const {report} = await f.run(await f.request("open-pose-prepare"));
+  assert.equal(report.outcome, "failed");
+  assert.match(report.error, /shoulder_pan.*feedback gap/i);
+  assert.deepEqual(Array.from(report.steps[0].snapshot.motion_trace, s => s.elapsed_ms), [215,555]);
+});
+
+test("a skipped different axis keeps its own reversal guard while the issued goal stays active", async () => {
+  const start = fixture.poses.reported_bench_contact;
+  let skipped = false, samples = 0;
+  const f = setup(start, {sample(p) {
+    if (skipped) p.wrist_roll += [2,2,5,-2][samples++] ?? 2;
+  }});
+  Object.assign(f.ctx, {cfg:fixture.calibration, dirs:fixture.directions, raw:start});
+  const arm = vm.runInContext("new BrowserFollower(bus,'A',cfg,dirs,raw)", f.ctx);
+  arm.bench.confirmMatch();
+  await arm.holdCurrentPose(arm.bench.configIdentity(fixture), raw => arm.bench.checkPose(raw, true));
+  const state = {};
+  const move = (joint, target, expected) => arm.moveTogether({[joint]:target}, expected, {
+    bench_config:arm.bench.configIdentity(fixture), recovery_state:state, tolerance:.5, hold_ms:500,
+    stationary_raw:expected, bench_step:Object.freeze({joint,raw_target:target,expected_raw:expected,kind:"lift_away",max_fresh_units:1}),
+  });
+  await move("elbow_flex", start.elbow_flex-5, start);
+  skipped = true;
+  await assert.rejects(move("wrist_roll",start.wrist_roll+1,{...start,elbow_flex:start.elbow_flex-5}), /wrist_roll.*revers/i);
+  assert.equal(f.writes.filter(w => displacement(w.reg,w.values)).length, 2);
+  assert.ok(f.writes.filter(w => displacement(w.reg,w.values)).every(w => Object.hasOwn(w.values,"elbow_flex")));
 });

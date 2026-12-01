@@ -343,6 +343,7 @@ class BrowserFollower {
       check(raw);
       const changed = Object.fromEntries(SERIAL_JOINTS.filter(j=>raw[j]!==hold[j]).map(j=>[j,hold[j]]));
       if (Object.keys(changed).length) {
+        this.bench.requireMatch();
         this.bench.checkExpected(raw,hold);
         // Existing goals were read back exactly. Even small observed jitter
         // can imply a correction at torque-on. Require its whole ordinary
@@ -376,6 +377,28 @@ class BrowserFollower {
     return result;
   }
 
+  recordMotionFailure(error, targets) {
+    this.motionFailure ??= {code:"MOTION_CHECK_FAILED", reason:String(error.message), actual_raw:{...this.current},
+      targets_raw:{...targets}, bench:this.bench.status(this.current), feedback:JSON.parse(JSON.stringify(this.bus.feedback ?? {}))};
+  }
+
+  async holdAfterFailure(joints, error) {
+    if (!this.holding || !joints.length) return;
+    try {
+      // A motor fault must not prevent stopping the other active joints.
+      this.current = await this.bus.positions({allowFaults:true});
+      this.validatePositions(this.current);
+      const hold = Object.fromEntries(joints.map(joint => [joint, this.current[joint]]));
+      await this.bus.write(SERIAL_REG.goal, hold, 2);
+      for (const [joint, target] of Object.entries(hold)) {
+        const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));
+        if (goal !== target) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
+      }
+    } catch {
+      throw new Error(`${error.message} Could not hold the measured position; use the power cutoff if motion continues.`, {cause:error});
+    }
+  }
+
   async moveTogether(targets, expected, criteria = {}) {
     const toleranceUnits = criteria.tolerance ?? 0.5, holdMS = criteria.hold_ms ?? 500;
     if (!Number.isFinite(toleranceUnits) || toleranceUnits < 0.1 || toleranceUnits > 5 ||
@@ -394,6 +417,7 @@ class BrowserFollower {
     let issued = false;
     const step = criteria.bench_step, recovery = step?.kind === "lift_away";
     const identity = criteria.bench_config ?? this.benchConfig;
+    const recoveryState = criteria.recovery_state ?? {};
     const checkEdge = raw => {
       this.bench.requireMatch();
       this.bench.checkExpected(raw, expected);
@@ -401,6 +425,7 @@ class BrowserFollower {
     };
     try {
       this.current = await this.bus.positions();
+      recoveryState.watch?.observe(this.current);
       this.validatePositions(this.current);
       this.verifyStartingPose(expected, this.current);
       if (criteria.stationary_raw && SERIAL_JOINTS.some(joint => {
@@ -408,8 +433,9 @@ class BrowserFollower {
         return Math.abs(this.current[joint] - reviewed) * this.scale(joint) > toleranceUnits;
       })) throw new Error("The verification starting pose left the reviewed saved rest/target tolerance.");
       checkEdge(this.current);
-      await this.holdCurrentPose(identity, checkEdge);
-      const guard = await this.benchPrewrite(identity, checkEdge, {holding:true});
+      const checkPrewrite = raw => { recoveryState.watch?.observe(raw); return checkEdge(raw); };
+      await this.holdCurrentPose(identity, checkPrewrite);
+      const guard = await this.benchPrewrite(identity, checkPrewrite, {holding:true});
       if (this.stopped) throw new Error("Movement stopped.");
       const fresh = {...this.current};
       const axes = Object.entries(targets).map(([joint, target]) => {
@@ -420,14 +446,20 @@ class BrowserFollower {
       });
       const start = performance.now();
       const timeout = Math.max(10000, ...axes.map(axis => axis.bestError * axis.scale * 200 + 8000));
-      let settledSince, furthestSeparatingTicks = 0;
+      let settledSince;
+      const window = {last_read_at:start};
 
       if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
       // Like Bambot, send the complete reviewed target in one synchronized write.
       // The servo's configured speed/acceleration control the physical movement.
       if (!guard.no_write) {
+        recoveryState.watch = recovery ? this.bench.startRecoveryWatch(fresh, step, true, start) : undefined;
         issued = true;
         await this.bus.write(SERIAL_REG.goal, targets, 2);
+      } else {
+        // A skipped waypoint leaves the previous servo goal and its peak live.
+        if (recoveryState.watch) recoveryState.watch.includeWaypoint(fresh, step);
+        else recoveryState.watch = this.bench.startRecoveryWatch(fresh, step, false, start);
       }
       for (const {joint, target} of guard.no_write ? [] : axes) {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
@@ -459,21 +491,15 @@ class BrowserFollower {
           stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
-        this.validatePositions(this.current);
-        this.bench.readSample(this.current);
-        this.bench.checkPose(this.current, recovery);
+        let progressing = true;
         if (recovery) {
-          const j = step.joint, direction = Math.sign(step.raw_target-step.expected_raw[j]);
-          const travel = direction * (this.current[j]-fresh[j]);
-          const registration = this.bench.registration;
-          const radiansPerTick = BENCH_TICK_RAD * (j === "gripper" ? registration.jaw_rad_per_motor_rad : 1);
-          if ((furthestSeparatingTicks-travel)*radiansPerTick > registration.tracking_rad[j])
-            throw new Error(j + ": separating motion reversed beyond the registered tracking uncertainty.");
-          furthestSeparatingTicks = Math.max(furthestSeparatingTicks,travel);
+          progressing = recoveryState.watch.observe(this.current);
+          if (guard.no_write) progressing = (this.current[step.joint] - step.raw_target) *
+            Math.sign(step.raw_target - step.expected_raw[step.joint]) >= 0;
+        } else {
+          this.bench.readSample(this.current, window);
+          this.bench.checkPose(this.current);
         }
-        const progressing = !recovery || (guard.no_write
-          ? (this.current[step.joint]-step.raw_target) * Math.sign(step.raw_target-step.expected_raw[step.joint]) >= 0
-          : this.bench.observeRecovery(fresh,this.current,step));
         const fromFresh = samples(fresh, "bench_start", .5).filter(s=>fresh[s.joint]!==stationaryRaw[s.joint]);
         const drift = [...reviewed, ...stationary, ...fromFresh].filter(sample => sample.error > sample.tolerance);
         if (drift.length) {
@@ -512,7 +538,9 @@ class BrowserFollower {
         }
         if (arrived) {
           settledSince ??= now;
-          if (now - settledSince >= holdMS) {
+          const observedThrough = recovery ? recoveryState.watch.window.observed_through : window.observed_through;
+          if (observedThrough - settledSince >= holdMS) {
+            if (recovery) recoveryState.watch.settled = true;
             return axes.map(({joint, before, target}) => ({joint, no_write:Boolean(guard.no_write), command_start_raw:{...fresh}, before: this.units(joint, before),
               measured: this.units(joint, this.current[joint]), target: this.units(joint, target)}));
           }
@@ -523,28 +551,12 @@ class BrowserFollower {
       }
     } catch (error) {
       this.recordDriveFeedback(this.activeJoints);
-      if (!this.motionFailure) {
-        this.motionFailure = {code:"MOTION_CHECK_FAILED",reason:String(error.message),actual_raw:{...this.current},
-          targets_raw:{...targets},bench:this.bench.status(this.current),feedback:JSON.parse(JSON.stringify(this.bus.feedback ?? {}))};
-      }
+      const watch = recoveryState.watch;
+      this.recordMotionFailure(error, !issued && watch?.issued ? {[watch.joint]:watch.target} : targets);
       error.message += ` ${this.driveFailureDetails(targets)}.`;
       this.stopped = true;
-      if (this.holding && issued) {
-        try {
-          // A reported motor fault must not prevent stopping the other active joints.
-          // Packet integrity and encoder/calibration validation still apply.
-          this.current = await this.bus.positions({allowFaults: true});
-          this.validatePositions(this.current);
-          const hold = Object.fromEntries(Object.keys(targets).map(joint => [joint, this.current[joint]]));
-          await this.bus.write(SERIAL_REG.goal, hold, 2);
-          for (const [joint, target] of Object.entries(hold)) {
-            const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));
-            if (goal !== target) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
-          }
-        } catch {
-          throw new Error(`${error.message} Could not hold the measured position; use the power cutoff if motion continues.`, {cause: error});
-        }
-      }
+      recoveryState.watch = undefined;
+      await this.holdAfterFailure(issued ? Object.keys(targets) : watch?.issued ? [watch.joint] : [], error);
       throw error;
     } finally {
       this.moving = false;

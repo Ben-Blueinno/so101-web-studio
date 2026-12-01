@@ -2,6 +2,7 @@
 
 // One immutable dataset per page. Physical-match evidence lives on a connected
 // controller and is deliberately absent from configuration exports.
+const BENCH_FEEDBACK_MAX_GAP_MS = 500;
 let studioBenchGeometry;
 function createBenchRuntime(arm) {
   const geometry = studioBenchGeometry ??= createBenchGeometry(benchFreeze(SO101_MODEL), benchFreeze(SO101_ROUTE_SETTINGS));
@@ -30,13 +31,28 @@ function createBenchRuntime(arm) {
   function requireMatch() {
     if (!matchedNow()) throw new Error("Compare the measured Reach open pose preview with the physical arm and confirm the model match first.");
   }
-  function readSample(raw) {
+  function readSample(raw, window) {
     arm.validatePositions(raw);
     const now = performance.now();
+    if (window && (now < window.last_read_at || now - window.last_read_at > BENCH_FEEDBACK_MAX_GAP_MS))
+      throw new Error("Bench feedback gap exceeded the continuous observation window.");
+    const received = {};
     for (const j of SERIAL_JOINTS) {
       const s = arm.bus.feedback?.[j];
       if (!s || s.position_raw !== raw[j] || !Number.isFinite(s.sampled_at) || now < s.sampled_at ||
-          now - s.sampled_at > 500 || s.status !== 0) throw new Error(j + ": stale, missing or faulted bench feedback.");
+          now - s.sampled_at > BENCH_FEEDBACK_MAX_GAP_MS || s.status !== 0)
+        throw new Error(j + ": stale, missing or faulted bench feedback.");
+      if (window) {
+        const previous = window.sampled_at?.[j] ?? window.last_read_at;
+        if (s.sampled_at < previous || s.sampled_at - previous > BENCH_FEEDBACK_MAX_GAP_MS)
+          throw new Error(j + ": bench feedback gap or out-of-order sample.");
+        received[j] = s.sampled_at;
+      }
+    }
+    if (window) {
+      window.last_read_at = now;
+      window.sampled_at = received;
+      window.observed_through = Math.min(...Object.values(received));
     }
   }
   function checkPose(raw, recovery = false) {
@@ -103,8 +119,44 @@ function createBenchRuntime(arm) {
     }
     return progressed;
   }
+  function startRecoveryWatch(start, step, issued, startedAt) {
+    const j = step.joint;
+    const tracked = [];
+    function includeWaypoint(raw, waypoint) {
+      const joint = waypoint.joint, direction = Math.sign(waypoint.raw_target - waypoint.expected_raw[joint]);
+      if (tracked.some(axis => axis.joint === joint && axis.direction === direction)) return;
+      const radiansPerTick = BENCH_TICK_RAD * (joint === "gripper" ? registration.jaw_rad_per_motor_rad : 1);
+      tracked.push({joint, direction, radiansPerTick, peak:direction * raw[joint]});
+    }
+    includeWaypoint(start, step);
+    const window = {last_read_at:startedAt};
+    const watch = {joint:j, target:step.raw_target, issued, settled:false, window, includeWaypoint, observe(raw) {
+      readSample(raw, window);
+      checkPose(raw, true);
+      for (const axis of tracked) {
+        const position = axis.direction * raw[axis.joint];
+        if ((axis.peak - position) * axis.radiansPerTick > registration.tracking_rad[axis.joint])
+          throw new Error(axis.joint + ": separating motion reversed beyond the registered tracking uncertainty.");
+        axis.peak = Math.max(axis.peak, position);
+      }
+      const progressed = issued && observeRecovery(start, raw, step);
+      if (watch.settled) {
+        if (issued && !progressed) throw new Error("Recovery lost measured separating progress after arrival.");
+        const margin = Math.max(1, Math.floor(5 / arm.scale(j)));
+        if (raw[j] < Math.min(start[j], step.raw_target) - margin || raw[j] > Math.max(start[j], step.raw_target) + margin)
+          throw new Error(j + ": recovery left the reviewed movement path.");
+        for (const other of SERIAL_JOINTS) {
+          if (other !== j && Math.max(Math.abs(raw[other] - start[other]),
+              Math.abs(raw[other] - step.expected_raw[other])) * arm.scale(other) > .5 + 1e-9)
+            throw new Error(other + ": stationary joint left its recovery tolerance.");
+        }
+      }
+      return progressed;
+    }};
+    return watch;
+  }
   return Object.freeze({geometry,registration,model,pose,status,requireMatch,readSample,checkPose,checkEdge,checkExpected,
-    checkConfig,configIdentity,checkCalibration,observeRecovery,confirmMatch:()=>{matched=identity();}});
+    checkConfig,configIdentity,checkCalibration,observeRecovery,startRecoveryWatch,confirmMatch:()=>{matched=identity();}});
 }
 
 // A synchronized servo write permits any ordering and intermediate combination

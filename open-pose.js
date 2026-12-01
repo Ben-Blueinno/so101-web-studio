@@ -25,16 +25,19 @@ async function buildOpenPosePlan(input, startRaw, bench, options) {
 }
 
 async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig, stopped = () => false,
-  onWarning = () => {}, onProgress = () => {}, delay = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now()}) {
+  onWarning = () => {}, onProgress = () => {}, delay = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now(), monotonic = () => performance.now()}) {
   const copy = value => JSON.parse(JSON.stringify(value));
   if (!Object.isFrozen(validated) || validated?.outcome !== "checked" || !Object.isFrozen(validated.steps))
     throw new Error("Preview the validated bench route again.");
   const report = {schema_version: 1, operation: "reach_open_pose", outcome: "failed", steps: [], final_pose: null, started_at: now()};
   const isStopped = () => stopped() || arm.stopped;
   const requireRunning = () => { if (isStopped()) throw new Error("Open-pose movement stopped."); };
-  const read = async recovery => {
+  const recoveryState = {};
+  arm.motionFailure = undefined;
+  const read = async (recovery, window) => {
     arm.current = await arm.bus.positions();
-    arm.bench.readSample(arm.current);
+    recoveryState.watch?.observe(arm.current);
+    arm.bench.readSample(arm.current, window);
     arm.bench.checkPose(arm.current, recovery);
     return {...arm.current};
   };
@@ -58,22 +61,22 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       requireRunning(); requireExpected(before, step.expected_raw, step);
       await onWarning(copy(step));
       requireRunning();
-      await delay(1000);
-      requireRunning();
-      const actual = await read(recovery);
-      requireRunning(); requireExpected(actual, step.expected_raw, step);
+      for (let elapsed = 0; elapsed < 1000; elapsed += 100) {
+        await delay(100);
+        requireRunning();
+        const actual = await read(recovery);
+        requireRunning(); requireExpected(actual, step.expected_raw, step);
+      }
       active = {...copy(step), outcome: "pending", started_at: now()};
       report.steps.push(active);
       const [movement] = await arm.moveTogether({[step.joint]: step.raw_target}, step.expected_raw,
-        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, bench_step:step, bench_config:benchConfig});
+        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, bench_step:step, bench_config:benchConfig, recovery_state:recoveryState});
       active.no_write = movement.no_write;
       active.command_start_raw = movement.command_start_raw;
       active.actual_command_units = movement.no_write ? 0 :
         Math.abs(step.raw_target - movement.command_start_raw[step.joint]) * arm.scale(step.joint);
       requireRunning();
       const measured = await read(recovery);
-      if (recovery && !movement.no_write && !arm.bench.observeRecovery(movement.command_start_raw,measured,step))
-        throw new Error("Recovery lost measured separating progress after arrival.");
       requireRunning();
       const reached = {...step.expected_raw, [step.joint]: step.raw_target};
       requireExpected(measured, reached);
@@ -81,33 +84,40 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       await onProgress(copy(active), report.steps.length);
       active = undefined;
     }
-    const verificationDeadline = now() + 10000;
+    const finalWindow = {last_read_at:monotonic()};
+    const verificationDeadline = finalWindow.last_read_at + 10000;
     let heldSince;
     while (true) {
       requireRunning();
-      const final = await read();
+      const final = await read(false, finalWindow);
       requireRunning(); requireExpected(final, plan.targets_raw);
       report.comparison = checkMidpointReference(final, configuration.calibration);
       if (!report.comparison.matched) throw new Error("The arm did not reach the captured midpoint band.");
-      heldSince ??= now();
-      if (now() - heldSince >= 500) {
+      heldSince ??= monotonic();
+      if (finalWindow.observed_through - heldSince >= 500) {
         report.final_pose = final;
         report.outcome = "completed";
         break;
       }
-      if (now() >= verificationDeadline) throw new Error("Final open-pose holding verification timed out.");
+      if (monotonic() >= verificationDeadline) throw new Error("Final open-pose holding verification timed out.");
       await delay(100);
     }
   } catch (error) {
     // The controller's safety latch does not imply that the user pressed Stop.
     report.outcome = stopped() ? "stopped" : "failed";
     report.error = String(error.message ?? error);
+    const watch = recoveryState.watch;
+    arm.recordMotionFailure(error, watch ? {[watch.joint]:watch.target} : active ? {[active.joint]:active.raw_target} : plan.targets_raw);
     if (active) Object.assign(active, {outcome: report.outcome, error: report.error,
       measured_raw: {...arm.current}, snapshot: copy(arm.snapshot()), ended_at: now()});
     for (let depth = 0, cause = error; cause && depth < 8; depth++, cause = cause.cause) {
       if (cause.code === "JOINT_OUT_OF_RANGE" && cause.range_fault) { report.range_fault = copy(cause.range_fault); break; }
     }
     arm.stopped = true;
+    if (watch?.issued) {
+      try { await arm.holdAfterFailure([watch.joint], error); }
+      catch (holdError) { report.error = holdError.message; }
+    }
   } finally {
     if (!report.final_pose) {
       try { arm.current = await arm.bus.positions(); arm.validatePositions(arm.current); report.final_pose = {...arm.current}; }

@@ -1,6 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
-const ctx=vm.createContext({SERIAL_JOINTS:joints,SERVO_ID:Object.fromEntries(joints.map((j,i)=>[j,i+1])),TICK_DEGREES:360/4095,SO101_ROUTE_SETTINGS:{home:{}},setTimeout,Date});
+const ctx=vm.createContext({SERIAL_JOINTS:joints,SERVO_ID:Object.fromEntries(joints.map((j,i)=>[j,i+1])),TICK_DEGREES:360/4095,SO101_ROUTE_SETTINGS:{home:{}},setTimeout,Date,performance});
 const kernel=require("./bench-usb-harness.cjs").pure;
 Object.assign(ctx,kernel);
 const model={registration:kernel.defaultBenchRegistration(kernel.SO101_MODEL,kernel.SO101_ROUTE_SETTINGS),
@@ -18,7 +18,9 @@ function config(){return {schema_version:1,robot_model:'so101_follower',calibrat
 function hardware(c=config()){
  const writes=[],raw=Object.fromEntries(joints.map(j=>[j,2100])),rest=Object.fromEntries(joints.map(j=>[j,2000]));
  const arm={current:{...raw},rest,stopped:false,calibration:c.calibration,directions:c.directions,scale:j=>j==='gripper'?100/(c.calibration[j].range_max-c.calibration[j].range_min):360/4095,validatePositions(p){for(const j of joints){if(!Number.isInteger(p[j])||p[j]<c.calibration[j].range_min||p[j]>c.calibration[j].range_max)throw Error('out of range');}},snapshot(){return {pose:{...this.current}};},bus:{async positions(){return {...arm.current};}},async moveTogether(targets,expected,criteria){writes.push({targets:{...targets},expected:{...expected},criteria:JSON.parse(JSON.stringify(criteria))});Object.assign(this.current,targets);return [{no_write:false,command_start_raw:{...expected}}];}};
- arm.bench={readSample:p=>arm.validatePositions(p),checkPose(){}};
+ arm.bench={readSample(p,window){arm.validatePositions(p);if(window)window.observed_through=arm.clock();},checkPose(){}};
+ arm.clock=()=>performance.now();
+ arm.recordMotionFailure=(error,targets)=>{arm.motionFailure={reason:error.message,targets_raw:targets};};
  return {arm,writes,rest};
 }
 test('open plan moves one joint at a time to captured midpoint with bounded steps and intermediate references',async()=>{
@@ -33,7 +35,7 @@ test('open plan refuses unverified directions, missing/outside current values an
 });
 test('open runner checks actual feedback, never changes saved rest, and verifies final midpoint and motion accuracy',async()=>{
  const c=config(),h=hardware(c),saved=JSON.stringify(h.arm.rest),plan=await prepare(c,h.arm.current),warnings=[];
- let clock=0;const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,validated:plan.validated,now:()=>clock,delay:async ms=>{clock+=ms;},onWarning:s=>warnings.push(s)});assert.ok(clock>=plan.total_count*1000+500);
+ let clock=0;h.arm.clock=()=>clock;const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,validated:plan.validated,now:()=>clock,monotonic:h.arm.clock,delay:async ms=>{clock+=ms;},onWarning:s=>warnings.push(s)});assert.ok(clock>=plan.total_count*1000+500);
  assert.equal(report.outcome,'completed');assert.equal(report.comparison.matched,true);assert.equal(h.writes.length,plan.steps.length);assert.equal(warnings.length,plan.steps.length);assert.equal(JSON.stringify(h.arm.rest),saved);
  for(let i=0;i<h.writes.length;i++){assert.deepEqual(h.writes[i].criteria.stationary_raw,JSON.parse(JSON.stringify(plan.steps[i].expected_raw)));assert.equal(h.writes[i].criteria.tolerance,.5);assert.equal(h.writes[i].criteria.hold_ms,500);}
 });
@@ -62,8 +64,8 @@ test('an initially aligned inactive joint leaving its band blocks all unreviewed
  assert.equal(report.outcome,'failed');assert.equal(h.writes.length,0);assert.match(report.error,/initially aligned/);
 });
 test('final all-joint alignment must remain valid for 500ms and aborts if an inactive motor leaves its band',async()=>{
- const c=config(),h=hardware(c);h.arm.current.wrist_roll=2028;const plan=await prepare(c,h.arm.current);let clock=0,finished=false;
- const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,validated:plan.validated,now:()=>clock,onProgress:(_step,n)=>{finished=n===plan.total_count;},delay:async ms=>{clock+=ms;if(finished&&ms===100)h.arm.current.wrist_roll=2027;}});
+ const c=config(),h=hardware(c);h.arm.current.wrist_roll=2028;const plan=await prepare(c,h.arm.current);let clock=0,finished=false;h.arm.clock=()=>clock;
+ const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,validated:plan.validated,now:()=>clock,monotonic:h.arm.clock,onProgress:(_step,n)=>{finished=n===plan.total_count;},delay:async ms=>{clock+=ms;if(finished&&ms===100)h.arm.current.wrist_roll=2027;}});
  assert.equal(report.outcome,'failed');assert.match(report.error,/initially aligned/);assert.equal(h.writes.length,plan.steps.length);
 });
 test('a failed first controller attempt is recorded without claiming a packet was accepted or counting it as unrun',async()=>{
