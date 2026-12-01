@@ -11,73 +11,69 @@ function validateOpenPoseDirections(profile, directions) {
   }
 }
 
-function buildOpenPosePlan(input, start_raw) {
+async function buildOpenPosePlan(input, startRaw, bench, options) {
   const configuration = validateArmConfig(input);
   if (!configuration.directions) throw new Error("Complete all six motor directions before reaching the open pose.");
-  const reference_raw = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 2047]));
-  const initial = checkMidpointReference(start_raw, configuration.calibration);
-  const expected = {...start_raw}, steps = [];
-  const criteria = {max_step: 3, tolerance: .5, hold_ms: 500, band_percent: .5};
-  for (const joint of [...SERIAL_JOINTS].reverse()) {
-    const cal = configuration.calibration[joint];
-    if (start_raw[joint] < cal.range_min || start_raw[joint] > cal.range_max) throw new Error(`${joint}: current position is outside calibration.`);
-    if (!initial.unreached.includes(joint)) continue;
-    const scale = joint === "gripper" ? 100 / (cal.range_max - cal.range_min) : 360 / 4095;
-    const origin = joint === "gripper" ? cal.range_min : (cal.range_min + cal.range_max) / 2;
-    // Reserve the 0.5-unit reviewed-start tolerance inside the 3-unit ceiling.
-    const increment = Math.floor((criteria.max_step - criteria.tolerance) / scale);
-    if (increment < 1 && expected[joint] !== 2047) throw new Error(`${joint}: calibration resolution cannot represent a bounded open-pose step.`);
-    while (expected[joint] !== 2047) {
-      const raw_target = expected[joint] + Math.sign(2047 - expected[joint]) * Math.min(increment, Math.abs(2047 - expected[joint]));
-      steps.push({joint, raw_target, target: (raw_target - origin) * scale, expected_raw: {...expected}});
-      if (steps.length > 2048) throw new Error("The open-pose route exceeds 2048 steps.");
-      expected[joint] = raw_target;
-    }
-  }
-  return {schema_version: 1, start_raw: {...start_raw}, reference_raw, targets_raw: expected, commanded_joints: [...initial.unreached], steps, total_count: steps.length, criteria};
+  const start_raw = {...startRaw};
+  const {unreached} = checkMidpointReference(start_raw, configuration.calibration);
+  const reference_raw = Object.fromEntries(SERIAL_JOINTS.map(j=>[j,2047]));
+  const targets_raw = {...start_raw};
+  for (const j of unreached) targets_raw[j] = reference_raw[j];
+  const checked = await buildBenchPlan(configuration, start_raw, targets_raw, bench.registration, bench.geometry, options);
+  return {...checked, start_raw, reference_raw, targets_raw, commanded_joints:unreached, total_count:checked.steps.length,
+    criteria:{max_step:3, tolerance:.5, hold_ms:500, band_percent:.5}};
 }
 
-async function runOpenPosePlan({arm, configuration, plan, stopped = () => false,
+async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig, stopped = () => false,
   onWarning = () => {}, onProgress = () => {}, delay = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now()}) {
   const copy = value => JSON.parse(JSON.stringify(value));
-  const regenerated = buildOpenPosePlan(configuration, plan.start_raw);
-  if (JSON.stringify(regenerated) !== JSON.stringify(plan)) throw new Error("Preview the unchanged open-pose route again.");
+  if (!Object.isFrozen(validated) || validated?.outcome !== "checked" || !Object.isFrozen(validated.steps))
+    throw new Error("Preview the validated bench route again.");
   const report = {schema_version: 1, operation: "reach_open_pose", outcome: "failed", steps: [], final_pose: null, started_at: now()};
   const isStopped = () => stopped() || arm.stopped;
   const requireRunning = () => { if (isStopped()) throw new Error("Open-pose movement stopped."); };
-  const read = async () => {
+  const read = async recovery => {
     arm.current = await arm.bus.positions();
-    arm.validatePositions(arm.current);
+    arm.bench.readSample(arm.current);
+    arm.bench.checkPose(arm.current, recovery);
     return {...arm.current};
   };
+  const movedJoints = new Set(validated.steps.map(s=>s.joint));
   const requireExpected = (actual, expected, step) => {
-    const outside = checkMidpointReference(actual, configuration.calibration).unreached;
-    if (outside.some(joint => !plan.commanded_joints.includes(joint))) throw new Error("An initially aligned joint left the midpoint band. Preview again.");
+    if (checkMidpointReference(actual, configuration.calibration).unreached.some(j=>!movedJoints.has(j)))
+      throw new Error("An initially aligned joint left the midpoint band. Preview again.");
     if (SERIAL_JOINTS.some(joint => Math.abs(actual[joint] - expected[joint]) * arm.scale(joint) > .5 + 1e-9)) {
       throw new Error("The arm left the reviewed intermediate open-pose position. Preview again.");
     }
-    if (step && Math.abs(actual[step.joint] - step.raw_target) * arm.scale(step.joint) > 3 + 1e-9) {
-      throw new Error("A fresh position would exceed the reviewed 3-unit step ceiling. Preview again.");
+    if (step && Math.abs(actual[step.joint] - step.raw_target) * arm.scale(step.joint) > step.max_fresh_units + 1e-9) {
+      throw new Error("A fresh position would exceed the reviewed step ceiling. Preview again.");
     }
   };
   let active;
   try {
-    for (const step of plan.steps) {
+    for (const step of validated.steps) {
       requireRunning();
-      const before = await read();
+      const recovery = step.kind === "lift_away";
+      const before = await read(recovery);
       requireRunning(); requireExpected(before, step.expected_raw, step);
       await onWarning(copy(step));
       requireRunning();
       await delay(1000);
       requireRunning();
-      const actual = await read();
+      const actual = await read(recovery);
       requireRunning(); requireExpected(actual, step.expected_raw, step);
       active = {...copy(step), outcome: "pending", started_at: now()};
       report.steps.push(active);
-      await arm.moveTogether({[step.joint]: step.raw_target}, step.expected_raw,
-        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}});
+      const [movement] = await arm.moveTogether({[step.joint]: step.raw_target}, step.expected_raw,
+        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, bench_step:step, bench_config:benchConfig});
+      active.no_write = movement.no_write;
+      active.command_start_raw = movement.command_start_raw;
+      active.actual_command_units = movement.no_write ? 0 :
+        Math.abs(step.raw_target - movement.command_start_raw[step.joint]) * arm.scale(step.joint);
       requireRunning();
-      const measured = await read();
+      const measured = await read(recovery);
+      if (recovery && !movement.no_write && !arm.bench.observeRecovery(movement.command_start_raw,measured,step))
+        throw new Error("Recovery lost measured separating progress after arrival.");
       requireRunning();
       const reached = {...step.expected_raw, [step.joint]: step.raw_target};
       requireExpected(measured, reached);
@@ -114,7 +110,7 @@ async function runOpenPosePlan({arm, configuration, plan, stopped = () => false,
     arm.stopped = true;
   } finally {
     if (!report.final_pose) {
-      try { report.final_pose = await read(); }
+      try { arm.current = await arm.bus.positions(); arm.validatePositions(arm.current); report.final_pose = {...arm.current}; }
       catch (error) { report.final_read_error = String(error.message ?? error); }
     }
     report.final_snapshot = copy(arm.snapshot());

@@ -19,19 +19,19 @@ function benchJawRegistration(registration, limits) {
   return {reference, ratio};
 }
 
-function benchRawPose(raw, calibration, directions, registration, settings = SO101_ROUTE_SETTINGS) {
+function benchRawPose(raw, calibration, directions, registration, settings = SO101_ROUTE_SETTINGS, diagnostic = false) {
   const {home, limits, gripperAngles} = settings;
   const {reference, ratio} = benchJawRegistration(registration, gripperAngles);
   const angles_rad = {}, model_pose = {};
   for (const joint of Object.keys(limits)) {
-    const [lo, hi] = benchRange(calibration, joint);
+    const [lo, hi] = diagnostic ? [0, 4095] : benchRange(calibration, joint);
     const sign = directions?.[joint], value = raw?.[joint];
     if (sign !== 1 && sign !== -1) throw new Error(joint + ": missing direction.");
     if (!Number.isInteger(value) || value < lo || value > hi) throw new Error(joint + ": readback outside calibrated range.");
     const delta = sign * (value - 2047) * BENCH_TICK_RAD;
     if (joint === "gripper") {
       const angle = reference + ratio * delta;
-      if (angle < gripperAngles[0] || angle > gripperAngles[1]) throw new Error("Jaw angle outside model range.");
+      if (!diagnostic && (angle < gripperAngles[0] || angle > gripperAngles[1])) throw new Error("Jaw angle outside model range.");
       angles_rad[joint] = angle;
       model_pose[joint] = (angle - gripperAngles[0]) * 100 / (gripperAngles[1] - gripperAngles[0]);
     } else {
@@ -137,7 +137,7 @@ function createBenchGeometry(model, routeSettings) {
     return a + Math.min(b*Math.cos(lo) + c*Math.sin(lo), b*Math.cos(hi) + c*Math.sin(hi));
   }
 
-  function evaluate(angles, profile, active, end, envelope, recovery = false) {
+  function evaluate(angles, profile, active, end, envelope, recovery = false, observedAngles) {
     const sweeping = active !== null;
     const reasons = [], drift = {};
     const mount = allowance(profile?.mount_error_m, "mount_error_m");
@@ -173,6 +173,7 @@ function createBenchGeometry(model, routeSettings) {
     }
 
     const world = frames(angles);
+    const observed = observedAngles && frames(observedAngles);
     const basis = sweeping ? [0, Math.PI/2, Math.PI].map(q => frames({...angles, [active]: q})) : null;
     let minimum_m = Infinity, nominal_minimum_m = Infinity, closest_link;
     const per_link = {}, regions = {}, recoveryReasons = reasons.slice();
@@ -186,6 +187,7 @@ function createBenchGeometry(model, routeSettings) {
       const meshMount = 2 * quantization + extra + mount;
       const band = Math.min(.003, meshMount);
       let nominal = Infinity, corridor = Infinity;
+      let observedGain = Infinity;
       let low = 0, newContact = 0, worstGain = Infinity, worstSlope = Infinity, startMin = Infinity;
       const moving = sweeping && link.levers.has(active);
       for (const p of link.points) {
@@ -215,6 +217,7 @@ function createBenchGeometry(model, routeSettings) {
           // alone could mask a different vertex moving down into the bench.
           if (corridorLow - bench_z_m - meshMount - tracking < .010) {
             low++;
+            if (observed) observedGain = Math.min(observedGain, pointAt(observed[link.name], p, 2) - startZ);
             worstGain = Math.min(worstGain, endZ - startZ);
             worstSlope = Math.min(worstSlope, slope);
           }
@@ -236,7 +239,7 @@ function createBenchGeometry(model, routeSettings) {
         if (newContact) recoveryReasons.push(link.name + " creates new nominal contact");
         regions[link.name] = {start_minimum_m: startMin, band_m: band, low_vertices: low,
           minimum_gain_m: low ? worstGain : null, minimum_slope_m_per_rad: low ? worstSlope : null,
-          new_contact_vertices: newContact};
+          new_contact_vertices: newContact, ...(observed && low ? {observed_gain_m: observedGain} : {})};
         lowCount += low;
       }
     }
@@ -258,6 +261,8 @@ function createBenchGeometry(model, routeSettings) {
   }
   return Object.freeze({bench_z_m, fingerprint,
     rawPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings),
+    diagnosticPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings, true),
+    observeRecovery: (start, joint, end, profile, envelope, actual) => evaluate(start, profile, joint, end, envelope, true, actual),
     pose: (angles, profile) => evaluate(angles, profile, null),
     recoverySweep: (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true),
     sweep: (angles, joint, end, profile, envelope) => {

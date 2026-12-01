@@ -26,6 +26,7 @@ function controller(options = {}) {
       callback();
     },
   });
+  require("./bench-usb-harness.cjs").loadBench(context,{matched:true,packetFeedback:true});
   vm.runInContext(source + '\nthis.Controller = BrowserFollower;', context);
   const bus = {
     async positions() {
@@ -54,6 +55,9 @@ function controller(options = {}) {
   };
   const calibration = Object.fromEntries(joints.map(joint => [joint, {range_min: 1000, range_max: 3000}]));
   arm = new context.Controller(bus, 'A', calibration, Object.fromEntries(joints.map(joint => [joint, 1])), {...pose});
+  const config = {calibration,motors:Object.fromEntries(joints.map(j=>[j,{active_cap:1000,power_on_cap:1000}]))};
+  arm.benchConfig = arm.bench.configIdentity(config);
+  context.readArmConfig = async()=>config;
   arm.holding = options.holding ?? true;
   return {arm, commands, samples, targets, expected: {...pose}, clock: () => now, exactAt: () => exactAt};
 }
@@ -304,7 +308,7 @@ test('a persistent feedback fault still permits measured abort holds for all act
   vm.runInContext(source + '\nthis.Serial = ServoSerial;', context);
   const bus = run.arm.bus, readGoal = bus.read;
   bus.read = async (id, address, count) => {
-    if (address === 42) return readGoal(id, address, count);
+    if (address === 42 || address === 40) return readGoal(id, address, count);
     assert.equal(address, 56);
     assert.equal(count, 15);
     return Uint8Array.of(208, 7, 0, 0, 0, 0, 73, 31, 0, fault && id === 3 ? 32 : 0, 0, 0, 0, 10, 0);
@@ -353,8 +357,10 @@ for (const [name, feedback] of Object.entries({
           voltage: 7.3, temperature: 28, status: 0, ...feedback}};
       },
     });
-    await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach/);
-    assert.ok(run.clock() >= 3000 && run.clock() < 3500);
+    const staleOrFault = name === "fault" || name === "stale";
+    await assert.rejects(run.arm.moveTogether(run.targets, run.expected), staleOrFault ? /stale|fault/ : /did not reach/);
+    if (staleOrFault) assert.equal(run.clock(), 0);
+    else assert.ok(run.clock() >= 3000 && run.clock() < 3500);
   });
 }
 

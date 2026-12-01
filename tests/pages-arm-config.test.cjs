@@ -10,9 +10,10 @@ function fixture(){
  const bus={async calibration(){return structuredClone(cal);},async positions(){return Object.fromEntries(joints.map(j=>[j,2000]));},async read(id,reg,width){if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];return [0];},async write(...args){writes.push(args);},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
  const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
+ require('./bench-usb-harness.cjs').loadBench(ctx,{matched:true,packetFeedback:true});
  for(const file of ['pages-serial.js','arm-config.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
- return {api:ctx.arm,config,writes};
+ return {api:require("./bench-usb-harness.cjs").reviewedAPI(ctx.arm),config,writes};
 }
 test('legacy browser profile migrates without invented motor tuning',async()=>{const f=fixture();const s=await f.api.request('settings');assert.deepEqual(Object.keys(s.configurations),[]);});
 test('import preserves directions/rest on reconnect and exports, with no hardware writes',async()=>{

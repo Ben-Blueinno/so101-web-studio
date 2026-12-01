@@ -106,10 +106,11 @@ function buildVerificationPlan(input, suppliedSettings) {
   return {schema_version: 1, settings, steps, total_count: steps.length, limits: settings.limits};
 }
 
-async function runVerificationPlan({arm, configuration: input, settings: suppliedSettings, plan: suppliedPlan,
+async function runVerificationPlan({arm, configuration: input, settings: suppliedSettings, plan: suppliedPlan, benchConfig,
   stopped = () => false, onWarning = () => {}, onProgress = () => {},
   delay = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now()}) {
-  const copy = value => JSON.parse(JSON.stringify(value));
+  // Session-specific physical match is only meaningful on the connected controller.
+  const copy = value => JSON.parse(JSON.stringify(value,(key,v)=>key === "model_match" ? undefined : v));
   const configuration = verificationConfiguration(input), settings = validateVerificationSettings(suppliedSettings, configuration);
   const plan = buildVerificationPlan(configuration, settings);
   if (JSON.stringify(verificationCanonical(plan)) !== JSON.stringify(verificationCanonical(suppliedPlan))) throw new Error("Preview the current verification plan before running.");
@@ -187,7 +188,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       if (isStopped()) { report.outcome = "stopped"; break; }
       active = {index, ...copy(step), started_at: now(), expected_raw: {...pose}, outcome: "failed"};
       report.steps.push(active);
-      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms, stationary_raw: {...configuration.rest_raw}});
+      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms, bench_config:benchConfig, stationary_raw: {...configuration.rest_raw}});
       pose = await readPose();
       active.measured_raw = pose;
       active.errors = errors(pose, {...configuration.rest_raw, [step.joint]: step.raw_target});

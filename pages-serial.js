@@ -227,6 +227,7 @@ class BrowserFollower {
     this.holding = false;
     this.torqueReleased = false;
     this.torqueState = "unknown";
+    this.bench = createBenchRuntime(this);
   }
 
   scale(joint) {
@@ -244,11 +245,7 @@ class BrowserFollower {
   }
 
   model(raw) {
-    return Object.fromEntries(SERIAL_JOINTS.map(joint => {
-      const value = this.units(joint, raw[joint]), sign = this.directions[joint];
-      const [min, max] = LIMITS[joint];
-      return [joint, (joint === "gripper" ? (sign === 1 ? 0 : 100) : (min + max) / 2) + sign * value];
-    }));
+    return this.bench.model(raw);
   }
 
   atRest(pose = this.current) {
@@ -259,7 +256,7 @@ class BrowserFollower {
   snapshot() {
     return {label: this.label, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
-      model_pose: this.model(this.current), preview_start: this.model(this.initial),
+      bench: this.bench.status(this.current), model_pose: this.model(this.current), preview_start: this.model(this.initial),
       range_fault: this.rangeFault ?? null, torque_released: Boolean(this.torqueReleased), torque_state: this.torqueState ?? "unknown", pose_read_error: this.poseReadError, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}, motion_failure: this.motionFailure};
   }
 
@@ -314,17 +311,45 @@ class BrowserFollower {
     }
   }
 
-  async holdCurrentPose() {
+  async benchPrewrite(identity, check, {holding = false} = {}) {
+    await this.bench.checkConfig(identity);
+    if (holding) for (const j of SERIAL_JOINTS) {
+      if ((await this.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0] !== 1)
+        throw new Error(j + ": torque hold was lost. Review the arm.");
+    }
+    this.current = await this.bus.positions();
+    if (this.stopped) throw new Error("Movement stopped before the next servo write.");
+    this.bench.readSample(this.current);
+    const result = check(this.current);
+    this.bench.readSample(this.current);
+    return result;
+  }
+
+  async holdCurrentPose(identity = this.benchConfig, check = raw => this.bench.checkPose(raw)) {
     if (this.holding || this.stopped) return;
-    this.validatePositions(this.current);
+    await this.benchPrewrite(identity, check);
+    if (this.stopped) throw new Error("Hold stopped.");
+    const hold = {...this.current};
     this.torqueReleased = false;
     this.torqueState = "unknown";
     this.holdUnverified = true;
-    await this.bus.write(SERIAL_REG.goal, this.current, 2);
+    await this.bus.write(SERIAL_REG.goal, hold, 2);
     for (const [joint, id] of Object.entries(SERVO_ID)) {
       const goal = word(await this.bus.read(id, SERIAL_REG.goal, 2));
-      if (goal !== this.current[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
+      if (goal !== hold[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
     }
+    if (this.stopped) return;
+    await this.benchPrewrite(identity, raw => {
+      check(raw);
+      const changed = Object.fromEntries(SERIAL_JOINTS.filter(j=>raw[j]!==hold[j]).map(j=>[j,hold[j]]));
+      if (Object.keys(changed).length) {
+        this.bench.checkExpected(raw,hold);
+        // Existing goals were read back exactly. Even small observed jitter
+        // can imply a correction at torque-on. Require its whole ordinary
+        // envelope, including all asynchronous orders for multiple axes.
+        this.bench.checkEdge(raw,changed);
+      }
+    });
     if (this.stopped) return;
     this.holdUnverified = true;
     await this.bus.write(SERIAL_REG.torque, Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 1])), 1);
@@ -366,6 +391,14 @@ class BrowserFollower {
     this.motionTrace = [];
     this.motionGoals = {};
     this.motionFailure = undefined;
+    let issued = false;
+    const step = criteria.bench_step, recovery = step?.kind === "lift_away";
+    const identity = criteria.bench_config ?? this.benchConfig;
+    const checkEdge = raw => {
+      this.bench.requireMatch();
+      this.bench.checkExpected(raw, expected);
+      return this.bench.checkEdge(raw, targets, step);
+    };
     try {
       this.current = await this.bus.positions();
       this.validatePositions(this.current);
@@ -374,6 +407,11 @@ class BrowserFollower {
         const reviewed = Object.hasOwn(targets, joint) ? expected[joint] : criteria.stationary_raw[joint];
         return Math.abs(this.current[joint] - reviewed) * this.scale(joint) > toleranceUnits;
       })) throw new Error("The verification starting pose left the reviewed saved rest/target tolerance.");
+      checkEdge(this.current);
+      await this.holdCurrentPose(identity, checkEdge);
+      const guard = await this.benchPrewrite(identity, checkEdge, {holding:true});
+      if (this.stopped) throw new Error("Movement stopped.");
+      const fresh = {...this.current};
       const axes = Object.entries(targets).map(([joint, target]) => {
         const before = this.current[joint], scale = this.scale(joint);
         return {joint, target, before, scale, bestError: Math.abs(target - before),
@@ -382,13 +420,16 @@ class BrowserFollower {
       });
       const start = performance.now();
       const timeout = Math.max(10000, ...axes.map(axis => axis.bestError * axis.scale * 200 + 8000));
-      let settledSince;
-      await this.holdCurrentPose();
+      let settledSince, furthestSeparatingTicks = 0;
+
       if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
       // Like Bambot, send the complete reviewed target in one synchronized write.
       // The servo's configured speed/acceleration control the physical movement.
-      await this.bus.write(SERIAL_REG.goal, targets, 2);
-      for (const {joint, target} of axes) {
+      if (!guard.no_write) {
+        issued = true;
+        await this.bus.write(SERIAL_REG.goal, targets, 2);
+      }
+      for (const {joint, target} of guard.no_write ? [] : axes) {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));
         this.motionGoals[joint] = {commanded_raw: target, readback_raw: goal};
@@ -398,7 +439,6 @@ class BrowserFollower {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         this.current = await this.bus.positions();
         this.recordDriveFeedback(this.activeJoints);
-        this.validatePositions(this.current);
         const now = performance.now();
         const stationaryRaw = criteria.stationary_raw ?? expected;
         const inactive = SERIAL_JOINTS.filter(joint => !Object.hasOwn(targets, joint));
@@ -410,16 +450,32 @@ class BrowserFollower {
           tolerance: tolerance ?? (joint === "gripper" ? 3 : 2),
         }));
         const reviewed = samples(expected, "reviewed_start");
-        const stationary = criteria.stationary_raw ? samples(stationaryRaw, "saved_rest", toleranceUnits) : [];
+        const stationary = samples(stationaryRaw, "saved_rest", Math.min(.5,toleranceUnits));
         this.motionTrace.push({elapsed_ms: now - start, actual_raw: {...this.current},
-          targets_raw: {...targets}, goals: JSON.parse(JSON.stringify(this.motionGoals)),
+          command_start_raw:{...fresh}, targets_raw: {...targets}, goals: JSON.parse(JSON.stringify(this.motionGoals)),
           errors: Object.fromEntries(axes.map(({joint, target, scale}) => [joint, Math.abs(this.current[joint] - target) * scale])),
           reviewed_raw: {...expected},
           stationary_raw: {...stationaryRaw}, stationary_tolerance: criteria.stationary_raw ? toleranceUnits : undefined,
           stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
-        const drift = [...reviewed, ...stationary].filter(sample => sample.error > sample.tolerance);
+        this.validatePositions(this.current);
+        this.bench.readSample(this.current);
+        this.bench.checkPose(this.current, recovery);
+        if (recovery) {
+          const j = step.joint, direction = Math.sign(step.raw_target-step.expected_raw[j]);
+          const travel = direction * (this.current[j]-fresh[j]);
+          const registration = this.bench.registration;
+          const radiansPerTick = BENCH_TICK_RAD * (j === "gripper" ? registration.jaw_rad_per_motor_rad : 1);
+          if ((furthestSeparatingTicks-travel)*radiansPerTick > registration.tracking_rad[j])
+            throw new Error(j + ": separating motion reversed beyond the registered tracking uncertainty.");
+          furthestSeparatingTicks = Math.max(furthestSeparatingTicks,travel);
+        }
+        const progressing = !recovery || (guard.no_write
+          ? (this.current[step.joint]-step.raw_target) * Math.sign(step.raw_target-step.expected_raw[step.joint]) >= 0
+          : this.bench.observeRecovery(fresh,this.current,step));
+        const fromFresh = samples(fresh, "bench_start", .5).filter(s=>fresh[s.joint]!==stationaryRaw[s.joint]);
+        const drift = [...reviewed, ...stationary, ...fromFresh].filter(sample => sample.error > sample.tolerance);
         if (drift.length) {
           this.motionFailure = {code: "STATIONARY_JOINT_DRIFT", joints: drift};
           const details = drift.map(sample => {
@@ -430,33 +486,34 @@ class BrowserFollower {
           throw new Error(`${reason}: ${details}.`);
         }
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
-        const arrived = axes.every(({joint, target, tolerance}) => Math.abs(this.current[joint] - target) <= tolerance);
+        const arrived = progressing && axes.every(({joint, target, tolerance}) => Math.abs(this.current[joint] - target) <= tolerance);
         for (const axis of axes) {
           const {joint, before, target, tolerance, pathMargin} = axis;
           const current = this.current[joint], error = Math.abs(target - current);
           if (current < Math.min(before, target) - pathMargin || current > Math.max(before, target) + pathMargin) {
             throw new Error(`${JOINTS[joint]} left the reviewed movement path. Review the live pose.`);
           }
-          if (error <= tolerance || error < axis.bestError) {
+          if ((progressing && error <= tolerance) || error < axis.bestError) {
             axis.bestError = error;
             axis.lastProgress = now;
           }
           // A low-effort integral correction can pause near its target. Keep
           // observing briefly, without widening arrival tolerance or retrying goals.
           const feedback = this.bus.feedback?.[joint];
-          const boundedSettling = joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
+          const boundedSettling = !recovery && joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
             feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 &&
             feedback.status === 0 && feedback.drive_pct >= 0 && feedback.drive_pct <= 30 &&
             feedback.current_mA >= 0 && feedback.current_mA < 800 &&
             feedback.voltage >= 7 && feedback.voltage <= 8 && feedback.temperature < 50;
           if ((now - axis.lastProgress >= 3000 && !boundedSettling) || now - start >= timeout) {
+            if (recovery && !progressing) throw new Error(joint + ": recovery made no measured separating progress.");
             throw new Error(`${JOINTS[joint]} did not reach the target. Review the live pose before trying again.`);
           }
         }
         if (arrived) {
           settledSince ??= now;
           if (now - settledSince >= holdMS) {
-            return axes.map(({joint, before, target}) => ({joint, before: this.units(joint, before),
+            return axes.map(({joint, before, target}) => ({joint, no_write:Boolean(guard.no_write), command_start_raw:{...fresh}, before: this.units(joint, before),
               measured: this.units(joint, this.current[joint]), target: this.units(joint, target)}));
           }
         } else {
@@ -466,9 +523,13 @@ class BrowserFollower {
       }
     } catch (error) {
       this.recordDriveFeedback(this.activeJoints);
+      if (!this.motionFailure) {
+        this.motionFailure = {code:"MOTION_CHECK_FAILED",reason:String(error.message),actual_raw:{...this.current},
+          targets_raw:{...targets},bench:this.bench.status(this.current),feedback:JSON.parse(JSON.stringify(this.bus.feedback ?? {}))};
+      }
       error.message += ` ${this.driveFailureDetails(targets)}.`;
       this.stopped = true;
-      if (this.holding) {
+      if (this.holding && issued) {
         try {
           // A reported motor fault must not prevent stopping the other active joints.
           // Packet integrity and encoder/calibration validation still apply.

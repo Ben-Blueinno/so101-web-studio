@@ -20,14 +20,6 @@ function checkMidpointReference(raw, calibration) {
   return {joints, unreached, matched: !unreached.length};
 }
 
-function midpointReferenceModel(raw, calibration, directions) {
-  checkMidpointReference(raw, calibration);
-  return Object.fromEntries(MIDPOINT_JOINTS.map(joint => {
-    const sign = directions?.[joint];
-    if (sign !== 1 && sign !== -1) throw new Error(`${joint}: model direction is unverified.`);
-    const delta = sign * (raw[joint] - 2047);
-    return [joint, joint === "gripper"
-      ? Math.max(0, Math.min(100, 50 + delta * 100 / (calibration[joint].range_max - calibration[joint].range_min)))
-      : -(SO101_ROUTE_SETTINGS.home[joint] ?? 0) * 180 / Math.PI + delta * 360 / 4095];
-  }));
+function midpointReferenceModel(raw, calibration, directions, registration = defaultBenchRegistration(SO101_MODEL, SO101_ROUTE_SETTINGS)) {
+  return benchRawPose(raw, calibration, directions, registration, SO101_ROUTE_SETTINGS, true).model_pose;
 }
