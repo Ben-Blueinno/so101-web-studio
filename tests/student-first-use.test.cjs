@@ -272,6 +272,34 @@ test('first-open Save and later setup writes preserve disjoint durable records',
   assert.ok(saved.files['bench.json']);
 });
 
+for (const change of ['archived', 'replaced']) {
+  test(`profile-save refuses a calibration ${change} by another Studio before the save lock is granted`, async () => {
+    const shared={storage:new Map(),locks:lockManager()};
+    const first=fixture(shared);
+    await first.api.request('profile-save',{label:'A',values:{id:'Manual follower',elbow_flex:'-1'}});
+    await first.api.request('cal-save',{name:'bench',text:JSON.stringify(first.config.calibration)});
+    const second=fixture(shared);
+    const previous=JSON.parse(shared.storage.get(setupKey));
+    const replacement=structuredClone(second.config.calibration);
+    replacement.elbow_flex.homing_offset=5;
+
+    // Queue the library change first while the profile save still sees the old copy.
+    const changeFile=change==='archived'
+      ? second.api.request('cal-archive',{name:'bench.json'})
+      : second.api.request('cal-save',{name:'bench',text:JSON.stringify(replacement),replace:true});
+    const assign=assert.rejects(first.api.request('profile-save',{label:'A',values:{
+      id:'Bench follower',calibration_file:'calibrations/bench.json',elbow_flex:'1',
+    }}),/selected calibration changed/i);
+    assert.deepEqual(JSON.parse(shared.storage.get(setupKey)),previous);
+    await Promise.all([changeFile,assign]);
+
+    if (change==='archived') delete previous.files['bench.json'];
+    else previous.files['bench.json']=replacement;
+    assert.deepEqual(JSON.parse(shared.storage.get(setupKey)),previous);
+    assert.equal((await first.api.request('settings')).profiles.A.id,'Manual follower');
+  });
+}
+
 test('concurrent first-open Saves to the same durable rest admit a single writer', async () => {
   const shared={storage:new Map(),locks:lockManager()};
   const first=fixture(shared), second=fixture(shared);

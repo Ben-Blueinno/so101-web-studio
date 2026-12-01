@@ -902,10 +902,16 @@ const hostedArm = (() => {
     }
     if (action === "profile-save") {
       const values = data.values;
-      if (values.calibration_file) getCalibration(values.calibration_file);
       const profile = Object.fromEntries(Object.keys(emptyProfile()).map(field =>
         [field, String(values[field] ?? "").trim()]));
+      const file = profile.calibration_file.split(/[/\\]/).at(-1);
+      const selectedCalibration = profile.calibration_file
+        ? JSON.stringify(validateCalibration(getCalibration(file))) : undefined;
       const config = await save(setup => {
+        if (selectedCalibration && (!Object.hasOwn(setup.files, file) ||
+            JSON.stringify(validateCalibration(setup.files[file])) !== selectedCalibration)) {
+          throw new Error("The selected calibration changed in browser storage. Reload Studio and select it again.");
+        }
         setup.profiles[data.label] = profile;
         const configuration = setup.configurations[data.label];
         if (configuration) {
