@@ -80,3 +80,15 @@ test('fresh run-level faults prompt even before the first step; historical repor
   f.ui.result('verification-status', {report}); assert.equal(f.pending(), 0);
   f.ui.result('verification-run', {report}); await f.tick(); assert.equal(f.prompts.length, 1);
 });
+
+test('default reference fault is distinct and valid current reads do not dismiss it', async () => {
+  const f = fixture(); f.accept(); f.ui.error(error({source: 'reference', raw: 2047, minimum_raw: 2100, maximum_raw: 3000})); await f.tick();
+  assert.match(f.prompts[0][0], /default open-pose reference.*does not show.*measured position/s);
+  assert.equal(f.prompts[0][4], 'Open-pose reference outside calibration'); assert.deepEqual(f.navigation, [['A', 'calibration']]);
+  f.ui.result('read-pose', {label: 'A', pose: {}, range_fault: null}); f.ui.error(error({source: 'reference', raw: 2047, minimum_raw: 2100, maximum_raw: 3000})); assert.equal(f.pending(), 0);
+  f.ui.retry('A'); f.ui.error(error({source: 'reference', raw: 2047, minimum_raw: 2100, maximum_raw: 3000})); await f.tick(); assert.equal(f.prompts.length, 2);
+});
+test('fresh open-pose run fault prompts, but cached open-pose status does not replay a report', async () => {
+  const f = fixture(), report = {range_fault: fault(), steps: []};
+  f.ui.result('open-pose-status', {report}); assert.equal(f.pending(), 0); f.ui.result('open-pose-run', {report}); await f.tick(); assert.equal(f.prompts.length, 1);
+});

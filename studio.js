@@ -14,6 +14,7 @@ let animation = 0, settings, moving = false, calibrating = false, actionPending 
 let compiling = false;
 let simulating = false;
 let returningToRest = false;
+let reachingOpenPose = false;
 let routeStopped = false;
 let pythonEditor;
 const modeSelector = get("robot-mode");
@@ -24,6 +25,7 @@ let activeMode = "single";
 let cleanProgram, guideDraw, guideFrame;
 
 async function api(action, data = {}) {
+  if (action === "open-pose-prepare") rangeFaultUI.retry(data.label);
   let result;
   try { result = await hostedArm.request(action, data); }
   catch (error) { rangeFaultUI.error(error); throw error; }
@@ -46,9 +48,10 @@ function hook(id, fn, status = programStatus) {
 }
 
 let confirmationPoseGuide;
-function confirmAction(message, buttonText = "Continue", poseGuide, cancelText = "Cancel") {
+function confirmAction(message, buttonText = "Continue", poseGuide, cancelText = "Cancel", title = "Confirm action") {
   const dialog = get("confirm-dialog");
   dialog.returnValue = "";
+  get("confirm-title").textContent = title;
   dialog.querySelector('button[value="confirm"]').textContent = buttonText;
   dialog.querySelector('button[value="cancel"]').textContent = cancelText;
   get("confirm-message").textContent = message;
@@ -81,6 +84,7 @@ const rangeFaultUI = createRangeFaultUI({
 
 const tabs = [...document.querySelectorAll('[role="tab"]')];
 function selectView(view) {
+  if (reachingOpenPose && view !== "calibration") return;
   if (moving && !returningToRest && view !== "deployment") return;
   closeStudioDropdown();
   for (const tab of tabs) {
@@ -214,7 +218,7 @@ function initGuideDemo() {
 }
 
 function updateControls() {
-  for (const tab of tabs) tab.disabled = moving && !returningToRest && tab.dataset.view !== "deployment";
+  for (const tab of tabs) tab.disabled = reachingOpenPose ? tab.dataset.view !== "calibration" : moving && !returningToRest && tab.dataset.view !== "deployment";
   get("deploy").hidden = !previewId || compiling || simulating;
   get("deploy").disabled = !previewId || missingFollowers.length > 0 || (!initialized && !Object.keys(armSnapshots).length)
     || Boolean(currentStep) || moving || actionPending || compiling || simulating || calibrating;
@@ -301,6 +305,7 @@ hook("expand-editor", () => {
 });
 
 code.oninput = () => {
+  for (const card of armCards.values()) card.invalidateOpenPose?.();
   updateLineNumbers();
   const wasSimulating = simulating;
   resetPreview(false);
@@ -1145,6 +1150,9 @@ function createArmCards(label, data) {
   get("verification-title").textContent = `Arm ${label} · Setup and test`;
   const verificationUI = createArmVerificationUI({label, get, api: armApi,
     setBusy(value) { actionPending = value; updateControls(); },
+    setOpenPoseBusy(value) { reachingOpenPose = value; actionPending = value; updateControls(); },
+    onArm: connected,
+    onOpenPoseRunStart: () => resetPreview(false),
     async prepare(target) {
       if (target === "connect") return connectArm();
       if (target === "prepare") {
@@ -1217,7 +1225,7 @@ function createArmCards(label, data) {
     get("servo-settings").textContent = initialized ? "Read from motors" : "Not checked";
     showArmSetup();
   }
-  return {sync, setSettings: showSettings, controls: get("component-controls"),
+  return {sync, setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),
     calibration: document.getElementById("arm-calibration-" + armId),
     profile: document.getElementById("arm-settings-" + armId)};
 }

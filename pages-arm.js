@@ -24,6 +24,8 @@ const hostedArm = (() => {
   const followers = new Map();
   stored.verifications ??= {};
   let verificationOffer, verificationRun, motionRequest, referenceRead, stopRevision = 0;
+  let openOffer, openRun;
+  const openReports = {}, openRevisions = {};
   const verifiedSession = {}, verificationRevisions = {};
   const detached = value => JSON.parse(JSON.stringify(value));
   function verificationIdentity(label) {
@@ -58,6 +60,121 @@ const hostedArm = (() => {
       arm: followers.get(label)?.snapshot(), phase: followers.get(label)?.moving ? "moving" : "warning",
       prerequisites: {connected: followers.has(label), saved_rest: Boolean(followers.has(label) && stored.rests[restKey(followers.get(label))]), tuning_read: Boolean(measuredConfigs[label]), holding: Boolean(followers.get(label)?.holding), unsafe: Boolean(followers.get(label)?.tuningUnsafe)},
       persistence_error: entry.persistence_error};
+  }
+  function openPoseStatus(label) {
+    const arm = followers.get(label), active = openRun?.label === label ? openRun : undefined;
+    let model_pose;
+    try { if (arm) model_pose = midpointReferenceModel(arm.current, arm.calibration, arm.directions); } catch { /* Cached invalid samples remain diagnostic only. */ }
+    return {running: Boolean(active), phase: arm?.moving ? "moving" : active?.phase ?? "idle",
+      warning: active?.warning, progress: active?.progress, arm: arm?.snapshot(), model_pose, report: openReports[label]};
+  }
+  async function openPoseAction(action, data) {
+    const label = data.label, arm = followers.get(label);
+    if (!["A", "B"].includes(label) || !arm) throw new Error("Connect this arm by USB before reaching the open pose.");
+    if (replay || calibrationSession || verificationRun || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or review unsafe motor/hold settings first.");
+    const revision = openRevisions[label] ?? 0, setupRevision = verificationRevisions[label] ?? 0;
+    const stopEpoch = stopRevision, profile = JSON.stringify(stored.profiles[label]);
+    const unchanged = () => {
+      if (stopEpoch !== stopRevision || openRun?.stopRequested) throw new Error("Open-pose operation stopped.");
+      if (revision !== (openRevisions[label] ?? 0) || setupRevision !== (verificationRevisions[label] ?? 0) || profile !== JSON.stringify(stored.profiles[label])) throw new Error("Open-pose setup changed or was cancelled. Preview again.");
+    };
+    const requireDirections = () => {
+      if (SERIAL_JOINTS.some(joint => !["1", "-1"].includes(stored.profiles[label][joint]) || Number(stored.profiles[label][joint]) !== arm.directions[joint])) throw new Error("Verify all six motor directions in Settings before reaching the open pose.");
+    };
+    if (action === "open-pose-previewed") {
+      if (!openOffer || openOffer.arm !== arm || openOffer.token !== data.token || openOffer.revision !== revision) throw new Error("The open-pose preview is missing or stale.");
+      openOffer.previewed = true;
+      return {previewed: true};
+    }
+    requireDirections();
+    const reviewed = action === "open-pose-run" ? openOffer : undefined;
+    if (action === "open-pose-run") {
+      if (!reviewed || reviewed.arm !== arm || reviewed.token !== data.token || !reviewed.previewed || reviewed.revision !== revision) throw new Error("Complete a fresh open-pose preview first.");
+      if (data.confirmed !== true) throw new Error("Confirm holding torque and the entire open-pose path before running.");
+      openOffer = undefined;
+      preview = offer = verificationOffer = undefined;
+    } else if (action === "open-pose-prepare") openOffer = undefined;
+    else throw new Error("Unknown open-pose action.");
+    const actual = await readArmConfig(arm.bus);
+    unchanged();
+    if (JSON.stringify(actual.calibration) !== JSON.stringify(arm.calibration)) throw new Error("Hardware calibration changed. Reconnect and review the open pose.");
+    const requireOutput = () => {
+      if (SERIAL_JOINTS.some(joint => actual.motors[joint].active_cap === 0 || actual.motors[joint].power_on_cap === 0)) throw new Error("A motor output cap is zero. Review Settings before enabling holding torque; no cap was changed.");
+    };
+    const configuration = validateArmConfig({...actual, directions: {...arm.directions}});
+    const fingerprint = JSON.stringify([profile, configuration]);
+    arm.current = await arm.bus.positions();
+    unchanged(); arm.validatePositions(arm.current);
+    arm.validatePositions(Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 2047])), "reference");
+    if (action === "open-pose-prepare") {
+      const plan = buildOpenPosePlan(configuration, arm.current);
+      const poses = [midpointReferenceModel(plan.start_raw, configuration.calibration, arm.directions)];
+      for (const step of plan.steps) poses.push(midpointReferenceModel({...step.expected_raw, [step.joint]: step.raw_target}, configuration.calibration, arm.directions));
+      unchanged();
+      if (!plan.steps.length) return {already_reached: true, token: null, plan, model_poses: poses};
+      requireOutput();
+      const token = crypto.randomUUID();
+      openOffer = {token, label, arm, revision, fingerprint, plan, configuration, previewed: false};
+      return {token, already_reached: false, plan, model_poses: poses};
+    }
+    if (reviewed.fingerprint !== fingerprint) throw new Error("Motor settings, directions or calibration changed. Preview the open pose again.");
+    requireOutput();
+    const requireReviewedPose = () => {
+      if (SERIAL_JOINTS.some(joint => Math.abs(arm.current[joint] - reviewed.plan.start_raw[joint]) * arm.scale(joint) > .5 + 1e-9)) throw new Error("The arm moved after the open-pose review. Preview again.");
+      const outside = checkMidpointReference(arm.current, configuration.calibration).unreached;
+      if (outside.some(joint => !reviewed.plan.commanded_joints.includes(joint))) throw new Error("An initially aligned joint left the midpoint band. Preview again.");
+    };
+    requireReviewedPose();
+    const run = openRun;
+    run.progress = {completed: 0, total: reviewed.plan.total_count};
+    delete openReports[label];
+    if (!run.stopRequested) arm.stopped = false;
+    try {
+      run.phase = "holding";
+      const wasHolding = arm.holding;
+      arm.holding = false;
+      arm.holdUnverified = true;
+      let allTorqueOn = true;
+      for (const joint of SERIAL_JOINTS) {
+        const enabled = (await arm.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0];
+        unchanged();
+        allTorqueOn &&= enabled === 1;
+      }
+      arm.holdUnverified = false;
+      arm.holding = wasHolding && allTorqueOn;
+      await dispatch("hold-pose", {label, confirmed: true, expected_raw: reviewed.plan.start_raw});
+      unchanged();
+      arm.current = await arm.bus.positions();
+      unchanged(); arm.validatePositions(arm.current); requireReviewedPose();
+      const deadline = Date.now() + 5000;
+      run.warning = {holding: true, delay_ms: 5000, deadline_ms: deadline};
+      while (Date.now() < deadline) {
+        unchanged();
+        await serialDelay(Math.min(500, deadline - Date.now()));
+        unchanged();
+        arm.current = await arm.bus.positions();
+        unchanged(); arm.validatePositions(arm.current); requireReviewedPose();
+      }
+      run.warning = undefined;
+      const report = await runOpenPosePlan({arm, configuration, plan: reviewed.plan,
+        stopped: () => run.stopRequested === true,
+        delay: serialDelay,
+        onWarning: step => { run.phase = "warning"; run.warning = {...step, delay_ms: 1000, deadline_ms: Date.now() + 1000}; },
+        onProgress: (step, completed) => { run.phase = "verifying"; run.warning = undefined; run.progress = {completed, total: reviewed.plan.total_count, step}; }});
+      openReports[label] = report;
+    } catch (error) {
+      arm.stopped = true;
+      const report = {schema_version: 1, operation: "reach_open_pose", outcome: run.stopRequested ? "stopped" : "failed", steps: [], error: String(error.message ?? error), final_pose: null, unrun_count: reviewed.plan.total_count};
+      try {
+        arm.current = await arm.bus.positions(); arm.validatePositions(arm.current);
+        report.final_pose = {...arm.current};
+      } catch (finalError) { report.final_read_error = String(finalError.message ?? finalError); }
+      report.final_snapshot = detached(arm.snapshot());
+      for (let depth = 0, cause = error; cause && depth < 8; depth++, cause = cause.cause) if (cause.range_fault) { report.range_fault = detached(cause.range_fault); break; }
+      openReports[label] = report;
+    }
+    openRun = undefined;
+    return openPoseStatus(label);
   }
   function persistVerification(entry) {
     delete entry.persistence_error;
@@ -513,6 +630,7 @@ const hostedArm = (() => {
       throw new Error("Two-arm mode is Coming soon in this release.");
     }
     if (action.startsWith("verification-")) return verificationAction(action, data);
+    if (action.startsWith("open-pose-")) return openPoseAction(action, data);
     if (action === "midpoint-reference") {
       const arm = followers.get(data.label);
       if (!arm) throw new Error("Connect this arm by USB for live midpoint alignment.");
@@ -705,12 +823,15 @@ const hostedArm = (() => {
         if (replay || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
         if (arm.holding) return arm.snapshot();
         if (!motionRequest.stopRequested) arm.stopped = false;
+        const requireReviewedHold = pose => {
+          if (data.expected_raw && SERIAL_JOINTS.some(joint => !Number.isInteger(data.expected_raw[joint]) || Math.abs(pose[joint] - data.expected_raw[joint]) * arm.scale(joint) > .5 + 1e-9)) throw new Error("The supported pose left the reviewed open-pose start before holding torque. Preview again.");
+        };
         const before = await arm.bus.positions();
         arm.current = before;
-        arm.validatePositions(before);
+        arm.validatePositions(before); requireReviewedHold(before);
         await serialDelay(100);
         arm.current = await arm.bus.positions();
-        arm.validatePositions(arm.current);
+        arm.validatePositions(arm.current); requireReviewedHold(arm.current);
         if (arm.stopped) throw new Error("Hold stopped before torque enable. Keep supporting the arm.");
         if (SERIAL_JOINTS.some(joint => Math.abs(before[joint] - arm.current[joint]) * arm.scale(joint) > 0.5)) throw new Error("The supported pose is not stable. Keep supporting the arm and read again.");
         try { await arm.holdCurrentPose(); }
@@ -801,8 +922,9 @@ const hostedArm = (() => {
 
   async function request(action, data = {}) {
     const requestedStopRevision = stopRevision;
+    const requestedOpenRevision = openRevisions[data.label] ?? 0;
     if (code) {
-      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference") throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
+      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
         if (route.steps.some(step => step.actions || step.follower)) {
@@ -813,8 +935,17 @@ const hostedArm = (() => {
       return bridge(action, data);
     }
     if (action === "verification-status") return verificationStatus(data.label);
+    if (action === "open-pose-status") return openPoseStatus(data.label);
+    if (action === "open-pose-cancel") {
+      if (openRun?.label === data.label) return {cancelled: false, reason: "Use Stop for an active movement."};
+      openRevisions[data.label] = (openRevisions[data.label] ?? 0) + 1;
+      if (openOffer?.label === data.label) openOffer = undefined;
+      return {cancelled: true};
+    }
     if (action === "stop") {
       stopRevision++;
+      openOffer = undefined;
+      for (const label of ["A", "B"]) openRevisions[label] = (openRevisions[label] ?? 0) + 1;
       if (motionRequest) motionRequest.stopRequested = true;
       stopFollowers();
       return {};
@@ -842,26 +973,32 @@ const hostedArm = (() => {
     // A manual alignment read owns the same serial gate. A button action waits
     // for that read to finish, then performs its own normal fresh preflight.
     if (referenceRead && action !== "midpoint-reference") await referenceRead.catch(() => {});
-    if (["verification-run", "hold-pose", "return-rest", "deploy", "move"].includes(action) && requestedStopRevision !== stopRevision) {
+    if (["verification-run", "hold-pose", "return-rest", "deploy", "move", "open-pose-run", "open-pose-prepare"].includes(action) && requestedStopRevision !== stopRevision) {
       throw new Error("Movement stopped while waiting for USB. Review the arm before requesting another move.");
     }
+    if (action.startsWith("open-pose-") && requestedOpenRevision !== (openRevisions[data.label] ?? 0)) throw new Error("The open-pose operation was cancelled. Preview again.");
     if (busy) throw new Error("The USB connection is busy. Try again.");
     busy = true;
     // Capture cancellation before scan/configuration/pose reads can yield. Only an
     // authorized request can clear a previous latch, never its own cancellation.
-    if (["verification-run", "hold-pose", "return-rest"].includes(action)) {
+    if (["verification-run", "hold-pose", "return-rest", "open-pose-run"].includes(action)) {
       motionRequest = {label: data.label, stopRequested: false};
       if (action === "verification-run") verificationRun = motionRequest;
+      if (action === "open-pose-run") openRun = motionRequest;
     }
     if (["config-save", "config-apply", "config-import", "profile-save", "profile-remove", "save-rest", "cal-start", "cal-apply", "cal-save", "cal-archive", "disconnect"].includes(action)) {
-      verificationOffer = undefined;
+      verificationOffer = openOffer = undefined;
       for (const label of data.label ? [data.label] : ["A", "B"]) {
         delete verifiedSession[label];
         verificationRevisions[label] = (verificationRevisions[label] ?? 0) + 1;
+        openRevisions[label] = (openRevisions[label] ?? 0) + 1;
       }
     }
     try {
       if (scan) await scan.catch(() => {});
+      if (action.startsWith("open-pose-") && (requestedStopRevision !== stopRevision || requestedOpenRevision !== (openRevisions[data.label] ?? 0))) {
+        throw new Error("The open-pose operation was stopped or cancelled while waiting for USB. Preview again.");
+      }
       const operation = dispatch(action, data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
@@ -871,6 +1008,7 @@ const hostedArm = (() => {
       if (action === "cal-status") calibrationRead = undefined;
       if (action === "midpoint-reference") referenceRead = undefined;
       if (action === "verification-run") verificationRun = undefined;
+      if (action === "open-pose-run") openRun = undefined;
       motionRequest = undefined;
       busy = false;
     }

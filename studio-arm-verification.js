@@ -1,6 +1,6 @@
 "use strict";
 
-function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) {
+function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, navigate, prepare}) {
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
   const manualGuide = createManualPoseGuide(get, "verification-pose");
@@ -8,6 +8,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
   const alignment = createMidpointReferenceUI({get, api,
     onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); },
     onClear() { if (referencePose && !running && !previewing) render(referencePose); }});
+  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, render, onArm, onRunStart: onOpenPoseRunStart});
   const fields = ["amplitude", "tolerance", "hold_ms", "step_size", "endpoint_inset"];
   let nextAction = "connect", currentArm, previewing = false;
   function invalidate() {
@@ -80,7 +81,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     currentArm = value.arm ?? currentArm;
     hasSettings = Boolean(value.settings);
     if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed. Review the new small limits, then Preview test. Previous results are historical.";
-    if (value.arm?.model_pose && !previewing && !alignment.active()) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
+    if (value.arm?.model_pose && !previewing && !alignment.active() && !openPose.active()) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
     if (value.running) {
       const warning = value.warning, progress = value.progress;
       status.textContent = warning && value.phase !== "moving"
@@ -190,6 +191,7 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
   for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).onclick = () => navigate(target);
   function sync(locked, connected = true, requestRefresh = true) {
     lastLocked = locked; lastConnected = connected;
+    openPose.sync(locked || prerequisites.unsafe === true, connected);
     if (requestRefresh && !running && Date.now() - lastRefresh > 500) {
       lastRefresh = Date.now();
       refresh().catch(error => { status.textContent = error.message; });
@@ -199,8 +201,9 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     nextAction = !connected ? "connect" : prerequisites.unsafe ? "tuning" : !prerequisites.holding ? "prepare"
       : !prerequisites.saved_rest ? "save-rest" : currentArm?.at_rest === false ? "rest"
       : !get("verification-name").value.trim() ? "name" : "preview";
-    alignment.sync(connected && !locked && !running && !previewing);
-    manualGuide.show(!running && !previewing && ["prepare", "save-rest"].includes(nextAction)
+    alignment.sync(connected && !locked && !running && !previewing && !openPose.active());
+    status.hidden = openPose.active();
+    manualGuide.show(!running && !previewing && !openPose.active() && ["prepare", "save-rest"].includes(nextAction)
       ? nextAction === "prepare" ? "open" : "support" : null, currentArm?.model_pose);
     const labels = {connect: "Connect USB", tuning: "Review motor settings", prepare: "Prepare arm",
       "save-rest": "Save rest pose", rest: "Choose rest pose", name: "Name arm", preview: "Preview test"};
@@ -239,5 +242,5 @@ function createArmVerificationUI({label, get, api, setBusy, navigate, prepare}) 
     get("verification-run").disabled = locked || !ready || !token;
     for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).disabled = locked;
   }
-  return {refresh, sync};
+  return {refresh, sync, invalidateOpenPose: () => openPose.invalidate()};
 }

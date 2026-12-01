@@ -273,7 +273,7 @@ def validate_verification_report(report):
         if (
             fault.get("code") != "JOINT_OUT_OF_RANGE"
             or fault.get("label") not in ("A", "B")
-            or fault.get("source") not in ("current", "saved_rest", "target")
+            or fault.get("source") not in ("current", "saved_rest", "target", "reference")
             or not integer(raw)
             or not all(integer(fault.get(k)) for k in ("minimum_raw", "maximum_raw"))
             or abs(raw) > 9007199254740991
