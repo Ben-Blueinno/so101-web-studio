@@ -6,9 +6,9 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.12.01-first-use-bench-r2">
-<link rel="stylesheet" href="studio-editor.css?v=export-editor">
-<link rel="stylesheet" href="codebook.css?v=independent-cards">
+<link rel="stylesheet" href="studio.css?v=2026.12.01-first-use-workflow-r1">
+<link rel="stylesheet" href="studio-editor.css?v=2026.12.01-first-use-workflow-r1">
+<link rel="stylesheet" href="codebook.css?v=2026.12.01-first-use-workflow-r1">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
   <symbol id="glyph-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 0 1 5.6 0c0 2-2.8 2.1-2.8 4.2"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="glyph-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -48,30 +48,66 @@
   </div>
 </header>
 <nav aria-label="Studio workspace" role="tablist" class="workspace-tabs">
-  <button type="button" id="tab-getting-started" role="tab" aria-selected="true" aria-controls="getting-started" tabindex="0" data-view="getting-started">Start here</button>
-  <button type="button" id="tab-hardware" role="tab" aria-selected="false" aria-controls="hardware" tabindex="-1" data-view="hardware">Robot</button>
-  <button type="button" id="tab-calibration" role="tab" aria-selected="false" aria-controls="calibration" tabindex="-1" data-view="calibration">Calibration</button>
-  <button type="button" id="tab-program" role="tab" aria-selected="false" aria-controls="program" tabindex="-1" data-view="program">Simulation</button>
-  <button type="button" id="tab-deployment" role="tab" aria-selected="false" aria-controls="deployment" tabindex="-1" data-view="deployment">Deployment</button>
-  <button type="button" id="tab-settings" role="tab" aria-selected="false" aria-controls="settings" tabindex="-1" data-view="settings">Settings</button>
+  <button type="button" role="tab" aria-selected="true" aria-controls="setup" id="tab-setup" data-view="setup">Setup</button>
+  <button type="button" id="tab-getting-started" role="tab" aria-selected="false" aria-controls="getting-started" tabindex="-1" data-view="getting-started">Guide</button>
+  <button type="button" id="tab-hardware" hidden role="tab" aria-selected="false" aria-controls="hardware" tabindex="-1" data-view="hardware">Robot</button>
+  <button type="button" id="tab-calibration" hidden role="tab" aria-selected="false" aria-controls="calibration" tabindex="-1" data-view="calibration">Calibration</button>
+  <button type="button" id="tab-program" hidden role="tab" aria-selected="false" aria-controls="program" tabindex="-1" data-view="program">Simulation</button>
+  <button type="button" id="tab-deployment" hidden role="tab" aria-selected="false" aria-controls="deployment" tabindex="-1" data-view="deployment">Deployment</button>
+  <button type="button" id="tab-settings" hidden role="tab" aria-selected="false" aria-controls="settings" tabindex="-1" data-view="settings">Settings</button>
   <button type="button" id="tab-roadmap" role="tab" aria-selected="false" aria-controls="roadmap" tabindex="-1" data-view="roadmap">Coming soon</button>
   <button type="button" id="tab-about" role="tab" aria-selected="false" aria-controls="about" tabindex="-1" data-view="about">About</button>
 </nav>
 <div class="workspace-tools" aria-label="Workspace tools">
   <button id="codebook-switch" type="button" class="icon-action" role="switch" aria-label="Codebook" aria-checked="false" aria-controls="codebook-panel" hidden><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-sidebar"/></svg></button>
 </div>
-<section id="getting-started" role="tabpanel" aria-labelledby="tab-getting-started">
-  <div class="start-layout">
-    <div class="start-steps">
-      <div class="rail"><h2>First route</h2><button type="button" class="icon-action card-help" data-help-view="getting-started" aria-label="Help with robot mode" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
-      <div class="mode-picker">
+<section id="setup" role="tabpanel" aria-labelledby="tab-setup">
+  <div class="setup-mode">      <div class="mode-picker">
         <label for="robot-mode">Robot mode</label>
         <select id="robot-mode"></select>
       </div>
       <p id="mode-message" class="status" role="status"></p>
+    <div id="setup-arm-picker"><label for="setup-arm">Follower</label>
+      <select id="setup-arm"><option value="A">Right arm · A</option><option value="B">Left arm · B</option></select>
+    </div>
+  </div>
+  <nav class="setup-stages" aria-label="Setup steps"><button type="button" data-setup-stage="connect"><span>1</span> Connect</button>
+      <button type="button" data-setup-stage="calibrate"><span>2</span> Calibrate</button>
+      <button type="button" data-setup-stage="prepare"><span>3</span> Prepare</button>
+      <button type="button" data-setup-stage="test"><span>4</span> Test</button>
+      <button type="button" data-setup-stage="program"><span>5</span> Program</button>
+      </nav>
+  <section class="setup-step" aria-labelledby="setup-title">
+    <h2 id="setup-title" tabindex="-1">Connect arm A</h2>
+    <p id="setup-help"></p>
+    <p id="setup-diagnosis" class="status" role="status" hidden></p>
+    <div class="actions setup-actions"><button type="button" class="primary" id="setup-next">Connect USB</button>
+      <button type="button" id="setup-reconnect" hidden>Connect with existing calibration</button>
+      <button type="button" id="setup-files" hidden>Saved calibration files</button>
+      <button type="button" id="setup-restore" hidden>Restore assigned calibration</button>
+      <button type="button" id="setup-retest" hidden>Preview another test</button>
+    </div>
+    <div id="setup-disconnects" class="actions" hidden>
+      <button type="button" data-disconnect-arm="A">Support and disconnect A</button>
+      <button type="button" data-disconnect-arm="B">Support and disconnect B</button>
+    </div>
+    <div id="setup-arms"></div>
+    <div id="setup-program" hidden></div>
+  </section>
+  <aside id="setup-dock" aria-label="Movement preview and Stop" hidden>
+    <div class="rail"><strong id="setup-dock-title"></strong><button id="setup-dock-stop" type="button" class="stop">Stop</button></div>
+    <div id="setup-dock-viewport"></div>
+    <p id="setup-dock-status"></p>
+  </aside>
+</section>
+<section hidden id="getting-started" role="tabpanel" aria-labelledby="tab-getting-started">
+  <div class="start-layout">
+    <div class="start-steps">
+      <div class="rail"><h2>First route</h2><button type="button" class="icon-action card-help" data-help-view="getting-started" aria-label="Help with robot mode" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
+
       <ol aria-label="First route steps">
-        <li><button type="button" data-open-tab="calibration"><span><strong>Set up arm</strong><small id="guide-calibrate-step">Connect, reach open pose and test A.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
-        <li><button type="button" data-open-tab="program"><span><strong>Simulation</strong><small id="guide-simulate-step">Use A. keys. Preview and save.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
+        <li><button type="button" data-open-tab="hardware"><span><strong>Set up arm</strong><small id="guide-calibrate-step">Connect, reach open pose and test A.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
+        <li><button type="button" data-open-tab="program"><span><strong>Program</strong><small id="guide-simulate-step">Use A. keys. Preview and save.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
         <li><button type="button" data-open-tab="deployment"><span><strong>Deployment</strong><small>Review, confirm, and watch live feedback.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
       </ol>
     </div>
@@ -247,14 +283,14 @@ run_route(robot)</code></pre>
           <p>Name the program and select the save icon to keep it in this browser. In Files, choose Download Python source to keep the full A/B route.</p>
           <p>Generate LeRobot function supports one named arm per export. Download Python source to keep a complete two-arm route.</p>
         </section>
-        <p>In Web Studio, select <strong>Start here</strong> for connection and calibration instructions. After previewing, choose the <strong>Prepare deployment</strong> icon beside Play in Simulation and review the full route with your teacher. Select <strong>Confirm and run route</strong> once to run the moves in order.</p>
+        <p>In Web Studio, select <strong>Start here</strong> for connection and calibration instructions. After previewing, choose the <strong>Prepare deployment</strong> icon beside Play in Program and review the full route with your teacher. Select <strong>Confirm and run route</strong> once to run the moves in order.</p>
       </div>
   </section>
 </div>
 <div id="deployment" role="tabpanel" aria-labelledby="tab-deployment" class="grid" hidden>
   <section class="panel">
     <div class="rail"><h2>Route review</h2><button type="button" class="icon-action card-help" data-help-view="deployment" aria-label="Help with route review" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
-    <p id="deployment-status" class="status" role="status">Complete a preview in Simulation, then select Prepare deployment beside Play.</p>
+    <p id="deployment-status" class="status" role="status">Simulate your Python route, then prepare it for deployment.</p>
     <section id="replay" hidden>
       <h3 id="physical-title">Follower A</h3>
       <p id="step-status" class="status" role="status"></p>
@@ -430,7 +466,7 @@ run_route(robot)</code></pre>
         <button type="button" data-field="verification-link-connect">USB connection</button>
         <button type="button" data-field="verification-link-calibration">Calibrate or restore</button>
         <button type="button" data-field="verification-link-tuning">Motor tuning</button>
-        <button type="button" class="labeled-action" data-field="verification-link-hold" title="Open the holding torque control in Robot"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-lock"/></svg><span>Open hold control</span></button>
+        <button type="button" class="labeled-action" data-field="verification-link-hold" title="Open the holding torque control in Setup"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-lock"/></svg><span>Open hold control</span></button>
         <button type="button" data-field="verification-link-rest">Pose and rest</button>
       </div>
     </details>
@@ -538,56 +574,55 @@ run_route(robot)</code></pre>
   </section>
 </template>
 <template id="help-getting-started">
-  <div data-mode="single"><ol><li>You can practise in Simulation without an arm. Play the starter or copy a Codebook example.</li><li>For a real arm, select Set up arm. In Calibration, follow Connect → Reach open pose → Save rest → Test. The main button shows the next action; manual calibration and tuning are under Calibration and motor settings.</li><li>Write your route in Simulation, preview it, and save it with the save icon or Files menu. Select Prepare deployment beside Play, then review and confirm the route.</li></ol></div>
-  <div data-mode="dual"><ol><li>A is the right arm and B is the left. Play the shared starter or use the two-arm Codebook example.</li><li>Set up arm opens separate A and B cards. Follow Connect → Reach open pose → Save rest → Test for each arm, one at a time.</li><li>In Simulation, put A. and B. targets in one call to move both together. Preview and save the route, then select Prepare deployment to review both arms.</li></ol></div>
+  <p>In Setup, connect your follower, review calibration, prepare its open pose and save rest. Test the joints before running Python. You can use Program offline to practise with the simulator.</p>
+  <p data-mode="dual">A is the right arm and B is the left. Select one follower at a time for setup. Program shares one editor for both.</p>
 </template>
 <template id="help-hardware">
-  <p>Support the arm before selecting the unlock icon to release torque. After all six motors verify torque off, you can position it gently by hand. The lock icon enables holding again after confirmation.</p>
-  <div data-mode="single"><ol><li>Secure A, connect motor power and USB, and close other apps using its port. Use desktop Chrome or Edge.</li><li>Select Connect USB on Arm A’s card and choose its adapter. For a new arm, use Calibration first.</li><li>Select Pose and rest. The crosshair reads the current pose; the save icon records it as rest; the reset icon returns to rest after a warning.</li><li>The disconnect icon releases the connection. Support A before confirming.</li></ol></div>
-  <div data-mode="dual"><ol><li>Secure both arms and connect motor power and a USB data cable for each. Use desktop Chrome or Edge.</li><li>On Right arm · A, select Connect USB and choose A’s adapter. On Left arm · B, choose B’s other adapter.</li><li>The cards are stacked. Each Pose and rest button opens that arm’s own controls; both panels can stay open.</li><li>Use each crosshair to read pose, save icon to record rest, and reset icon to return to rest after a warning. Support the named arm before disconnecting.</li></ol></div>
+  <p>Use desktop Chrome or Edge. Secure the follower, connect motor power and USB, and close other apps using its port. Choose the controller for the named arm.</p>
+  <p>Open Torque, pose and rest to read a pose, hold, save rest or review a return to rest. Support the arm before releasing torque or disconnecting. Wait for verified torque off before positioning it gently by hand.</p>
 </template>
 <template id="help-verification"><ol>
-<li><strong>Connect.</strong> Select Connect USB and choose the controller. Enter a name you recognize on the physical arm. <span data-mode="dual">Use the separate A and B cards; test one arm at a time.</span></li>
+<li><strong>Connect.</strong> Select Connect USB and choose the controller. Enter a name you recognize on the physical arm. <span data-mode="dual">Select A or B and test one arm at a time.</span></li>
 <li><strong>Reach open pose.</strong> Watch the checked path, then compare the measured starting pose, jaw opening and flat tabletop mount with the arm. Cancel if they differ. One confirmation covers the whole route. Clear hands and supports during the 5-second holding countdown and watch each movement warning. Stop stays available.</li>
-<li><strong>Save rest.</strong> If all six joints already match, the model review is read-only. Use Hold current pose to enable stationary holding when needed. Save rest pose records the verified open position on your request. Choose rest pose opens an existing rest in Robot.</li>
+<li><strong>Save rest.</strong> If all six joints already match, the model review is read-only. Use Hold current pose to enable stationary holding when needed. Save rest pose records the verified open position on your request. Review return to rest checks the route to an existing saved rest.</li>
 <li><strong>Test.</strong> Select the joints, then Preview test. Studio saves the options automatically and previews small, bounded moves. Run test shows one confirmation. Watch the warnings and live feedback; Stop remains available. Each excursion returns to saved rest before the next begins.</li>
-</ol><p><strong>Recovery under supervision.</strong> Near the tabletop, the nominal path lifts away in steps of at most 1° or 1 gripper percentage point. The full-buffer diagnostic can be negative during recovery. Ordinary moves require at least 10 mm of modeled clearance with the full buffer. The salmon-colored link is closest under that buffer. Encoders do not measure contact force. Keep this page visible and the computer awake during motion.</p><p>Test options specify the requested range. The report records checked limits and measured excursion endpoints separately. An unproved test step blocks the route before movement.</p><p>Support the arm before using the unlock icon to release torque on its six joints. Holding is released only after confirmation and verified readback. Live midpoint alignment reads USB automatically while the connected arm’s Calibration card is visible and no other operation is running, including after holding and saving rest. Do not force joints against holding torque. Highlighted motors are outside ±0.5% of their calibrated travel from the posture captured during calibration. The six rows show actual ticks, target ticks and signed error. This is encoder alignment only; it does not verify bench clearance or enable torque. Hidden tabs, other operations and stale or failed reads clear the result. Test options contains wider limits and accuracy settings. Calibration and motor settings opens manual midpoint/range capture, file restore and tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
+</ol><p><strong>Recovery under supervision.</strong> Near the tabletop, the nominal path lifts away in steps of at most 1° or 1 gripper percentage point. The full-buffer diagnostic can be negative during recovery. Ordinary moves require at least 10 mm of modeled clearance with the full buffer. The salmon-colored link is closest under that buffer. Encoders do not measure contact force. Keep this page visible and the computer awake during motion.</p><p>Test options specify the requested range. The report records checked limits and measured excursion endpoints separately. An unproved test step blocks the route before movement.</p><p>Support the arm before using the unlock icon to release torque on its six joints. Holding is released only after confirmation and verified readback. Live midpoint alignment reads USB automatically while the connected arm’s Prepare step is visible and no other operation is running, including after holding and saving rest. Do not force joints against holding torque. Highlighted motors are outside ±0.5% of their calibrated travel from the posture captured during calibration. The six rows show actual ticks, target ticks and signed error. This is encoder alignment only; it does not verify bench clearance or enable torque. Hidden tabs, other operations and stale or failed reads clear the result. Test options contains wider limits and accuracy settings. Calibrate contains manual midpoint and range capture and file restore. Open Motor tuning and arm profile to review tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
 <template id="help-calibration">
   <p>If a measured joint is outside its calibrated range, Studio names the joint and offers Review calibration. This opens the arm’s calibration card; it does not start calibration or change limits. An invalid saved rest has a separate Review rest message.</p>
-  <div data-mode="single"><ol><li>Support A and disconnect it in Robot before changing calibration. A’s calibration controls and file editor are grouped together.</li><li>For new calibration, choose Calibrate new and A’s adapter. Capture midpoint, gently move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For an existing JSON, use Files → Import JSON, enter a name, and select the save icon. Files → Saved calibrations opens a saved copy with the eye icon.</li><li>Choose Files → Use for arm A, then Calibration actions → Restore saved calibration to write it to A.</li><li>Servo settings shows motor readback. Calibration file shows the browser’s assigned JSON. Return to Robot and connect A.</li></ol></div>
-  <div data-mode="dual"><ol><li>Support and disconnect both arms in Robot. Calibration shows A above B, with each arm’s controls and files in its own group.</li><li>For new calibration, use that arm’s Calibrate new button and its own adapter. Capture midpoint, move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For existing files, use the matching arm’s Files → Import JSON, name it, and select its save icon. Files → Saved calibrations opens a saved copy.</li><li>Choose Use for arm A or B in that group’s Files menu. Calibration actions → Restore saved calibration writes the assigned values to the named arm.</li><li>Check each group’s Servo settings and Calibration file separately, then connect both arms in Robot.</li></ol></div>
+  <div data-mode="single"><ol><li>Support A and disconnect it in Setup before changing calibration. A’s calibration controls and file editor are grouped together.</li><li>For new calibration, choose Calibrate new and A’s adapter. Capture midpoint, gently move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For an existing JSON, use Files → Import JSON, enter a name, and select the save icon. Files → Saved calibrations opens a saved copy with the eye icon.</li><li>Choose Files → Use for arm A, then Calibration actions → Restore saved calibration to write it to A.</li><li>Servo settings shows motor readback. Calibration file shows the browser’s assigned JSON. Return to Robot and connect A.</li></ol></div>
+  <div data-mode="dual"><ol><li>Support and disconnect both arms in Setup. Calibration shows A above B, with each arm’s controls and files in its own group.</li><li>For new calibration, use that arm’s Calibrate new button and its own adapter. Capture midpoint, move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For existing files, use the matching arm’s Files → Import JSON, name it, and select its save icon. Files → Saved calibrations opens a saved copy.</li><li>Choose Use for arm A or B in that group’s Files menu. Calibration actions → Restore saved calibration writes the assigned values to the named arm.</li><li>Check each group’s Servo settings and Calibration file separately, then connect both arms in Setup.</li></ol></div>
 </template>
 <template id="help-program">
   <div data-mode="single"><ol><li>Open Codebook with the side-panel icon. Copy a complete example into the Python editor.</li><li>Every action key names A, such as <code>"A.wrist_roll.pos"</code>. A missing arm name produces an error.</li><li>Select Play to preview and watch the motor highlights. Stop stops the preview.</li><li>Enter a program name and select the save icon. Files contains Saved programs, Import Python or route JSON, Download Python source, and Generate LeRobot function.</li><li>Use the expand icon for more editing space. Preview again after changing code.</li></ol></div>
   <div data-mode="dual"><ol><li>Open Codebook and copy Move both arms and return to rest into the Python editor.</li><li>Every key starts with A. or B. Put targets for both arms in the same <code>send_action()</code> call for a simultaneous step.</li><li>Select Play and watch both labels and motor highlights. The example records the starting wrist angles and returns to them.</li><li>Name the program and use the save icon. Files → Saved programs reopens a copy; Download Python source keeps the full A/B route.</li><li>Python downloads include configuration metadata. Generate LeRobot function exports one named arm with an explicit configure_arm setup function; importing it never changes hardware. Preview after each code change before deploying.</li></ol></div>
 </template>
 <template id="help-deployment">
-  <div data-mode="single"><ol><li>In Robot, connect A and open Pose and rest. Read its current pose. Use Return to rest first if the route should begin at saved rest.</li><li>Preview the code in Simulation, then select the Prepare deployment icon beside Play in Simulation.</li><li>Targets are sent directly at the servo’s configured speed, which can differ from preview playback. Review A’s targets and full path with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Watch the live 3D pose and position feedback. Stop route stops the run.</li></ol></div>
-  <div data-mode="dual"><ol><li>Connect both arms in Robot. Open each Pose and rest panel and read its pose. Return each arm to saved rest first if needed.</li><li>Preview the A/B route, then select the Prepare deployment icon beside Play in Simulation. Check the arm name on every target.</li><li>Direct targets start together, but servo speeds and arrival times can differ from the preview. Review both full paths and the space between arms with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Targets in one call move together. Watch both labels and live feedback; each step finishes before the next begins. Stop route stops both arms.</li></ol></div>
+  <div data-mode="single"><ol><li>In Setup, connect A and open Pose and rest. Read its current pose. Use Return to rest first if the route should begin at saved rest.</li><li>Preview the code in Program, then select the Prepare deployment icon beside Play in Program.</li><li>Targets are sent directly at the servo’s configured speed, which can differ from preview playback. Review A’s targets and full path with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Watch the live 3D pose and position feedback. Stop route stops the run.</li></ol></div>
+  <div data-mode="dual"><ol><li>Connect both arms in Setup. Open each Pose and rest panel and read its pose. Return each arm to saved rest first if needed.</li><li>Preview the A/B route, then select the Prepare deployment icon beside Play in Program. Check the arm name on every target.</li><li>Direct targets start together, but servo speeds and arrival times can differ from the preview. Review both full paths and the space between arms with your teacher. Keep hands clear and select Confirm and run route once.</li><li>Targets in one call move together. Watch both labels and live feedback; each step finishes before the next begins. Stop route stops both arms.</li></ol></div>
 </template>
 <template id="help-settings">
   <div data-mode="single"><ol><li>Settings shows A’s profile. Enter its LeRobot ID in the name field.</li><li>The name, save icon, and profile-actions icon stay on one row. Select the save icon to save A.</li><li>Advanced settings holds joint directions. Set them after comparing A’s real motion with the preview.</li><li>Motor tuning shows saved and hardware P/I/D gains and output caps. Read uses USB without moving. Save keeps a browser copy. Apply shows changes and requires torque off. The profile menu imports/exports configurations and removes profiles. Calibration files stay in Calibration.</li></ol></div>
-  <div data-mode="dual"><ol><li>A’s Settings card is above B’s. Edit each arm’s LeRobot ID and Advanced settings in its own card.</li><li>Each name field has its own save icon and profile-actions icon on the same row. Save each profile separately.</li><li>Each arm has its own six-motor tuning table. Read compares hardware; save keeps that arm’s draft. Apply requires torque off and a confirmation. The profile menu imports/exports arm configurations and removes profiles.</li><li>Each arm keeps its own calibration-file assignment and rest pose. Manage calibration JSON in that arm’s Calibration group.</li></ol></div>
+  <div data-mode="dual"><ol><li>Select A or B before opening Motor tuning and arm profile. Edit each arm’s LeRobot ID and Advanced settings in its own card.</li><li>Each name field has its own save icon and profile-actions icon on the same row. Save each profile separately.</li><li>Each arm has its own six-motor tuning table. Read compares hardware; save keeps that arm’s draft. Apply requires torque off and a confirmation. The profile menu imports/exports arm configurations and removes profiles.</li><li>Each arm keeps its own calibration-file assignment and rest pose. Manage calibration JSON in that arm’s Calibration group.</li></ol></div>
 </template>
 <template id="help-calibration-files">
   <div data-mode="single"><ol><li>A’s file editor is grouped with its calibration controls. Enter a file name beside the save icon and Files button.</li><li>Files → Import JSON loads A’s existing file; New calibration file clears A’s editor for a new copy. Select the save icon to store it in this browser.</li><li>Files → Saved calibrations opens a chooser. Select a file and use the eye icon to open it.</li><li>Files → Use for arm A assigns the selected file. Calibration actions → Restore saved calibration writes it to A.</li><li>Files → Archive selected file asks for confirmation. Clear its assignment first if it is still in use.</li></ol></div>
   <div data-mode="dual"><ol><li>A and B each have a file editor inside their Calibration group. Use the Files menu and save icon in the correct group.</li><li>Import JSON or create a new file, name it, and save. Changing A’s draft preserves B’s draft.</li><li>Files → Saved calibrations opens that group’s chooser. Select a copy and use the eye icon to open it.</li><li>Use for arm A or B assigns it to that arm. Calibration actions → Restore saved calibration writes it to the named arm.</li><li>Archive selected file asks for confirmation. Remove its assignment before archiving a file in use.</li></ol></div>
 </template>
 <template id="help-preview">
-  <div data-mode="single"><ol><li>Play the starter on Start here or run Python in Simulation to see A move.</li><li>Drag the model or use arrow keys to orbit. Reset view restores the camera.</li><li>Yellow highlights show simulated motors; blue highlights show physical movement with live feedback.</li><li>After simulation, a connected arm’s preview returns to its live measured pose.</li></ol></div>
+  <div data-mode="single"><ol><li>Play the starter in Guide or run Python in Program to see A move.</li><li>Drag the model or use arrow keys to orbit. Reset view restores the camera.</li><li>Yellow highlights show simulated motors; blue highlights show physical movement with live feedback.</li><li>After simulation, a connected arm’s preview returns to its live measured pose.</li></ol></div>
   <div data-mode="dual"><ol><li>A · Right and B · Left share one viewer and face forward. Drag or use arrow keys to orbit; Reset view restores the shared camera.</li><li>Use A. and B. targets in one Python call to move both arms together.</li><li>Watch each arm’s own motor highlights. They clear when the route finishes.</li><li>After simulation, connected arms return to their live measured poses in the preview.</li></ol></div>
 </template>
 <template id="help-codebook">
   <div data-mode="single"><ol><li>Select a motor to highlight it and read its default movement range.</li><li>The adjacent copy icon copies its A. Python key. Each example’s copy icon preserves the full function and indentation.</li><li>Paste into the Python editor and select Play. Name and save the program, or use Files to download it.</li></ol></div>
-  <div data-mode="dual"><ol><li>Each motor has separate A. and B. keys and copy icons.</li><li>Copy Move both arms and return to rest for a complete route. Both arm targets in one call move together.</li><li>The example returns each wrist to its recorded starting angle. Use Pose and rest in Robot first to begin at a saved hardware rest pose.</li><li>Preview, then save with the icon or download the full route from Files.</li></ol></div>
+  <div data-mode="dual"><ol><li>Each motor has separate A. and B. keys and copy icons.</li><li>Copy Move both arms and return to rest for a complete route. Both arm targets in one call move together.</li><li>The example returns each wrist to its recorded starting angle. Use Pose and rest in Setup first to begin at a saved hardware rest pose.</li><li>Preview, then save with the icon or download the full route from Files.</li></ol></div>
 </template>
 <template id="help-roadmap">
   <div data-mode="single"><p>You are practising with follower A. Choose an available mode in Start here. Coming soon modes are disabled; their roadmap entries explain the required hardware.</p></div>
   <div data-mode="dual"><p>You are practising with both tabletop followers. The roadmap continues through cameras, coordinated actions, the mobile base, and onboard control. Coming soon modes are disabled; select their roadmap entries to read the requirements.</p></div>
 </template>
 <template id="help-about">
-  <div data-mode="single"><p>Use Simulation to practise with follower A. Real-arm control uses desktop Chrome or Edge and USB. Use the help icon in each operating card for its steps.</p></div>
-  <div data-mode="dual"><p>Use Simulation to practise with two labeled followers in the XLeRobot layout. Real-arm control uses desktop Chrome or Edge and a separate USB adapter for each follower. Use the help icon in each operating card for its steps.</p></div>
+  <div data-mode="single"><p>Use Program to practise with follower A. Real-arm control uses desktop Chrome or Edge and USB. Use the help icon in each operating card for its steps.</p></div>
+  <div data-mode="dual"><p>Use Program to practise with two labeled followers in the XLeRobot layout. Real-arm control uses desktop Chrome or Edge and a separate USB adapter for each follower. Use the help icon in each operating card for its steps.</p></div>
 </template>
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">
   <form method="dialog">
@@ -633,31 +668,33 @@ run_route(robot)</code></pre>
     </ul>
   </div>
 </footer>
-<script src="so101-tabletop-model.js?v=20261118-simultaneous"></script>
-<script src="so101-route-settings.js?v=20261118-simultaneous"></script>
-<script src="so101-viewer.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="bench-geometry.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="bench-planner.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="bench-runtime.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="pages-compiler.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="pages-serial.js?v=2026.12.01-torque-icons"></script>
-<script src="arm-config.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="arm-verification.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="midpoint-reference.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="open-pose.js?v=2026.12.01-torque-icons"></script>
-<script src="pages-arm.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="so101-tabletop-model.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="so101-route-settings.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="so101-viewer.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="bench-geometry.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="bench-planner.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="bench-runtime.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="pages-compiler.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="pages-serial.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="arm-config.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="arm-verification.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="midpoint-reference.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="open-pose.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="pages-arm.js?v=2026.12.01-first-use-workflow-r1"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
-<script src="python-editor.js?v=independent-cards"></script>
-<script src="codebook.js?v=independent-cards"></script>
-<script src="studio-dropdowns.js?v=control-row"></script>
-<script src="studio-arm-config.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="manual-pose-guide.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="studio-midpoint-reference.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="studio-range-fault.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="studio-open-pose.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="studio-torque-release.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="studio-arm-verification.js?v=2026.12.01-torque-icons"></script>
-<script src="studio.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="python-editor.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="codebook.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-dropdowns.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-arm-config.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="manual-pose-guide.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-midpoint-reference.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-range-fault.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-open-pose.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-torque-release.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-arm-verification.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="setup-workflow.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio-setup-workflow.js?v=2026.12.01-first-use-workflow-r1"></script>
+<script src="studio.js?v=2026.12.01-first-use-workflow-r1"></script>
 </html>

@@ -16,7 +16,7 @@ function studio(overrides = {}) {
       if (!nodes.has(id)) nodes.set(id, {hidden: false});
       return nodes.get(id);
     },
-    tabs: [], taskStages: new Map(), armCards: new Map(), modeSelector: {}, code: {},
+    setupMotion:undefined, setupWorkflow:undefined, previewFollowers:[], tabs: [], taskStages: new Map(), armCards: new Map(), modeSelector: {}, code: {},
     previewId: undefined, missingFollowers: [], initialized: true, armSnapshots: {},
     currentStep: undefined, render: true, moving: false, actionPending: false,
     returningToRest: false, compiling: false, simulating: false, calibrating: false,

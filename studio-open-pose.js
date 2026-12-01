@@ -130,12 +130,13 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     try {
       await api("stop");
       if (phase !== "running") await cancelOffer();
-    } catch (error) { status.textContent = `Stop requested · ${error.message}`; }
+    } catch (error) { status.textContent = `Stop requested · ${error.message}`; return false; }
   }
   stop.onclick = () => stopOperation();
   button.onclick = async () => {
     if (active() || locked || !connected) return;
     operation++;
+    onResult(false);
     phase = "preparing"; cancelled = false; token = undefined; route = lastPose = undefined; clearClearance();
     status.hidden = false; status.textContent = "Preparing a read-only preview of the path to open pose…";
     controls(); setBusy(true);

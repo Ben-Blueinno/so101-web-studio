@@ -126,7 +126,8 @@ test('student Stop: preview cancellation invalidates review; declined Run and St
  await s.next('Preview test');s.setConfirm(false);await s.get('verification-run').onclick();
  assert.equal(s.calls.filter(([a])=>a==='verification-run').length,0);assert.equal(buses[0].writes.length,before);
  // Pause configuration preflight so Stop occurs before the first physical command.
- s.setConfirm(true);let release;const calibration=buses[0].calibration;buses[0].calibration=()=>new Promise(resolve=>{release=async()=>resolve(await calibration());});
+ assert.equal(s.get('verification-run').disabled,true);
+ s.setConfirm(true);await s.next('Preview test');let release;const calibration=buses[0].calibration;buses[0].calibration=()=>new Promise(resolve=>{release=async()=>resolve(await calibration());});
  const running=s.get('verification-run').onclick();for(let i=0;i<1000&&!release;i++)await Promise.resolve();assert.ok(release);
  await s.get('verification-stop').onclick();await release();await running;
  assert.equal(buses[0].writes.length,before);assert.match(s.get('verification-report').textContent,/stopped/);
