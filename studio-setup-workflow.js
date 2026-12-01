@@ -58,6 +58,19 @@ function createStudioSetupWorkflow() {
       get(label + "-" + (part === "rest" ? "return-rest" : part === "hold" ? "hold-pose" : "read-pose")).focus();
     }
   }
+  function navigateVerification(label, target) {
+    if (locked() || !arms.has(label) || (label === "B" && activeMode !== "dual")) return;
+    const stage = target === "calibration" ? "calibrate" : target === "tuning" ? "prepare" : "connect";
+    visit(stage, label, false);
+    if (target === "calibration") {
+      arms.get(label).cal.open = true;
+      get(label + "-calibration-title").focus();
+    } else if (target === "connect") {
+      (primary.disabled ? title : primary).focus();
+    } else {
+      openMaintenance(label, target === "rest" ? "pose" : target);
+    }
+  }
   function updateDock(owner) {
     const dock = get("setup-dock");
     if (owner !== dockOwner) {
@@ -205,7 +218,7 @@ function createStudioSetupWorkflow() {
     }
   }
   return {
-    sync, observe, visit, openMaintenance, locked,
+    sync, observe, visit, openMaintenance, navigateVerification, locked,
     failedConnection(label, error) { const item = arms.get(label); item.session.failedConnection(error); item.cal.open = item.session.stage === "calibrate"; sync(); },
     calibrated(label) { const item = arms.get(label); item.session.reconnect = true; item.session.message = ""; sync(); },
     retry(label) { arms.get(label).session.message = ""; sync(); },

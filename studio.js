@@ -1224,15 +1224,7 @@ function createArmCards(label, data) {
       } else get("tuning-read").focus();
     },
     navigate(target) {
-      if (target === "connect" || target === "rest" || target === "hold") {
-        selectView("hardware");
-        get("component-controls").hidden = false;
-        document.getElementById("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
-        get(target === "connect" ? "connect-usb" : target === "hold" ? "hold-pose" : "read-pose").focus();
-      } else {
-        selectView(target === "tuning" ? "settings" : "calibration");
-        get(target === "tuning" ? "tuning-read" : "calibration-title").focus();
-      }
+      setupWorkflow.navigateVerification(label, target);
     }});
   const torqueReleaseUI = createTorqueReleaseUI({label,
     buttons: [get("release-torque"), get("verification-release-torque")],
