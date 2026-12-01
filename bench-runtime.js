@@ -4,8 +4,11 @@
 // controller and is deliberately absent from configuration exports.
 const BENCH_FEEDBACK_MAX_GAP_MS = 500;
 let studioBenchGeometry;
+function getStudioBenchGeometry() {
+  return studioBenchGeometry ??= createBenchGeometry(benchFreeze(SO101_MODEL), benchFreeze(SO101_ROUTE_SETTINGS));
+}
 function createBenchRuntime(arm) {
-  const geometry = studioBenchGeometry ??= createBenchGeometry(benchFreeze(SO101_MODEL), benchFreeze(SO101_ROUTE_SETTINGS));
+  const geometry = getStudioBenchGeometry();
   const registration = benchFreeze(defaultBenchRegistration(SO101_MODEL, SO101_ROUTE_SETTINGS));
   const envelope = () => ({calibration:arm.calibration, registration});
   const angles = raw => geometry.rawPose(raw, arm.calibration, arm.directions, registration).angles_rad;

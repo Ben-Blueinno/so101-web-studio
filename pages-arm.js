@@ -54,11 +54,15 @@ const hostedArm = (() => {
       current = !display.settings_need_save && Boolean(verifiedSession[label] && verifiedSession[label] === JSON.stringify([
         verificationFingerprint(config, verificationIdentity(label)), entry.settings, verificationRevisions[label] ?? 0]));
     } catch { /* Disconnected/unknown profiles never claim current verification. */ }
+    const arm = followers.get(label);
+    let atOpen = false;
+    try { if (arm) atOpen = checkMidpointReference(arm.current, arm.calibration).matched; }
+    catch { /* Unavailable feedback or calibration cannot establish the midpoint. */ }
     return {...display, current, running: verificationRun?.label === label,
       warning: verificationRun?.label === label ? verificationRun.warning : undefined,
       progress: verificationRun?.label === label ? verificationRun.progress : undefined,
       arm: followers.get(label)?.snapshot(), phase: followers.get(label)?.moving ? "moving" : "warning",
-      prerequisites: {connected: followers.has(label), saved_rest: Boolean(followers.has(label) && stored.rests[restKey(followers.get(label))]), tuning_read: Boolean(measuredConfigs[label]), holding: Boolean(followers.get(label)?.holding), unsafe: Boolean(followers.get(label)?.tuningUnsafe)},
+      prerequisites: {at_open_reference:atOpen, connected: followers.has(label), saved_rest: Boolean(followers.has(label) && stored.rests[restKey(followers.get(label))]), tuning_read: Boolean(measuredConfigs[label]), holding: Boolean(followers.get(label)?.holding), unsafe: Boolean(followers.get(label)?.tuningUnsafe)},
       persistence_error: entry.persistence_error};
   }
   function openPoseStatus(label) {
@@ -977,6 +981,22 @@ const hostedArm = (() => {
         if (action === "prepare-rest") offer = undefined;
         if (action === "prepare-rest" && arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay) throw new Error("Finish or discard the active replay first.");
+        if (action === "save-rest" && data.first_open_rest === true) {
+          if (stored.rests[restKey(arm)]) throw new Error("This arm already has a saved rest. Review it in Robot.");
+          arm.bench.requireMatch();
+          if (!arm.holding || arm.holdUnverified) throw new Error("Confirm holding before saving this open rest.");
+          await arm.bench.checkConfig(arm.benchConfig);
+          arm.holding = false;
+          arm.torqueState = "unknown";
+          arm.holdUnverified = true;
+          const states = [];
+          for (const j of SERIAL_JOINTS) states.push((await arm.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0]);
+          arm.holding = states.every(torque => torque === 1);
+          arm.torqueReleased = states.every(torque => torque === 0);
+          arm.holdUnverified = !arm.holding && !arm.torqueReleased;
+          arm.torqueState = arm.holding ? "on" : arm.torqueReleased ? "off" : "unknown";
+          if (!arm.holding) throw new Error("Torque hold was lost. Support the arm and review holding before saving rest.");
+        }
         arm.current = await arm.bus.positions();
         arm.validatePositions(arm.current);
         if (action === "read-pose") {
@@ -984,6 +1004,14 @@ const hostedArm = (() => {
           preview = offer = undefined;
         } else if (action === "save-rest") {
           arm.validatePositions(arm.current);
+          if (data.first_open_rest === true) {
+            if (!checkMidpointReference(arm.current, arm.calibration).matched)
+              throw new Error("Confirm holding and reach the open midpoint again before saving this rest.");
+            arm.bench.requireMatch();
+            if (stored.rests[restKey(arm)]) throw new Error("This arm already has a saved rest. Review it in Robot.");
+            arm.bench.readSample(arm.current);
+            arm.bench.checkPose(arm.current);
+          }
           stored.rests[restKey(arm)] = arm.current;
           const config = stored.configurations[arm.label];
           if (config && JSON.stringify(config.calibration) === JSON.stringify(arm.calibration)) config.rest_raw = {...arm.current};

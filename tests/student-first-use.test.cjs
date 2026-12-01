@@ -10,9 +10,9 @@ function fixture(){
  const writes=[];const storage=new Map();
  const bus={async calibration(){return structuredClone(cal);},async positions(){return Object.fromEntries(joints.map(j=>[j,2000]));},async read(id,reg,width){if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];if(reg===40)return [bus.torque??0];if(reg===42){const v=bus.goals?.[joints[id-1]]??2000;return [v&255,v>>8];}return [0];},async write(...args){writes.push(args);if(args[0]===40)bus.torque=Object.values(args[1])[0];if(args[0]===42)bus.goals={...bus.goals,...args[1]};},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
- const ctx=vm.createContext({createOpenPoseUI:()=>({active:()=>false,sync(){},invalidate(){}}),createMidpointReferenceUI:()=>({active:()=>false,sync(){}}),JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
- require('./bench-usb-harness.cjs').loadBench(ctx,{matched:true,packetFeedback:true});
- for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
+ const ctx=vm.createContext({createMidpointReferenceUI:()=>({active:()=>false,sync(){}}),JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
+ require('./bench-usb-harness.cjs').loadBench(ctx,{packetFeedback:true});
+ for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','midpoint-reference.js','open-pose.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
  return {api:require("./bench-usb-harness.cjs").reviewedAPI(ctx.arm),config,writes,ctx,bus,storage};
 }
@@ -20,9 +20,10 @@ function fixture(){
 function simulate(f,options={}) {
  let now=0;const buses=[];
  f.ctx.performance.now=()=>now;
+ f.ctx.Date={now:()=>now};
  f.ctx.setTimeout=(callback,ms)=>{if(ms!==200){now+=ms;callback();}return 1;};
  function bus(){
-  const pose=Object.fromEntries(joints.map(j=>[j,2000])),goals={...pose},writes=[];
+  const pose=Object.fromEntries(joints.map(j=>[j,j==='elbow_flex' ? 2018 : 2047])),goals={...pose},writes=[];
   let torque=0;
   return {pose,goals,writes,port:{},async calibration(){return structuredClone(f.config.calibration);},async positions(){
     Object.assign(pose,goals);
@@ -42,13 +43,14 @@ function studentUI(f) {
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,hidden:false,children:[],attributes:{},append(...items){this.children.push(...items);},setAttribute(k,v){this.attributes[k]=v;},focus(){this.focused=true;},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const api=async(action,data)=>{calls.push([action,data]);return f.api.request(action,{...data,label:'A'});};
- Object.assign(f.ctx,{document:{createElement:node,getElementById:get},SO101_MODEL:{},createViewer:()=>pose=>frames.push(pose),clearTimeout(){},get,label:'A',armApi:api,armSnapshots:{},
+ Object.assign(f.ctx,{document:{createElement:node,getElementById:get},createViewer:()=>pose=>frames.push(pose),clearTimeout(){},get,label:'A',armApi:api,armSnapshots:{},
   confirmAction:async(text,title)=>{confirmations.push({text,title});return confirm;},
   connectArm:async()=>{await f.api.connectUSB('A','dual');connected=true;},
   showSettings(){},connected(){connected=true;},resetPreview(){},selectView:target=>navigation.push(target)});
  const studio=fs.readFileSync(__dirname+'/../studio.js','utf8');
  const callback=studio.slice(studio.indexOf('    async prepare(target) {'),studio.indexOf('    navigate(target) {',studio.indexOf('    async prepare(target) {')));
  vm.runInContext('this.prepareTrial=({'+callback+'}).prepare;',f.ctx);
+ vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createTrialUI=createArmVerificationUI;',f.ctx);
  ui=f.ctx.createTrialUI({label:'A',get,api,prepare:f.ctx.prepareTrial,setBusy:value=>ui?.sync(value,connected,false),navigate:target=>navigation.push(target)});
@@ -62,14 +64,14 @@ test('student first use: primary flow prepares, saves rest, autosaves preview, r
  const f=fixture(),buses=simulate(f),s=studentUI(f);await s.initialize();
  assert.equal(s.get('verification-name').disabled,true);
  await s.next('Connect USB');assert.equal(buses[0].writes.length,0);
- assert.match(s.get('verification-status').textContent,/Support the arm, then select Prepare arm/);
+ assert.match(s.get('verification-status').textContent,/preview.*measured/i);
  // Give the unrelated arm its own fake adapter, then prove the selected arm owns all motion.
  await f.api.connectUSB('B','dual');buses[1].writes.length=0;
- await s.next('Prepare arm');
- assert.deepEqual(s.calls.filter(([a])=>['config-read','config-save','hold-pose'].includes(a)).map(([a])=>a),['config-read','config-save','hold-pose']);
- assert.deepEqual(buses[0].writes.map(([reg])=>reg),[42,40],'unchanged position and torque only; no gains changed');
- assert.equal(s.confirmations[0].title,'Hold current pose');
- assert.match(s.get('verification-status').textContent,/Holding is verified.*save the current open pose as rest/);
+ await s.next('Reach open pose');
+ assert.deepEqual(s.calls.filter(([a])=>a.startsWith('open-pose-')).map(([a])=>a),['open-pose-prepare','open-pose-previewed','open-pose-run']);
+ assert.deepEqual(buses[0].writes.map(([reg])=>reg),[42,40,42,42]);
+ assert.match(s.confirmations[0].title,/Model matches.*Run route/);
+ assert.equal(s.get('verification-next').textContent,'Save rest pose');
  await s.next('Save rest pose');assert.equal(s.confirmations[1].title,'Save rest');
  assert.equal(s.get('verification-next').textContent,'Name arm');
  s.get('verification-name').value='Student bench A';s.get('verification-name').oninput();
@@ -87,7 +89,7 @@ test('student first use: primary flow prepares, saves rest, autosaves preview, r
  const status=await f.api.request('verification-status',{label:'A'});
  assert.equal(status.current,true);assert.equal(status.report.at_rest,true);assert.equal(status.report.physical_arm_name,'Student bench A');
  assert.ok(status.report.steps.every(step=>step.joint==='elbow_flex'));
- assert.ok(Object.values(buses[0].goals).every(raw=>raw===2000));
+ assert.ok(Object.values(buses[0].goals).every(raw=>raw===2047));
  // Re-preview, then add a joint after the saved single-joint subset without touching advanced options.
  const afterRun=buses[0].writes.length;await s.next('Preview test');assert.equal(buses[0].writes.length,afterRun);
  s.choice('wrist_flex').checked=true;s.choice('wrist_flex').onchange();assert.equal(s.get('verification-run').disabled,true);
@@ -96,15 +98,15 @@ test('student first use: primary flow prepares, saves rest, autosaves preview, r
  t.diagnostic('First completed flow: 5 action buttons + 3 confirmations + 1 name edit + 5 joint checkbox changes = 14 interactions (excluding browser USB chooser and navigation).');
 });
 
-test('student cancellation: declined Hold and Save rest do not advance or write motion',async()=>{
+test('student cancellation: declined reach and Save rest do not advance or write motion',async()=>{
  const f=fixture(),buses=simulate(f),s=studentUI(f);await s.initialize();await s.next('Connect USB');
- s.setConfirm(false);await s.next('Prepare arm');assert.equal(s.get('verification-next').textContent,'Prepare arm');assert.equal(buses[0].writes.length,0);
- s.setConfirm(true);await s.next('Prepare arm');const writes=buses[0].writes.length;
+ s.setConfirm(false);await s.next('Reach open pose');assert.equal(s.get('verification-next').textContent,'Reach open pose');assert.equal(buses[0].writes.length,0);
+ s.setConfirm(true);await s.next('Reach open pose');const writes=buses[0].writes.length;
  s.setConfirm(false);await s.next('Save rest pose');assert.equal(s.get('verification-next').textContent,'Save rest pose');assert.equal(buses[0].writes.length,writes);
 });
 
 test('student Stop: preview cancellation invalidates review; declined Run and Stop during run issue no motion',async()=>{
- const f=fixture(),buses=simulate(f),s=studentUI(f);await s.initialize();await s.next('Connect USB');await s.next('Prepare arm');await s.next('Save rest pose');
+ const f=fixture(),buses=simulate(f),s=studentUI(f);await s.initialize();await s.next('Connect USB');await s.next('Reach open pose');await s.next('Save rest pose');
  s.get('verification-name').value='Student A';s.get('verification-name').oninput();
  for(const j of joints)if(j!=='elbow_flex'){s.choice(j).checked=false;s.choice(j).onchange();}
  const timer=f.ctx.setTimeout;let stopPreview=true;
@@ -121,8 +123,61 @@ test('student Stop: preview cancellation invalidates review; declined Run and St
 });
 
 test('existing saved rest away from current pose routes to recovery rather than overwriting',async()=>{
- const f=fixture(),buses=simulate(f),s=studentUI(f);await s.initialize();await s.next('Connect USB');await s.next('Prepare arm');await s.next('Save rest pose');
+ const f=fixture(),buses=simulate(f),s=studentUI(f);await s.initialize();await s.next('Connect USB');await s.next('Reach open pose');await s.next('Save rest pose');
  buses[0].goals.elbow_flex=2200;await f.api.request('read-pose',{label:'A'});await s.ui.refresh();const writes=buses[0].writes.length,restSaves=s.calls.filter(([a])=>a==='save-rest').length;
  await s.next('Choose rest pose');assert.equal(s.navigation.at(-1),'hardware');assert.equal(s.get('return-rest').focused,true);
  assert.equal(s.calls.filter(([a])=>a==='save-rest').length,restSaves);assert.equal(buses[0].writes.length,writes);
+});
+
+test('aligned first use confirms model read-only, then offers explicit Hold and guarded Save', async () => {
+  const f=fixture(), buses=simulate(f), s=studentUI(f);
+  await s.initialize(); await s.next('Connect USB');
+  buses[0].goals.elbow_flex=2047;
+  await s.next('Reach open pose');
+  assert.equal(buses[0].writes.length,0);
+  assert.match(s.confirmations[0].title,/Model matches.*review/i);
+  await s.next('Hold current pose');
+  assert.deepEqual(buses[0].writes.map(([reg])=>reg),[42,40]);
+  buses[0].goals.elbow_flex=2200;
+  await s.next('Save rest pose');
+  assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.saved_rest,false);
+  assert.match(s.get('verification-status').textContent,/midpoint|open pose/i);
+});
+
+test('first-open Save reads torque again and refuses a lost hold without moving or storing a rest', async () => {
+  const f=fixture(), buses=simulate(f), s=studentUI(f);
+  await s.initialize(); await s.next('Connect USB'); await s.next('Reach open pose');
+  const bus=buses[0], read=bus.read, count=bus.writes.length;
+  bus.read=async(id,reg,width)=>reg===40 ? [0] : read.call(bus,id,reg,width);
+  await s.next('Save rest pose');
+  assert.match(s.get('verification-status').textContent,/torque hold was lost/i);
+  const state=await f.api.request('verification-status',{label:'A'});
+  assert.equal(state.prerequisites.holding,false);
+  assert.equal(state.prerequisites.saved_rest,false);
+  assert.equal(bus.writes.length,count);
+});
+
+test('first-open Save refuses an existing rest and leaves the explicit Robot save available', async () => {
+  const f=fixture(), buses=simulate(f), s=studentUI(f);
+  await s.initialize(); await s.next('Connect USB'); await s.next('Reach open pose'); await s.next('Save rest pose');
+  const count=buses[0].writes.length, key='so101-web-studio:usb-setup:v1', original=JSON.parse(f.storage.get(key)).rests;
+  buses[0].goals.elbow_flex+=1;
+  await assert.rejects(f.api.request('save-rest',{label:'A',first_open_rest:true}),/already has a saved rest/);
+  assert.deepEqual(JSON.parse(f.storage.get(key)).rests,original);
+  await f.api.request('save-rest',{label:'A'});
+  assert.notDeepEqual(JSON.parse(f.storage.get(key)).rests,original);
+  assert.equal(buses[0].writes.length,count);
+});
+
+test('reconnection requires measured-model review even for a saved open rest', async () => {
+  const f=fixture(), buses=simulate(f), s=studentUI(f);
+  await s.initialize(); await s.next('Connect USB'); await s.next('Reach open pose'); await s.next('Save rest pose');
+  await f.api.request('disconnect',{label:'A'}); s.ui.sync(false,false,false);
+  await s.next('Connect USB');
+  assert.equal(s.get('verification-next').textContent,'Reach open pose');
+  s.setConfirm(false);
+  await s.next('Reach open pose');
+  assert.match(s.confirmations.at(-1).title,/Model matches/);
+  assert.equal(buses[1].writes.length,0);
+  assert.equal((await f.api.request('open-pose-status',{label:'A'})).bench.model_match,'unverified');
 });

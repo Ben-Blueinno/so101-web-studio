@@ -3,12 +3,13 @@
 function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, navigate, prepare}) {
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
-  const manualGuide = createManualPoseGuide(get, "verification-pose");
+  let reachResult;
   let referencePose;
   const alignment = createMidpointReferenceUI({get, api,
     onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); },
     onClear() { if (referencePose && !running && !previewing) render(referencePose); }});
-  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, render, onArm, onRunStart: onOpenPoseRunStart});
+  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, render, onArm, onRunStart: onOpenPoseRunStart,
+    onResult(reached) { reachResult = reached; }});
   const fields = ["amplitude", "tolerance", "hold_ms", "step_size", "endpoint_inset"];
   let nextAction = "connect", currentArm, previewing = false;
   function invalidate() {
@@ -78,7 +79,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get("verification-report").textContent = report ? `${value.current && !dirty ? "Current" : "Historical"} · ${report.outcome} · ${report.steps.length}/${report.plan?.total_count ?? report.steps.length} commands · ${report.at_rest ? "rest verified" : "rest not verified"}${report.error ? "\n" + report.error : ""}` : "Setup needed · no movement report yet.";
     if (value.persistence_error) get("verification-report").textContent += "\n" + value.persistence_error;
     prerequisites = value.prerequisites ?? prerequisites;
-    currentArm = value.arm ?? currentArm;
+    currentArm = value.arm;
     hasSettings = Boolean(value.settings);
     if (value.settings_need_save && !running) status.textContent = "Rest or calibration changed. Review the new small limits, then Preview test. Previous results are historical.";
     if (value.arm?.model_pose && !previewing && !alignment.active() && !openPose.active()) render(value.arm.model_pose, value.running ? value.warning?.joint ?? value.progress?.step?.joint : undefined);
@@ -157,13 +158,29 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     status.textContent = `Preview ready · ${prepared.plan.total_count} small moves. Run test to review and confirm.`;
   }
   action("verification-preview", previewTest);
-  action("verification-next", async () => {
-    if (nextAction === "preview") return previewTest();
-    if (nextAction === "name") { get("verification-name").focus?.(); return; }
-    if (prepare) await prepare(nextAction);
-    else navigate(nextAction);
-    await refresh();
-  });
+  get("verification-next").onclick = async () => {
+    const action = nextAction;
+    if (action === "reach") {
+      await get("reach-open-pose").onclick();
+      try { await refresh(); } catch (error) { status.textContent = error.message; }
+      return;
+    }
+    let failure;
+    setBusy(true);
+    try {
+      if (action === "preview") return await previewTest();
+      if (action === "name") { get("verification-name").focus?.(); return; }
+      if (prepare) await prepare(action);
+      else navigate(action);
+      await refresh();
+    } catch (error) {
+      try { await refresh(); } catch {}
+      failure = error.message;
+    } finally {
+      setBusy(false);
+      if (failure) status.textContent = failure;
+    }
+  };
   action("verification-run", async () => {
     if (!token) throw new Error("Complete a fresh preview first.");
     if (!await confirmAction(`Test physical arm ${get("verification-name").value || label}? Confirm the working pose and entire test path are unobstructed by the bench, supports, people and objects. Watch the arm and keep the power cutoff accessible. Only arm ${label} will move, one joint at a time, returning to saved rest between excursions. Each command has a 1 second warning. Stop ends the test and retains the report.`, "Run supervised test")) return;
@@ -190,6 +207,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
   };
   for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).onclick = () => navigate(target);
   function sync(locked, connected = true, requestRefresh = true) {
+    if (!connected) reachResult = undefined;
     lastLocked = locked; lastConnected = connected;
     openPose.sync(locked || prerequisites.unsafe === true, connected);
     if (requestRefresh && !running && Date.now() - lastRefresh > 500) {
@@ -198,15 +216,19 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     }
     for (const id of ["verification-name", ...fields.map(key => "verification-" + key), "verification-read", "verification-save", "verification-preview"]) get(id).disabled = locked || !connected;
     const ready = connected && prerequisites.saved_rest !== false && prerequisites.tuning_read !== false && !prerequisites.unsafe;
-    nextAction = !connected ? "connect" : prerequisites.unsafe ? "tuning" : !prerequisites.holding ? "prepare"
+    const modelMatched = currentArm?.bench?.model_match === "confirmed";
+    const atOpen = prerequisites.at_open_reference === true;
+    const needsReach = !modelMatched || reachResult === false || (!prerequisites.saved_rest && (!atOpen || !reachResult));
+    const canHold = atOpen || (currentArm?.at_rest && prerequisites.saved_rest);
+    nextAction = !connected ? "connect" : prerequisites.unsafe ? "tuning" : needsReach ? "reach"
+      : !prerequisites.holding ? (canHold ? "hold" : "reach")
       : !prerequisites.saved_rest ? "save-rest" : currentArm?.at_rest === false ? "rest"
       : !get("verification-name").value.trim() ? "name" : "preview";
     alignment.sync(connected && !locked && !running && !previewing && !openPose.active());
     status.hidden = openPose.active();
-    manualGuide.show(!running && !previewing && !openPose.active() && ["prepare", "save-rest"].includes(nextAction)
-      ? nextAction === "prepare" ? "open" : "support" : null, currentArm?.model_pose);
-    const labels = {connect: "Connect USB", tuning: "Review motor settings", prepare: "Prepare arm",
-      "save-rest": "Save rest pose", rest: "Choose rest pose", name: "Name arm", preview: "Preview test"};
+    get("reach-open-pose").hidden = !connected || nextAction === "reach" || openPose.active();
+    const labels = {connect:"Connect USB", tuning:"Review motor settings", reach:"Reach open pose", hold:"Hold current pose",
+      "save-rest":"Save rest pose", rest:"Choose rest pose", name:"Name arm", preview:"Preview test"};
     get("verification-next").textContent = labels[nextAction];
     get("verification-next").disabled = locked;
     get("verification-next").hidden = running;
@@ -214,7 +236,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get("verification-run").hidden = !token && !running;
     get("verification-stop").hidden = !running && !previewing;
     for (const step of ["connect", "prepare", "test"]) {
-      const active = !connected ? "connect" : ["prepare", "save-rest", "rest", "tuning"].includes(nextAction) ? "prepare" : "test";
+      const active = !connected ? "connect" : ["reach", "hold", "save-rest", "rest", "tuning"].includes(nextAction) ? "prepare" : "test";
       get("verification-step-" + step).setAttribute("aria-current", step === active ? "step" : "false");
     }
     for (const id of ["verification-save", "verification-preview"]) {
@@ -226,10 +248,11 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       get("verification-empty").hidden = false;
       get("verification-empty").textContent = "Connect USB to read the arm.";
     } else if (!draw) get("verification-empty").textContent = "Preview test shows the planned moves here.";
-    if (!running && !previewing) {
+    if (!running && !previewing && !openPose.active()) {
       if (!connected) status.textContent = "Connect your arm’s USB controller to begin.";
-      else if (nextAction === "prepare") status.textContent = "Support the arm, then select Prepare arm. You’ll review holding torque before it is enabled.";
-      else if (nextAction === "save-rest") status.textContent = "Holding is verified. Clear the movement path, then save the current open pose as rest.";
+      else if (nextAction === "reach") status.textContent = "Preview the path from the measured pose to the captured midpoint.";
+      else if (nextAction === "hold") status.textContent = "Hold the current pose to continue setup. Review the stationary hold before enabling torque.";
+      else if (nextAction === "save-rest") status.textContent = "Holding is verified. Select Save rest pose to record this measured open position.";
       else if (nextAction === "tuning") status.textContent = "Review the motor settings before preparing this arm.";
       else if (nextAction === "rest") status.textContent = "The arm is away from saved rest. Choose a rest pose before testing.";
       else if (nextAction === "name") status.textContent = "Name this physical arm, then choose the joints to test.";
@@ -239,7 +262,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       for (const input of row.limits) input.disabled = locked || !connected || !hasSettings;
     }
     for (const field of fields) get("verification-" + field).disabled = locked || !connected || !hasSettings;
-    get("verification-run").disabled = locked || !ready || !token;
+    get("verification-run").disabled = locked || !ready || !modelMatched || !token;
     for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).disabled = locked;
   }
   return {refresh, sync, invalidateOpenPose: () => openPose.invalidate(),

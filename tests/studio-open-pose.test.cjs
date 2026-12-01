@@ -1,14 +1,14 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function fixture(){
- const nodes=new Map(),calls=[],frames=[],busy=[],arms=[],timers=new Map();let next=0,confirm=true,confirmations=0,runStarts=0,stopAtFrame=0, responder;
+ const nodes=new Map(),calls=[],frames=[],busy=[],arms=[],timers=new Map();let next=0,confirm=true,confirmations=0,review,runStarts=0,stopAtFrame=0, responder;
  const get=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',setAttribute(){}});return nodes.get(id);};
- const prepared={token:'open-review',plan:{steps:[{joint:'elbow_flex',raw_target:2047,target:0}],total_count:1,criteria:{max_step:3,tolerance:.5,hold_ms:500,band_percent:.5},start_raw:{elbow_flex:2030},targets_raw:{elbow_flex:2047}},model_poses:[{elbow_flex:1},{elbow_flex:0}]};
+ const prepared={token:'open-review',plan:{outcome:'checked',steps:[{joint:'elbow_flex',raw_target:2047,target:0}],total_count:1,criteria:{max_step:3,tolerance:.5,hold_ms:500,band_percent:.5},start_raw:{elbow_flex:2030},targets_raw:{elbow_flex:2047}},model_poses:[{elbow_flex:1},{elbow_flex:0}]};
  const result={running:false,arm:{label:'A',pose:{'elbow_flex.pos':0}},model_pose:{elbow_flex:0},report:{outcome:'completed',steps:[{}],comparison:{matched:true}}};
  const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex'},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
  let ui;
- ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async()=>{confirmations++;return confirm;}});
- ui.sync(false,true);return {ui,get,calls,frames,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(){stopAtFrame=1;}};
+ ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
+ ui.sync(false,true);return {ui,get,calls,frames,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(){stopAtFrame=1;}};
 }
 test('Reach open pose previews every bounded frame before one confirmation and one run',async()=>{const f=fixture();await f.get('reach-open-pose').onclick();assert.equal(f.confirmations(),1);assert.equal(f.frames[0][0],f.prepared.model_poses[0]);assert.equal(f.frames[1][0],f.prepared.model_poses[1]);assert.deepEqual(f.calls.map(c=>c[0]),['open-pose-prepare','open-pose-previewed','open-pose-run']);assert.equal(f.calls.at(-1)[1].confirmed,true);assert.equal(f.calls.at(-1)[1].token,'open-review');assert.deepEqual(f.busy,[true,false]);assert.equal(f.arms.length,1);assert.match(f.get('open-pose-status').textContent,/reached|verified/i);});
 test('cancelled confirmation invalidates the offer and never runs or saves rest',async()=>{const f=fixture();f.cancelConfirm();await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.equal(f.calls.at(-1)[0],'open-pose-cancel');assert.equal(f.calls.some(c=>c[0]==='save-rest'),false);});
@@ -32,4 +32,58 @@ test('failed reach displays the stationary motor diagnosis and keeps final measu
  assert.match(f.get('open-pose-status').textContent,/failed.*Wrist flex.*measured.*expected.*error.*tolerance/s);
  assert.equal(f.frames.at(-1)[0],f.result.model_pose);assert.equal(f.arms.at(-1),f.result.arm);
  assert.equal(f.calls.filter(([action])=>action==='open-pose-run').length,1);
+});
+
+test('first-use confirmation compares the measured pose after preview and approves its fingerprint once', async () => {
+  const f = fixture();
+  Object.assign(f.prepared, {requires_model_match:true, profile_fingerprint:'registration-A', contract:'nominal_supervised_then_full_envelope',
+    recovery_label:'Recovery under supervision', nominal_initial_clearance_m:-.0026, ordinary_minimum_m:.0104,
+    minimum_clearance_m:-.0386, closest_link:'moving_jaw_so101_v1_link', bench:{model_match:'unverified'}});
+  await f.get('reach-open-pose').onclick();
+  const review = f.review();
+  assert.equal(review.lastFrame[0],f.prepared.model_poses[0]);
+  assert.equal(review.guide.pose,f.prepared.model_poses[0]);
+  assert.match(review.title,/model matches/i);
+  assert.match(review.message,/Recovery under supervision/);
+  assert.match(review.message,/nominal[^\n]*-2.6 mm/i);
+  assert.match(review.message,/ordinary[^\n]*10.4 mm/i);
+  assert.match(review.message,/diagnostic[^\n]*-38.6 mm/i);
+  assert.match(review.message,/jaw/i);
+  assert.equal(f.calls.at(-1)[1].model_match_confirmed,true);
+  assert.equal(f.calls.at(-1)[1].profile_fingerprint,'registration-A');
+  assert.equal(f.confirmations(),1);
+});
+
+test('unmatched zero-edge pose reviews its read-only token and never starts holding or saves rest', async () => {
+  const f = fixture();
+  Object.assign(f.prepared,{token:null,review_token:'read-only',already_reached:true,requires_model_match:true,profile_fingerprint:'zero'});
+  f.prepared.plan.steps=[]; f.prepared.plan.total_count=0; f.prepared.model_poses=[{elbow_flex:0}];
+  f.result.already_reached=true;
+  await f.get('reach-open-pose').onclick();
+  assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare','open-pose-previewed','open-pose-run']);
+  assert.equal(f.calls.at(-1)[1].token,'read-only');
+  assert.equal(f.runStarts(),0);
+  assert.match(f.get('open-pose-status').textContent,/no movement or torque/i);
+});
+
+test('unchecked route shows backend diagnosis and measured pose without authorizing a review', async () => {
+  const f = fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'contact too deep',steps:[]},model_poses:[{elbow_flex:12}]});
+  await f.get('reach-open-pose').onclick();
+  assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare']);
+  assert.equal(f.confirmations(),0);
+  assert.match(f.get('open-pose-status').textContent,/contact too deep/);
+  assert.equal(f.frames.at(-1)[0],f.prepared.model_poses[0]);
+});
+
+test('failure disclosure preserves the last measured pose, separate decisive sample, and actual target', async () => {
+  const f=fixture();
+  f.result.report={outcome:'failed',error:'tracking failure',final_pose:{elbow_flex:2032},
+    final_snapshot:{motion_failure:{actual_raw:{elbow_flex:2040},targets_raw:{elbow_flex:2047},reason:'tracking failure'}},steps:[]};
+  await f.get('reach-open-pose').onclick();
+  const details=JSON.parse(f.get('verification-feedback').textContent);
+  assert.equal(details.final_raw.elbow_flex,2032);
+  assert.equal(details.error_ticks.elbow_flex,-15);
+  assert.equal(details.motion_failure.actual_raw.elbow_flex,2040);
+  assert.equal(details.targets_raw.elbow_flex,2047);
 });
