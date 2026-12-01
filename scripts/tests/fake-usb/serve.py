@@ -12,8 +12,21 @@ PANEL = """
     <option value="ordinary">Short ordinary route</option><option value="midpoint">Already open</option>
     <option value="contact">Recorded bench contact</option><option value="latest">Latest supported read</option>
     <option value="deep">Deep contact refusal</option><option value="stalled">Recovery tracking failure</option>
+    <option value="missing">Missing calibration</option>
   </select></label>
-  <button type="button" id="fake-reset">Reset case</button> <output id="fake-counts">Loading registers…</output>
+  <button type="button" id="fake-reset">Reset case</button>
+  <label>USB adapter for next connection <select id="fake-adapter">
+    <option value="A">Adapter A</option><option value="B">Adapter B</option>
+  </select></label>
+  <output id="fake-counts" aria-live="off">Loading registers…</output>
+  <fieldset>
+    <legend>Simulate positioning the selected arm by hand</legend>
+    <button type="button" id="fake-pose-low" disabled>Low</button>
+    <button type="button" id="fake-pose-midpoint" disabled>Midpoint</button>
+    <button type="button" id="fake-pose-high" disabled>High</button>
+    <span>Available while all six torque bits are off.</span>
+    <output id="fake-manual-status"></output>
+  </fieldset>
   <details><summary>Measured ticks and goal registers</summary><pre id="fake-measurement"></pre></details>
 </section>
 <script src="/scripts/tests/fake-usb/port.js"></script><script src="/scripts/tests/fake-usb/boot.js"></script>

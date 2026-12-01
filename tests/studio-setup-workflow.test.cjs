@@ -1,0 +1,115 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+
+function workspace() {
+  const nodes = new Map();
+  function element() {
+    return {
+      children:[], dataset:{}, attributes:{}, classList:{toggle(){}}, hidden:false, disabled:false,
+      append(...items) {
+        for (const item of items) {
+          if (item.parentElement) item.parentElement.children = item.parentElement.children.filter(child => child !== item);
+          item.parentElement = this;
+          this.children.push(item);
+        }
+      },
+      before(marker) {
+        const parent = this.parentElement;
+        parent.children.splice(parent.children.indexOf(this), 0, marker); marker.parentElement = parent;
+      },
+      replaceWith(node) {
+        const parent = this.parentElement;
+        if (node.parentElement) node.parentElement.children = node.parentElement.children.filter(child => child !== node);
+        parent.children[parent.children.indexOf(this)] = node; node.parentElement = parent;
+      },
+      querySelector() { return null; },
+      setAttribute(key, value) { this.attributes[key] = value; },
+      removeAttribute(key) { delete this.attributes[key]; },
+      focus() { this.focused = true; },
+      click() { if (!this.disabled) this.onclick?.(); },
+    };
+  }
+  const get = id => { if (!nodes.has(id)) nodes.set(id, element()); return nodes.get(id); };
+  const stages = ["connect","calibrate","prepare","test","program"].map(stage => {
+    const node = element(); node.dataset.setupStage = stage; return node;
+  });
+  const disconnects = ["A","B"].map(label => { const node = element(); node.dataset.disconnectArm=label; return node; });
+  const cards = new Map(), calls=[];
+  const views = {};
+  for (const label of ["A","B"]) {
+    const calibration = element(), verification = element();
+    verification.append(get(label+"-verification-viewer")); calibration.append(verification,element(),element());
+    views[label] = {next:"reach"};
+    cards.set(label,{profile:element(),calibration,controls:element(),
+      invalidateReviewed(){ calls.push(["invalidate",label]); },
+      verification:{setPrepareVisible(value){views[label].alignment=value;},state:()=>views[label], renderRest:(arm,joints,live)=>calls.push(["rest",label,arm,joints,live])}});
+    for (const id of ["connect-usb","cal-start","verification-next","verification-run","disconnect","verification-stop"])
+      get(label+"-"+id).onclick = () => calls.push([id,label]);
+  }
+  const ctx = vm.createContext({get, document:{createElement:element,createComment:element,body:element(),
+    querySelectorAll:selector => selector === "[data-setup-stage]" ? stages : disconnects},
+    armCards:cards, armSnapshots:{}, settings:{profiles:{A:{id:"A"},B:{id:"B"}}}, activeMode:"dual", pythonEditor:undefined,
+    setupMotion:undefined, moving:false, calibrating:false, actionPending:false, compiling:false, simulating:false,currentStep:undefined});
+  for (const f of ["setup-workflow.js","studio-setup-workflow.js"])
+    vm.runInContext(fs.readFileSync(__dirname+"/../"+f,"utf8"),ctx);
+  const ui = ctx.createStudioSetupWorkflow();
+  ui.observe();ui.sync();
+  return {ui,ctx,get,stages,cards,views,calls,disconnects};
+}
+
+test("uses the existing handlers through Connect, Calibrate, Prepare, Test and Program", () => {
+  const f = workspace(), next=f.get("setup-next"), editor = f.get("program");
+  next.click(); assert.deepEqual(f.calls.at(-1), ["connect-usb","A"]);
+  f.ctx.armSnapshots.A = {}; f.ui.observe(); f.ui.sync();
+  assert.equal(next.textContent,"Use current calibration"); next.click();
+  assert.equal(next.textContent,"Preview open-pose route"); next.click();
+  assert.deepEqual(f.calls.at(-1),["verification-next","A"]);
+  f.views.A.next="save-rest"; f.ui.sync(); assert.equal(next.textContent,"Save reached pose as rest");
+  f.views.A.next="preview"; f.ui.sync(); next.click();
+  assert.equal(next.textContent,"Preview joint checks"); next.click();
+  f.views.A.reviewed=true;f.ui.sync();next.click();assert.deepEqual(f.calls.at(-1),["verification-run","A"]);
+  Object.assign(f.views.A,{reviewed:false,completed:true}); f.ui.sync(); next.click();
+  assert.equal(f.get("setup-title").textContent,"Program"); assert.equal(f.get("setup-program").hidden,false);
+  assert.deepEqual(f.get("setup-program").children,[editor,f.get("deployment")]);
+  assert.deepEqual([...f.ui.unreviewed(["A","B"])],["B"]);
+});
+
+test("motion keeps the selected arm, stage, existing measured canvas and independent Stop accessible", () => {
+  const f=workspace(),canvas=f.get("B-verification-viewer"), origin=canvas.parentElement;
+  f.ui.visit("prepare","B");
+  f.ctx.setupMotion={kind:"test",label:"B"};f.ui.sync();
+  assert.equal(f.get("setup-arm").disabled,true);
+  assert.ok(f.stages.every(button=>button.disabled));
+  f.ui.visit("program","A");
+  assert.equal(f.ui.selected(),"B");assert.equal(f.get("setup-title").textContent,"Prepare · Arm B");
+  assert.equal(f.get("setup-dock").hidden,false);assert.equal(canvas.parentElement,f.get("setup-dock-viewport"));
+  f.get("setup-dock-stop").click();assert.deepEqual(f.calls.at(-1),["verification-stop","B"]);
+  f.ctx.setupMotion=undefined;f.ui.sync();
+  assert.equal(canvas.parentElement,origin);assert.equal(f.get("setup-dock").hidden,true);
+  f.ui.renderRest({kind:"rest",label:"B"},{B:{model_pose:{elbow_flex:3}}},{B:["elbow_flex"]},true);
+  assert.deepEqual(f.calls.at(-1),["rest","B",{model_pose:{elbow_flex:3}},["elbow_flex"],true]);
+});
+
+test("a failed A connection can disconnect B in place while preserving the underlying error", () => {
+  const f=workspace();f.ctx.armSnapshots.B={};f.ui.observe();f.ui.sync();
+  f.ui.failedConnection("A",new Error("Shoulder lift needs calibration."));
+  assert.equal(f.get("setup-title").textContent,"Calibrate · Arm A");
+  f.ui.observe();f.ui.sync();assert.equal(f.get("setup-diagnosis").textContent,"Shoulder lift needs calibration.");
+  assert.equal(f.disconnects[0].hidden,true);assert.equal(f.disconnects[1].hidden,false);
+  f.disconnects[1].click();assert.deepEqual(f.calls.at(-1),["disconnect","B"]);
+  delete f.ctx.armSnapshots.B;f.ui.observe();f.ui.sync();
+  assert.equal(f.get("setup-title").textContent,"Calibrate · Arm A");
+  f.get("setup-next").click();assert.deepEqual(f.calls.at(-1),["cal-start","A"]);
+  f.ui.calibrated("A");f.get("setup-next").click();assert.deepEqual(f.calls.at(-1),["connect-usb","A"]);
+});
+
+test('only the selected accepted follower in visible Prepare can poll midpoint alignment',()=>{
+ const f=workspace();f.ctx.armSnapshots={A:{},B:{}};f.ui.observe();f.ui.sync();
+ f.get('setup-next').click();assert.equal(f.views.A.alignment,true);assert.equal(f.views.B.alignment,false);
+ f.ui.visit('test');assert.equal(f.views.A.alignment,false);
+ f.ui.visit('calibrate','B');f.get('setup-next').click();
+ assert.equal(f.views.A.alignment,false);assert.equal(f.views.B.alignment,true);
+ f.get('setup').hidden=true;f.ui.sync();assert.equal(f.views.B.alignment,false);
+});

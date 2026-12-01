@@ -37,8 +37,8 @@ function createRangeFaultUI({confirm, canPrompt, navigate}) {
     const units = [fault.actual, fault.minimum, fault.maximum].every(Number.isFinite)
       ? ` ${measured ? "Measured" : reference ? "Open-pose reference" : "Saved rest"} value ${fault.actual.toFixed(2)}${fault.unit}; allowed ${fault.minimum.toFixed(2)}–${fault.maximum.toFixed(2)}${fault.unit}.` : "";
     const message = measured
-      ? `${detail}${units}\nA measured joint is outside its calibrated range. Movement is blocked. Review calibration before continuing; support and disconnect connected arms in Robot before starting calibration. This will only open Calibration, without moving or disconnecting the arm.`
-      : reference ? `${detail}${units}\nThe default open-pose reference is outside this arm’s calibration. This does not show that its measured position is out of range. Review calibration before reaching open pose. This only opens Calibration; it does not start calibration, move the arm, or expand limits.`
+      ? `${detail}${units}\nA measured joint is outside its calibrated range. Movement is blocked. Review calibration before continuing. In Calibrate, support and disconnect each connected arm before starting calibration. Opening this step leaves the connections and motors unchanged.`
+      : reference ? `${detail}${units}\nThe default open-pose reference is outside this arm’s calibration. This does not show that its measured position is out of range. Review calibration before reaching open pose. Opening Calibrate preserves the current limits and leaves the motors stationary.`
       : `${detail}${units}\nThe saved rest is outside the current calibration. This does not show that the physical arm is out of range. Review the saved pose and calibration before reconnecting; once connected, capture a new supported rest if needed. The existing rest is preserved.`;
     try {
       const calibration = measured || reference;

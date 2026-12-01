@@ -64,8 +64,9 @@ test('one pending second-arm fault waits until the first review closes', async (
 });
 
 test('actual API and direct USB-connect error paths both feed the review helper and preserve rejection', async () => {
-  const source = fs.readFileSync(__dirname + '/../studio.js', 'utf8'); const captured = [], diagnostic = error();
+  const source = fs.readFileSync(__dirname + '/../studio.js', 'utf8'); const captured = [], recovery = [], diagnostic = error();
   const context = vm.createContext({hostedArm: {request: async () => {throw diagnostic;}, connectUSB: async () => {throw diagnostic;}},
+    setupWorkflow: {retry(label) {recovery.push(label);}, failedConnection(label,value) {recovery.push(label,value);}},
     rangeFaultUI: {error(value) {captured.push(value);}, retry(label) {captured.push(label);}, result() {}}, label: 'A', activeMode: 'single'});
   vm.runInContext(source.slice(source.indexOf('async function api('), source.indexOf('\nfunction hook(')) + '\nthis.api = api;', context);
   const start = source.indexOf('  async function connectArm()'); const end = source.indexOf('\n  armAction("connect-usb"', start);
@@ -73,6 +74,7 @@ test('actual API and direct USB-connect error paths both feed the review helper 
   await assert.rejects(context.api('read-pose', {label: 'A'}), value => value === diagnostic);
   await assert.rejects(context.connect(), value => value === diagnostic);
   assert.equal(captured[0], diagnostic); assert.equal(captured[1], 'A'); assert.equal(captured[2], diagnostic);
+  assert.deepEqual(recovery,['A','A',diagnostic]);
 });
 
 test('fresh run-level faults prompt even before the first step; historical reports never prompt', async () => {
