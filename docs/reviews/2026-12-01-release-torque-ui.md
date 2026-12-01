@@ -72,8 +72,14 @@ connected**, **Torque off**, and:
 
 The pose remained readable. Calibration `follower-A-usb-1796096069160.json`
 was preserved. No reaching move, gain change, calibration change, rest change
-or publication occurred during this acceptance check. Screenshot:
-`/tmp/so101-2026-12-01-release-torque-verified.png`.
+or publication occurred during this acceptance check.
+
+A later read-only pose check displayed **Joint outside calibration**: wrist flex
+was 3271 ticks (105.14°), outside 889–3261 ticks (±104.26°). The UI blocked
+movement and offered **Review calibration**. No new position target was issued.
+The earlier torque-off verification remains valid; this later range fault does
+not turn that release result into a failure. Screenshot of the subsequent fault
+modal: `/tmp/so101-2026-12-01-release-torque-verified.png`.
 
 Live Release acceptance passed. Live **Reach open pose** acceptance remains
 pending; the Release result does not verify automatic reaching or movement
