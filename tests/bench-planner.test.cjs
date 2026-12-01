@@ -109,6 +109,9 @@ for (const [name,start] of Object.entries(fixture.poses)) {
     assert.equal(plan.registration_status,"unverified");
     assert.equal(plan.contract,"nominal_supervised_then_full_envelope");
     assert.equal(plan.full_envelope_certified,false);
+    const recoveryCount = plan.steps.filter(step => step.kind === "lift_away").length;
+    assert.deepEqual([recoveryCount, plan.steps.length - recoveryCount],
+      name === "reported_bench_contact" ? [44,48] : [41,56]);
     assert.equal(plan.steps[0].kind,"lift_away");
     assert.equal(plan.steps.at(-1).kind,"ordinary");
     const pose = {...start};
@@ -208,4 +211,134 @@ test("a command cannot depend on the controller corridor crossing a calibrated r
   assert.ok(plan.blocked_checks.calibrated_raw_corridor > 0);
   assert.equal(plan.blocked_checks.tabletop,0);
   assert.deepEqual(plan.steps,[]);
+});
+
+test("ordinary route from the recorded raw-2254 transition precludes another nominal step", async () => {
+  const reg = registration(), joint = "elbow_flex";
+  const start = {...fixture.poses.reported_bench_contact, [joint]:2254};
+  const next = {...start, [joint]:2249};
+  const options = {yield_control:async () => {}};
+  const ordinary = await build(start,goal,reg,options);
+  assert.equal(ordinary.outcome,"checked",ordinary.reason);
+  assert.equal(ordinary.steps.length,48);
+  assert.ok(ordinary.steps.every(s => s.kind === "ordinary"));
+  const suffix = await build(next,goal,reg,options);
+  assert.equal(suffix.outcome,"checked",suffix.reason);
+  assert.equal(suffix.steps.length,48);
+  assert.ok(suffix.steps.every(s => s.kind === "ordinary"));
+  const bounds = api.geo.recoverySweep(angles(start,reg),joint,angles(next,reg)[joint],
+    reg,{calibration:cfg.calibration,registration:reg});
+  assert.equal(bounds.valid,true);
+  assert.ok(bounds.full_envelope.minimum_m < 0);
+  const {range_min, range_max} = cfg.calibration[joint];
+  const edge = {joint,expected_raw:start,raw_target:next[joint],kind:"lift_away",max_fresh_units:1,
+    target:(next[joint] - (range_min + range_max)/2)*scale(joint),bounds};
+  const offered = {...suffix,steps:[edge,...suffix.steps],full_envelope_certified:false,
+    contract:"nominal_supervised_then_full_envelope",minimum_clearance_m:bounds.full_envelope.minimum_m,
+    closest_link:bounds.full_envelope.closest_link};
+  const checked = await api.validate(cfg,start,goal,reg,api.geo,offered,options);
+  assert.equal(checked.valid,false,"replay accepted a gratuitous genuine nominal edge");
+  assert.match(checked.reason,/ordinary|policy/i);
+});
+
+test("validation catches edits to a step after independent replay has checked it", async () => {
+  const reg = registration(), start = {...goal,shoulder_pan:1947};
+  const plan = await build(start,goal,reg);
+  assert.equal(plan.steps.length,4);
+  let yields = 0;
+  const checked = await api.validate(cfg,start,goal,reg,api.geo,plan,{yield_every:1,yield_control() {
+    if (++yields === 2) plan.steps[0].raw_target = 99999;
+  }});
+  assert.equal(plan.steps[0].raw_target,99999);
+  assert.equal(checked.valid,false,"replay approved an offer containing raw 99999");
+});
+
+test("validation binds its starting offer and every planning input across yields", async () => {
+  const reg = registration(), start = {...goal,shoulder_pan:1947};
+  const plan = await build(start,goal,reg);
+  const broken = structuredClone(plan);
+  broken.steps[0].raw_target = 99999;
+  const pending = api.validate(cfg,start,goal,reg,api.geo,broken);
+  broken.steps[0].raw_target = plan.steps[0].raw_target;
+  assert.equal((await pending).valid,false,"offer was read after the initial fingerprint await");
+  for (const mutate of [
+    p => { p.cfg.calibration.shoulder_pan.homing_offset++; },
+    p => { p.cfg.directions.elbow_flex *= -1; },
+    p => { p.start.shoulder_pan++; },
+    p => { p.goal.gripper++; },
+    p => { p.reg.tracking_rad.gripper *= 2; },
+    p => { p.geometry.sweep = () => { throw new Error("geometry changed"); }; }
+  ]) {
+    const inputs = structuredClone({cfg,start,goal,reg});
+    inputs.geometry = {...api.geo};
+    let changed = false;
+    const options = {yield_every:1,yield_control() {
+      if (!changed) { mutate(inputs); changed = true; }
+    }};
+    const checked = await api.validate(inputs.cfg,inputs.start,inputs.goal,inputs.reg,inputs.geometry,plan,options);
+    assert.equal(checked.valid,false,mutate.toString());
+  }
+});
+
+test("validation returns an independent deeply frozen copy for execution", async () => {
+  const reg = registration(), start = {...goal,shoulder_pan:1947};
+  const plan = await build(start,goal,reg);
+  const checked = await api.validate(cfg,start,goal,reg,api.geo,plan);
+  assert.equal(checked.valid,true,checked.reason);
+  assert.deepEqual(checked.validated_plan,plan);
+  function assertFrozen(value) {
+    if (value && typeof value === "object") {
+      assert.ok(Object.isFrozen(value));
+      Object.values(value).forEach(assertFrozen);
+    }
+  }
+  assertFrozen(checked.validated_plan);
+  const target = plan.steps[0].raw_target;
+  plan.steps[0].raw_target = 99999;
+  assert.equal(checked.validated_plan.steps[0].raw_target,target);
+});
+
+test("independent replay and recovery policy share the validation budget and cancellation", async () => {
+  const reg = registration(), start = fixture.poses.reported_bench_contact;
+  const options = {yield_control:async () => {},yield_every:1};
+  const plan = await build(start,goal,reg,options);
+  assert.equal(plan.outcome,"checked",plan.reason);
+  const exhaustion = await api.validate(cfg,start,goal,reg,api.geo,plan,{...options,max_checks:plan.steps.length});
+  assert.equal(exhaustion.valid,false);
+  assert.match(exhaustion.reason,/budget/);
+  let yields = 0;
+  const abort = new AbortController();
+  const stopped = await api.validate(cfg,start,goal,reg,api.geo,plan,{...options,signal:abort.signal,
+    yield_control() { if (++yields > plan.steps.length) abort.abort(); }});
+  assert.equal(stopped.valid,false);
+  assert.match(stopped.reason,/cancel/);
+});
+
+test("a valid ordinary pan edge can dead-end before the true ordinary transition", async () => {
+  const start = {...fixture.poses.reported_bench_contact,elbow_flex:2274};
+  const reg = registration(), joint = "shoulder_pan", panTarget = {...start,[joint]:start[joint]-28};
+  const pan = api.geo.sweep(angles(start,reg),joint,angles(panTarget,reg)[joint],reg,
+    {calibration:cfg.calibration,registration:reg});
+  assert.equal(pan.valid,true);
+  const options = {yield_control:async () => {}};
+  const plan = await build(start,goal,reg,options);
+  assert.equal(plan.outcome,"checked",plan.reason);
+  assert.equal(plan.steps.filter(s => s.kind === "lift_away").length,4);
+  assert.equal(plan.steps.find(s => s.kind === "ordinary").expected_raw.elbow_flex,2254);
+  assert.equal((await api.validate(cfg,start,goal,reg,api.geo,plan,options)).valid,true);
+});
+
+test("the fingerprinted geometry retains its raw-angle mapping when source settings are edited", async () => {
+  const start = {...goal,shoulder_pan:1947}, reg = registration();
+  const plan = await build(start,goal,reg);
+  const limits = [...api.settings.gripperAngles];
+  try {
+    const result = await api.validate(cfg,start,goal,reg,api.geo,plan,{yield_every:1,yield_control() {
+      api.settings.gripperAngles[1] = 0;
+    }});
+    assert.equal(result.valid,true,result.reason);
+    assert.deepEqual(result.validated_plan,plan);
+  } finally {
+    api.settings.gripperAngles.splice(0,2,...limits);
+  }
 });

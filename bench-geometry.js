@@ -19,8 +19,8 @@ function benchJawRegistration(registration, limits) {
   return {reference, ratio};
 }
 
-function benchRawPose(raw, calibration, directions, registration) {
-  const {home, limits, gripperAngles} = SO101_ROUTE_SETTINGS;
+function benchRawPose(raw, calibration, directions, registration, settings = SO101_ROUTE_SETTINGS) {
+  const {home, limits, gripperAngles} = settings;
   const {reference, ratio} = benchJawRegistration(registration, gripperAngles);
   const angles_rad = {}, model_pose = {};
   for (const joint of Object.keys(limits)) {
@@ -47,7 +47,8 @@ function createBenchGeometry(model, routeSettings) {
   const unit = model.meshUnit;
   if (!Number.isFinite(unit) || unit <= 0) throw new Error("Invalid mesh unit.");
   const quantization = Math.sqrt(3) * unit / 2;
-  const jawLimits = [...routeSettings.gripperAngles];
+  const mappingSettings = JSON.parse(JSON.stringify(routeSettings));
+  const jawLimits = mappingSettings.gripperAngles;
   const decoded = new Map();
   function decode(name) {
     if (!decoded.has(name)) {
@@ -255,7 +256,9 @@ function createBenchGeometry(model, routeSettings) {
     return digest ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(geometrySource))
       .then(bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
   }
-  return Object.freeze({bench_z_m, fingerprint, pose: (angles, profile) => evaluate(angles, profile, null),
+  return Object.freeze({bench_z_m, fingerprint,
+    rawPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings),
+    pose: (angles, profile) => evaluate(angles, profile, null),
     recoverySweep: (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true),
     sweep: (angles, joint, end, profile, envelope) => {
       if (typeof joint !== "string") throw new Error("Invalid sweep joint.");
