@@ -225,6 +225,8 @@ class BrowserFollower {
     this.current = this.initial = this.rest = current;
     this.moving = false;
     this.holding = false;
+    this.torqueReleased = false;
+    this.torqueState = "unknown";
   }
 
   scale(joint) {
@@ -258,7 +260,7 @@ class BrowserFollower {
     return {label: this.label, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
       model_pose: this.model(this.current), preview_start: this.model(this.initial),
-      range_fault: this.rangeFault ?? null, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}};
+      range_fault: this.rangeFault ?? null, torque_released: Boolean(this.torqueReleased), torque_state: this.torqueState ?? "unknown", pose_read_error: this.poseReadError, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}};
   }
 
   recordDriveFeedback(joints) {
@@ -302,7 +304,7 @@ class BrowserFollower {
         throw error;
       }
     }
-    if (source === "current") this.rangeFault = undefined;
+    if (source === "current") { this.rangeFault = undefined; this.poseReadError = undefined; }
   }
 
   verifyStartingPose(expected, actual) {
@@ -315,6 +317,9 @@ class BrowserFollower {
   async holdCurrentPose() {
     if (this.holding || this.stopped) return;
     this.validatePositions(this.current);
+    this.torqueReleased = false;
+    this.torqueState = "unknown";
+    this.holdUnverified = true;
     await this.bus.write(SERIAL_REG.goal, this.current, 2);
     for (const [joint, id] of Object.entries(SERVO_ID)) {
       const goal = word(await this.bus.read(id, SERIAL_REG.goal, 2));
@@ -328,6 +333,7 @@ class BrowserFollower {
     }
     this.holding = true;
     this.holdUnverified = false;
+    this.torqueState = "on";
   }
 
   target(joint, goal) {
