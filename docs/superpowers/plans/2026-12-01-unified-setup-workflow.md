@@ -50,9 +50,9 @@ Files: new setup-workflow.js/studio-setup-workflow.js (combine only if boundary 
 
 ## Checkpoint outcomes
 
-- Mapping/design approved before implementation; spec3e43bc9 and plan9d7cbb2.
-- Implementationacf0ea3, fixturef367f97, reviewfixd6854ce and test-onlyc0084e2. Root reviewed the submissions; independent spec and quality re-review approved all six fixes.
-- Root browser acceptance covered normal48/48joint checks and rest, Python2/2moves, reconnect/history, dual adapters, mobile Stop/resume, manual calibration/restore and refusal/tracking errors. See docs/reviews/2026-12-01-unified-workflow-browser-acceptance.md.
-- Integrated into local dev494cdaa; merged tree matched reviewed feature tree. Final merged suite363/363Node and12/12Python;27JSsyntax and whitespace checks passed. Main and Pages unchanged.
-- Real arm connected after the user selected the native controller. Fresh raw pose2157/1368/2971/2640/1580/1594. Read-only route refused: nominalmodelestimate−6.247mm, conservativeestimateapproximately−22.6mm, modelmatchunverified. Physical checkpoint stopped on this clearance failure. No torque or motion command, calibration/rest/tuning changes, or forced retry.
-- Physical movement acceptance remains unchecked above because no executable route was offered. The arm remains connected with torque unknown and was left supported, with the refusal visible. See docs/reviews/2026-12-01-unified-workflow-real-arm.md.
+- Mapping and design were approved before implementation: spec `3e43bc9`, plan `9d7cbb2`.
+- Implementation `acf0ea3`, fixture `f367f97`, review fix `d6854ce` and test-only repair `c0084e2`. Root reviewed the submissions; independent specification and quality review approved all six fixes.
+- Root browser acceptance covered 48/48 joint checks with rest verified, 2/2 Python moves, reconnect/history, dual adapters, mobile Stop/resume, manual calibration/restore, clearance refusal and tracking errors. See `docs/reviews/2026-12-01-unified-workflow-browser-acceptance.md`.
+- Integrated into local dev at `494cdaa`; the merged tree matched the reviewed feature tree. The final merged suite passed 363/363 Node and 12/12 Python tests. All 27 JavaScript syntax checks and whitespace checks passed. Main and Pages are unchanged.
+- The real arm connected after the user selected its native controller. Fresh raw pose: 2157/1368/2971/2640/1580/1594 in motor order. The read-only route was refused: nominal model estimate −6.247 mm, conservative estimate approximately −22.6 mm, model match unverified. The physical checkpoint stopped on this clearance failure. No torque or motion command, calibration/rest/tuning change, or forced retry occurred.
+- Physical movement acceptance remains unchecked above because no executable route was offered. The arm remains connected with torque unknown; the user was told to keep it supported, and the refusal remains visible. See `docs/reviews/2026-12-01-unified-workflow-real-arm.md`.
