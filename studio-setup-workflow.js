@@ -50,12 +50,14 @@ function createStudioSetupWorkflow() {
     const item = arms.get(label);
     if (part === "tuning") {
       item.tuning.open = true;
-      get(label + "-tuning-read").focus();
+      const target = get(label + "-tuning-read");
+      (target.disabled ? item.tuning.children[0] : target).focus();
     } else {
       item.maintenance.open = true;
       item.card.controls.hidden = false;
       get("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
-      get(label + "-" + (part === "rest" ? "return-rest" : part === "hold" ? "hold-pose" : "read-pose")).focus();
+      const target = get(label + "-" + (part === "rest" ? "return-rest" : part === "hold" ? "hold-pose" : "read-pose"));
+      (target.disabled ? item.maintenance.children[0] : target).focus();
     }
   }
   function navigateVerification(label, target) {

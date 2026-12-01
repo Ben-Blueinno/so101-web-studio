@@ -158,3 +158,34 @@ test("verification navigation does nothing while motion is locked", () => {
   assert.notEqual(f.get("setup-arms").children[1].children[2].open, true);
   assert.deepEqual(f.calls, []);
 });
+
+for (const label of ["A", "B"]) {
+  for (const [target, index, field] of [
+    ["hold", 2, "hold-pose"], ["rest", 2, "read-pose"], ["tuning", 3, "tuning-read"],
+  ]) test(`${label} verification ${target} focuses the disclosure when its control is disabled`, () => {
+    const f = workspace(), disclosure = f.get("setup-arms").children[label === "A" ? 0 : 1].children[index];
+    const control = f.get(label + "-" + field), summary = disclosure.children[0];
+    control.disabled = true;
+    control.focus = () => assert.fail("disabled control must not receive focus");
+    summary.focus = () => { assert.equal(disclosure.open, true); summary.focused = true; };
+    f.ui.navigateVerification(label, target);
+    assert.equal(summary.focused, true);
+  });
+}
+
+test("disabled return-to-rest control focuses its maintenance disclosure", () => {
+  const f = workspace(), disclosure = f.get("setup-arms").children[0].children[2];
+  f.get("A-return-rest").disabled = true;
+  f.get("A-return-rest").focus = () => assert.fail("disabled control must not receive focus");
+  f.ui.openMaintenance("A", "rest");
+  assert.equal(disclosure.open, true);
+  assert.equal(disclosure.children[0].focused, true);
+});
+
+test("verification USB link focuses the heading when the setup action is disabled", () => {
+  const f = workspace();
+  f.get("B-connect-usb").disabled = true;
+  f.ui.navigateVerification("B", "connect");
+  assert.equal(f.get("setup-next").disabled, true);
+  assert.equal(f.get("setup-title").focused, true);
+});
