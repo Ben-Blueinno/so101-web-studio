@@ -56,7 +56,8 @@ function confirmAction(message, buttonText = "Continue", poseGuide, cancelText =
   dialog.querySelector('button[value="cancel"]').textContent = cancelText;
   get("confirm-message").textContent = message;
   confirmationPoseGuide ??= createManualPoseGuide(get, "confirm-pose");
-  confirmationPoseGuide.show(poseGuide?.kind, poseGuide?.pose);
+  if (confirmationPoseGuide.show(poseGuide?.kind, poseGuide?.pose) === false && poseGuide?.kind === "measured")
+    throw new Error("The measured model could not be displayed. Open the preview with 3D graphics enabled before reviewing.");
   return new Promise(resolve => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), {once: true});
     dialog.showModal();
@@ -873,7 +874,6 @@ function createArmCards(label, data) {
   const settingsStatus = get("settings-status"), calibrationLibrary = get("cal-library");
   const armApi = (action, data = {}) => api(action, {...data, label: armId});
   const calibrationPoseGuide = createManualPoseGuide(get, "cal-pose");
-  calibrationPoseGuide.show("midpoint");
   const armName = () => activeMode === "dual" ? (armId === "A" ? "Right arm · A" : "Left arm · B") : "Arm A";
   function hook(id, fn, status = armStatus) {
     get(id).onclick = async () => {
@@ -1158,9 +1158,7 @@ function createArmCards(label, data) {
     onOpenPoseRunStart: () => resetPreview(false),
     async prepare(target) {
       if (target === "connect") return connectArm();
-      if (target === "prepare") {
-        const result = await armApi("config-read");
-        showSettings(await armApi("config-save", {configuration: result.configuration}));
+      if (target === "hold") {
         if (!await confirmAction(`Support Arm ${label}. Enable holding torque at its current position? Keep supporting it until hold is verified, then remove supports from the movement path.`, "Hold current pose", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
         connected(await armApi("hold-pose", {confirmed: true}));
         resetPreview();
@@ -1169,7 +1167,7 @@ function createArmCards(label, data) {
       if (target === "save-rest") {
         connected(await armApi("read-pose"));
         if (!await confirmAction(`Save Arm ${label}'s current open pose as rest? The arm must hold this pose with the bench and supports clear of the movement path.`, "Save rest", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
-        connected(await armApi("save-rest"));
+        connected(await armApi("save-rest", {first_open_rest:true}));
         resetPreview();
         return;
       }
@@ -1257,7 +1255,7 @@ function showMode() {
     ? "Two SO-101 arms in the XLeRobot layout. Drag or use arrow keys to orbit."
     : "One SO-101 arm. Drag or use arrow keys to orbit.");
   get("viewer").setAttribute("aria-label", get("guide-model").getAttribute("aria-label"));
-  get("guide-calibrate-step").textContent = dual ? "Connect, prepare and test each arm." : "Connect, prepare and test A.";
+  get("guide-calibrate-step").textContent = dual ? "Connect, reach open pose and test each arm." : "Connect, reach open pose and test A.";
   get("guide-simulate-step").textContent = dual ? "Use A. and B. keys. Preview and save." : "Use A. keys. Preview and save.";
   get("development-status").hidden = STUDIO_RELEASE.channel !== "dev";
   get("component-B").hidden = !dual;

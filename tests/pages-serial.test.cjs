@@ -26,13 +26,14 @@ function controller(options = {}) {
       callback();
     },
   });
+  require("./bench-usb-harness.cjs").loadBench(context,{matched:true,packetFeedback:true});
   vm.runInContext(source + '\nthis.Controller = BrowserFollower;', context);
   const bus = {
     async positions() {
       for (const joint of joints) {
         pose[joint] += Math.sign(goals[joint] - pose[joint]) * Math.min(options.stepTicks?.[joint] ?? 3, Math.abs(goals[joint] - pose[joint]));
       }
-      options.onSample?.({now, pose, goals, exactAt, targets});
+      options.onSample?.({now, pose, goals, exactAt, targets, arm, advance: ms => { now += ms; }});
       samples.push({now, pose: {...pose}});
       return {...pose};
     },
@@ -54,6 +55,9 @@ function controller(options = {}) {
   };
   const calibration = Object.fromEntries(joints.map(joint => [joint, {range_min: 1000, range_max: 3000}]));
   arm = new context.Controller(bus, 'A', calibration, Object.fromEntries(joints.map(joint => [joint, 1])), {...pose});
+  const config = {calibration,motors:Object.fromEntries(joints.map(j=>[j,{active_cap:1000,power_on_cap:1000}]))};
+  arm.benchConfig = arm.bench.configIdentity(config);
+  context.readArmConfig = async()=>config;
   arm.holding = options.holding ?? true;
   return {arm, commands, samples, targets, expected: {...pose}, clock: () => now, exactAt: () => exactAt};
 }
@@ -64,6 +68,70 @@ test('commands the exact final goal and verifies it for at least 500 ms', async 
   assert.equal(run.commands.at(-1).values.elbow_flex, 2040);
   assert.ok(run.clock() - run.exactAt() >= 500);
   assert.ok(run.samples.at(-1).pose.elbow_flex >= 2035);
+});
+
+test('an ordinary move rejects a first encoder receipt more than 500 ms after prewrite', async () => {
+  let scans = 0;
+  const run = controller({onSample({now, arm, advance}) {
+    scans++;
+    if (scans === 2) {
+      advance(300);
+      arm.bus.feedback.shoulder_pan = {sampled_at:now};
+    }
+    if (scans === 3) advance(310);
+  }});
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /shoulder_pan.*feedback gap/i);
+  assert.equal(run.arm.motionTrace[0].elapsed_ms, 310);
+  assert.equal(run.arm.motionFailure.feedback.shoulder_pan.sampled_at, 610);
+  assert.equal(run.commands.length, 2);
+});
+
+test('an ordinary move still requires a completed scan within 500 ms of issue', async () => {
+  let delayed = false;
+  const run = controller({onSample({now, arm, exactAt, advance}) {
+    if (exactAt === undefined || delayed) return;
+    delayed = true;
+    advance(510);
+    for (const joint of joints) arm.bus.feedback[joint] = {sampled_at:now + 490};
+  }});
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /continuous observation window/i);
+  assert.equal(run.arm.motionTrace[0].elapsed_ms, 510);
+  assert.ok(joints.every(j => run.arm.motionFailure.feedback[j].sampled_at === 490));
+  assert.equal(run.commands.length, 2);
+});
+
+test('an ordinary move measures the complete scan gap across work before issue', async () => {
+  let advanceClock, delayed = false;
+  const run = controller({onSample({now, arm, exactAt, advance}) {
+    advanceClock = advance;
+    if (exactAt === undefined || delayed) return;
+    delayed = true;
+    advance(210);
+    for (const joint of joints) arm.bus.feedback[joint] = {sampled_at:now + 190};
+  }});
+  const prewrite = run.arm.benchPrewrite;
+  run.arm.benchPrewrite = async function(...args) {
+    const checked = await prewrite.apply(this, args);
+    advanceClock(300);
+    return checked;
+  };
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /continuous observation window/i);
+  assert.equal(run.arm.motionTrace[0].elapsed_ms, 210);
+  assert.ok(joints.every(j => run.arm.motionFailure.feedback[j].sampled_at === 490));
+  assert.equal(run.commands.length, 2);
+});
+
+test('the observation window owns its seed packet times', async () => {
+  let scans = 0;
+  const {arm, clock} = controller({onSample({advance}) { advance(++scans === 1 ? 300 : 310); }});
+  const before = await arm.bus.positions();
+  arm.bus.feedback.shoulder_pan.sampled_at = 0;
+  const checked = arm.bench.readSample(before);
+  const window = arm.bench.startFeedbackWindow(clock(), checked);
+  checked.sampled_at.shoulder_pan = 300;
+  arm.bus.feedback.shoulder_pan.sampled_at = 300;
+  const next = await arm.bus.positions();
+  assert.throws(() => arm.bench.readSample(next, window), /shoulder_pan.*feedback gap/i);
 });
 
 test('sends exact goals even when all axes start within tolerance', async () => {
@@ -304,7 +372,7 @@ test('a persistent feedback fault still permits measured abort holds for all act
   vm.runInContext(source + '\nthis.Serial = ServoSerial;', context);
   const bus = run.arm.bus, readGoal = bus.read;
   bus.read = async (id, address, count) => {
-    if (address === 42) return readGoal(id, address, count);
+    if (address === 42 || address === 40) return readGoal(id, address, count);
     assert.equal(address, 56);
     assert.equal(count, 15);
     return Uint8Array.of(208, 7, 0, 0, 0, 0, 73, 31, 0, fault && id === 3 ? 32 : 0, 0, 0, 0, 10, 0);
@@ -353,8 +421,10 @@ for (const [name, feedback] of Object.entries({
           voltage: 7.3, temperature: 28, status: 0, ...feedback}};
       },
     });
-    await assert.rejects(run.arm.moveTogether(run.targets, run.expected), /did not reach/);
-    assert.ok(run.clock() >= 3000 && run.clock() < 3500);
+    const staleOrFault = name === "fault" || name === "stale";
+    await assert.rejects(run.arm.moveTogether(run.targets, run.expected), staleOrFault ? /stale|fault/ : /did not reach/);
+    if (staleOrFault) assert.equal(run.clock(), 0);
+    else assert.ok(run.clock() >= 3000 && run.clock() < 3500);
   });
 }
 

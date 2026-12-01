@@ -1,0 +1,26 @@
+{
+  "source": "Read through Studio Saved calibrations UI and live motor feedback on 2026-12-01; no hardware settings changed",
+  "calibration_file": "follower-A-usb-1796096069160.json",
+  "calibration": {
+    "shoulder_pan": {"id":1,"drive_mode":0,"homing_offset":-1874,"range_min":885,"range_max":3130},
+    "shoulder_lift": {"id":2,"drive_mode":0,"homing_offset":-1245,"range_min":813,"range_max":3216},
+    "elbow_flex": {"id":3,"drive_mode":0,"homing_offset":902,"range_min":881,"range_max":3114},
+    "wrist_flex": {"id":4,"drive_mode":0,"homing_offset":1731,"range_min":889,"range_max":3261},
+    "wrist_roll": {"id":5,"drive_mode":0,"homing_offset":-2031,"range_min":0,"range_max":4095},
+    "gripper": {"id":6,"drive_mode":0,"homing_offset":1348,"range_min":1468,"range_max":2931}
+  },
+  "directions": {"shoulder_pan":1,"shoulder_lift":1,"elbow_flex":1,"wrist_flex":1,"wrist_roll":1,"gripper":1},
+  "motors": {
+    "shoulder_pan":{"p":24,"i":0,"d":32,"power_on_cap":1000,"active_cap":1000},
+    "shoulder_lift":{"p":24,"i":1,"d":32,"power_on_cap":300,"active_cap":300},
+    "elbow_flex":{"p":32,"i":1,"d":32,"power_on_cap":250,"active_cap":250},
+    "wrist_flex":{"p":24,"i":0,"d":32,"power_on_cap":1000,"active_cap":1000},
+    "wrist_roll":{"p":16,"i":0,"d":32,"power_on_cap":1000,"active_cap":1000},
+    "gripper":{"p":16,"i":0,"d":32,"power_on_cap":500,"active_cap":500}
+  },
+  "poses": {
+    "reported_bench_contact":{"shoulder_pan":2302,"shoulder_lift":2006,"elbow_flex":2474,"wrist_flex":2760,"wrist_roll":2050,"gripper":2044},
+    "latest_supported_torque_off_read":{"shoulder_pan":2084,"shoulder_lift":1745,"elbow_flex":2724,"wrist_flex":2693,"wrist_roll":2049,"gripper":2042}
+  },
+  "registration_status": "Physical model alignment and jaw reference not yet verified; +1 directions are configured, not independently physically verified"
+}

@@ -12,9 +12,10 @@ function fixture(options={}){
  const bus={async calibration(){return structuredClone(cal);},async positions(){return Object.fromEntries(joints.map(j=>[j,2000]));},async read(id,reg,width){if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];if(reg===40)return [bus.torque??0];if(reg===42){const v=bus.goals?.[joints[id-1]]??2000;return [v&255,v>>8];}return [0];},async write(...args){writes.push(args);if(args[0]===40)bus.torque=Object.values(args[1])[0];if(args[0]===42)bus.goals={...bus.goals,...args[1]};},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
  const ctx=vm.createContext({SO101_ROUTE_SETTINGS:{home:{}},JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},performance:{now:()=>0},setTimeout,crypto:{randomUUID:()=> 'id'}});
+ require('./bench-usb-harness.cjs').loadBench(ctx,{matched:true,packetFeedback:true});
  for(const file of ['pages-serial.js','arm-config.js','arm-verification.js','midpoint-reference.js','open-pose.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
- return {api:ctx.arm,config,writes,ctx,bus,storage};
+ return {api:require("./bench-usb-harness.cjs").reviewedAPI(ctx.arm),config,writes,ctx,bus,storage};
 }
 
 async function ready(f,label='A') {
@@ -103,7 +104,7 @@ test('failed return stops before next excursion and quota failure retains export
 test('fake-bus UI preview, confirmation and report preserve the Python program',async()=>{
  const f=fixture(),buses=simulate(f);await ready(f);buses.forEach(b=>b.writes.length=0);
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,append(){},setAttribute(){},validity:{valid:true}}),nodes=new Map();
- f.ctx.createOpenPoseUI=()=>({active:()=>false,sync(){},invalidate(){}});f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
+ f.ctx.createOpenPoseUI=()=>({active:()=>false,sync(){},invalidate(){},clearClearance(){}});f.ctx.createMidpointReferenceUI=()=>({active:()=>false,sync(){}});f.ctx.document={createElement:node};f.ctx.SO101_MODEL={};const frames=[];f.ctx.createViewer=()=>pose=>frames.push(pose);f.ctx.confirmAction=async()=>true;f.ctx.clearTimeout=()=>{};
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.makeVerificationUI=createArmVerificationUI;',f.ctx);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};const ui=f.ctx.makeVerificationUI({label:'A',get,api:(action,data)=>f.api.request(action,{...data,label:'A'}),setBusy(){},navigate(){}});
@@ -404,13 +405,14 @@ test('failed open reach retains stationary drift evidence through abort and fina
  };
  const value=await f.api.request('open-pose-run',{label:'A',token:prepared.token,confirmed:true});
  assert.equal(value.report.outcome,'failed');assert.match(value.report.error,/stationary.*wrist_flex.*measured.*expected.*tolerance/s);
- assert.equal(value.report.steps.length,1);const failed=value.report.steps[0];
+ const firstGripper=prepared.plan.steps.findIndex(s=>s.joint==='gripper');
+ assert.equal(value.report.steps.length,firstGripper+1);const failed=value.report.steps.at(-1);
  assert.equal(failed.snapshot.motion_failure.joints[0].joint,'wrist_flex');
- assert.equal(failed.snapshot.motion_trace.at(-1).actual_raw.wrist_flex,2007);
- assert.equal(value.report.final_snapshot.motion_trace.at(-1).actual_raw.wrist_flex,2007);
- assert.equal(value.report.final_pose.wrist_flex,2000);
+ assert.equal(failed.snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+7);
+ assert.equal(value.report.final_snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+7);
+ assert.equal(value.report.final_pose.wrist_flex,failed.expected_raw.wrist_flex);
  const singleGoals=bus.writes.filter(([reg,values])=>reg===42&&Object.keys(values).length===1);
- assert.equal(singleGoals.length,2,'one commanded gripper target and existing abort hold; no next step');
+ assert.equal(singleGoals.length,firstGripper+2,'previously completed steps, one gripper target and measured abort hold');
  assert.ok(bus.writes.every(([reg])=>reg===40||reg===42));
 });
 test('open preparation and completed preview are read-only and require one explicit run confirmation',async()=>{

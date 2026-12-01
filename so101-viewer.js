@@ -152,6 +152,7 @@ function createViewer(canvas, model, resetButton = get("camera")) {
   }));
   const bench = upload([-.19,-.23,0, .47,-.23,0, .47,.23,0, -.19,-.23,0, .47,.23,0, -.19,.23,0]);
   const wideBench = upload([-.30,-.34,0, .42,-.34,0, .42,.34,0, -.30,-.34,0, .42,.34,0, -.30,.34,0]);
+  const tabletop = transform([0, 0, getStudioBenchGeometry().bench_z_m], [0, 0, 0]);
   const root = transform([0,0,0], [0,0,0]);
   const mounts = Object.fromEntries(Object.entries(xleRobotMounts).map(([key, {position, yaw}]) =>
     [key, transform(position, [0, 0, yaw])]));
@@ -180,7 +181,7 @@ function createViewer(canvas, model, resetButton = get("camera")) {
         const highlighted = isServo && (activeMotor?.joints ?? [activeMotor?.joint])
           .some(joint => link === motorLinks[joint]);
         const highlight = activeMotor?.mode === "physical" ? [0.25,0.80,1] : [1,0.74,0.20];
-        const tint = highlighted ? highlight : isServo ? [0.39,0.45,0.48] : bodyTint;
+        const tint = highlighted ? highlight : isServo ? [0.39,0.45,0.48] : link === activeMotor?.closestLink ? [0.93,0.56,0.45] : bodyTint;
         part(meshes[mesh], multiply(frames[link], transform(xyz, rpy)), tint);
       }
     }
@@ -191,7 +192,7 @@ function createViewer(canvas, model, resetButton = get("camera")) {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const matrix = cameraMatrix(yaw, pitch, canvas.width / canvas.height, view);
     gl.uniformMatrix4fv(camera, false, matrix);
-    part(view === dualView ? wideBench : bench, transform([0,0,-0.008], [0,0,0]), [0.13,0.21,0.22]);
+    part(view === dualView ? wideBench : bench, tabletop, [0.13,0.21,0.22]);
     for (const {label, pose = {}, motor, badge} of instances) {
       const mount = view === dualView ? xleRobotMounts[label] : undefined;
       drawArm(pose, motor, mount ? mounts[label] : root, mount?.tint ?? xleRobotMounts.A.tint);

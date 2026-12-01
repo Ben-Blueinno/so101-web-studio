@@ -106,10 +106,11 @@ function buildVerificationPlan(input, suppliedSettings) {
   return {schema_version: 1, settings, steps, total_count: steps.length, limits: settings.limits};
 }
 
-async function runVerificationPlan({arm, configuration: input, settings: suppliedSettings, plan: suppliedPlan,
+async function runVerificationPlan({arm, configuration: input, settings: suppliedSettings, plan: suppliedPlan, benchConfig,
   stopped = () => false, onWarning = () => {}, onProgress = () => {},
   delay = ms => new Promise(resolve => setTimeout(resolve, ms)), now = () => Date.now()}) {
-  const copy = value => JSON.parse(JSON.stringify(value));
+  // Session-specific physical match is only meaningful on the connected controller.
+  const copy = value => JSON.parse(JSON.stringify(value,(key,v)=>key === "model_match" ? undefined : v));
   const configuration = verificationConfiguration(input), settings = validateVerificationSettings(suppliedSettings, configuration);
   const plan = buildVerificationPlan(configuration, settings);
   if (JSON.stringify(verificationCanonical(plan)) !== JSON.stringify(verificationCanonical(suppliedPlan))) throw new Error("Preview the current verification plan before running.");
@@ -132,7 +133,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
     arm.validatePositions(pose);
     return {...pose};
   };
-  const errors = (pose, targets) => Object.fromEntries(SERIAL_JOINTS.map(joint =>
+  const errors = (pose, targets) => Object.fromEntries(Object.keys(pose).map(joint =>
     [joint, Math.abs(pose[joint] - targets[joint]) * arm.scale(joint)]));
   const atRest = pose => Object.values(errors(pose, configuration.rest_raw)).every(error => error <= settings.tolerance);
   const requireRest = pose => { if (!atRest(pose)) throw new Error("All six joints must be within the verification tolerance of saved rest."); };
@@ -187,7 +188,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       if (isStopped()) { report.outcome = "stopped"; break; }
       active = {index, ...copy(step), started_at: now(), expected_raw: {...pose}, outcome: "failed"};
       report.steps.push(active);
-      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms, stationary_raw: {...configuration.rest_raw}});
+      await arm.moveTogether({[step.joint]: step.raw_target}, pose, {tolerance: settings.tolerance, hold_ms: settings.hold_ms, bench_config:benchConfig, stationary_raw: {...configuration.rest_raw}});
       pose = await readPose();
       active.measured_raw = pose;
       active.errors = errors(pose, {...configuration.rest_raw, [step.joint]: step.raw_target});
@@ -209,8 +210,11 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       report.failed_step = active.index;
       active.error = report.error;
       active.ended_at = now();
-      active.measured_raw = copy(arm.current);
-      active.errors = errors(arm.current, {...configuration.rest_raw, [active.joint]: active.raw_target});
+      if (error.incomplete_scan) arm.recordMotionFailure(error, {[active.joint]:active.raw_target});
+      const failure = arm.motionFailure;
+      active.measured_raw = copy(failure?.actual_raw ?? arm.current);
+      if (failure) active.measurement_source = failure.measurement_source;
+      active.errors = errors(active.measured_raw, {...configuration.rest_raw, [active.joint]: active.raw_target});
       active.snapshot = copy(arm.snapshot());
     }
   } finally {
@@ -218,6 +222,13 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       report.final_pose = await readPose();
       report.at_rest = atRest(report.final_pose);
       report.final_snapshot = copy(arm.snapshot());
+      if (report.outcome === "completed") {
+        if (isStopped()) report.outcome = "stopped";
+        else if (!report.at_rest) {
+          report.outcome = "failed";
+          report.error = "Final all-six encoder check found the arm outside saved-rest tolerance.";
+        }
+      }
     } catch (error) {
       recordRangeFault(error);
       report.final_read_error = String(error.message ?? error);

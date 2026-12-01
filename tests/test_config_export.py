@@ -121,4 +121,20 @@ class RangeFaultReportTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_verification_report(bad)
 
+    def test_endpoint_summaries_match_evidence_even_for_unrun_excursions(self):
+        from lerobot_export import validate_verification_report
+        for outcome in ("failed", "stopped"):
+            report = self.report()
+            validate_verification_report({**report, "bench_usable_limits_raw": {"elbow_flex": [1972, 2028]}})
+            validate_verification_report({**report, "physically_verified_limits_raw": {}})
+            report.update(outcome=outcome, bench_usable_limits_raw={"elbow_flex": [1972, 2028]},
+                          physically_verified_limits_raw={})
+            validate_verification_report(report)
+            for field, value in (("bench_usable_limits_raw", {"elbow_flex": [1973, 2028]}),
+                                 ("bench_usable_limits_raw", {"elbow_flex": [-8, 8000]}),
+                                 ("physically_verified_limits_raw", {"elbow_flex": [1972, 2028]})):
+                with self.assertRaises(ValueError):
+                    validate_verification_report({**report, field: value})
+
+
 if __name__=='__main__': unittest.main()

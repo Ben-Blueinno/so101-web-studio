@@ -47,3 +47,20 @@ test('rejects malformed report evidence rather than truthy historical rest claim
  const c=config();c.verification={report:{schema_version:1,outcome:'completed',steps:[null],at_rest:'false',configuration:{robot_model:'other'}}};
  assert.throws(()=>ctx.api.validateArmConfig(c),/report|verification/i);
 });
+
+test("optional endpoint summaries must match the reviewed plan and completed excursions",()=>{
+  const historical=JSON.parse(fs.readFileSync(__dirname+'/fixtures/verification-report.json','utf8'));
+  const validate=report=>ctx.api.validateArmConfig({...config(),verification:{report}});
+  const bench={elbow_flex:[1972,2028]}, physical={};
+  validate(historical);
+  validate({...historical,bench_usable_limits_raw:bench});
+  validate({...historical,physically_verified_limits_raw:physical});
+  for(const outcome of ["failed","stopped"]){
+    const report={...historical,outcome,bench_usable_limits_raw:bench,physically_verified_limits_raw:physical};
+    validate(report);
+    for(const [field,value] of [["bench_usable_limits_raw",{elbow_flex:[1973,2028]}],
+      ["bench_usable_limits_raw",{elbow_flex:[-8,8000]}],["physically_verified_limits_raw",{elbow_flex:[1972,2028]}]]){
+      assert.throws(()=>validate({...report,[field]:value}),/evidence/);
+    }
+  }
+});

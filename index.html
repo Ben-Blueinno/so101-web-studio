@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.12.01-first-use-stationary-diagnostics-r1">
+<link rel="stylesheet" href="studio.css?v=2026.12.01-first-use-bench-r2">
 <link rel="stylesheet" href="studio-editor.css?v=export-editor">
 <link rel="stylesheet" href="codebook.css?v=independent-cards">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
@@ -68,7 +68,7 @@
       </div>
       <p id="mode-message" class="status" role="status"></p>
       <ol aria-label="First route steps">
-        <li><button type="button" data-open-tab="calibration"><span><strong>Set up arm</strong><small id="guide-calibrate-step">Connect, prepare and test A.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
+        <li><button type="button" data-open-tab="calibration"><span><strong>Set up arm</strong><small id="guide-calibrate-step">Connect, reach open pose and test A.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
         <li><button type="button" data-open-tab="program"><span><strong>Simulation</strong><small id="guide-simulate-step">Use A. keys. Preview and save.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
         <li><button type="button" data-open-tab="deployment"><span><strong>Deployment</strong><small>Review, confirm, and watch live feedback.</small></span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></li>
       </ol>
@@ -386,7 +386,7 @@ run_route(robot)</code></pre>
     <div class="rail"><h2 data-field="verification-title">Setup and test</h2><button type="button" class="icon-action card-help" data-help-view="verification" aria-label="Help with setup and movement test" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
     <ol class="verification-steps" aria-label="Arm setup progress">
       <li data-field="verification-step-connect">1 · Connect</li>
-      <li data-field="verification-step-prepare">2 · Prepare</li>
+      <li data-field="verification-step-prepare">2 · Open pose</li>
       <li data-field="verification-step-test">3 · Test</li>
     </ol>
     <label class="verification-name">Arm name <input data-field="verification-name" maxlength="80" placeholder="e.g. Right bench arm" autocomplete="off"></label>
@@ -433,11 +433,7 @@ run_route(robot)</code></pre>
       </div>
     </details>
     </div><div class="verification-preview-panel">
-    <figure data-field="verification-pose" class="manual-pose-guide" hidden>
-      <figcaption data-field="verification-pose-title"></figcaption>
-      <canvas data-field="verification-pose-canvas" width="640" height="400" tabindex="0" aria-label="Manual pose reference. Drag or use arrow keys to orbit."></canvas>
-      <p data-field="verification-pose-description"></p>
-    </figure>
+    <p data-field="open-pose-clearance" class="verification-live" hidden></p>
     <p data-field="verification-empty" class="verification-empty">Connect USB to read the arm.</p>
     <canvas hidden data-field="verification-viewer" class="verification-viewer" tabindex="0" aria-label="Arm movement test preview. Drag or use arrow keys to orbit."></canvas>
     <p data-field="verification-live" class="verification-live" aria-live="polite">Measured feedback appears here during the supervised test.</p>
@@ -540,8 +536,8 @@ run_route(robot)</code></pre>
   </section>
 </template>
 <template id="help-getting-started">
-  <div data-mode="single"><ol><li>You can practise in Simulation without an arm. Play the starter or copy a Codebook example.</li><li>For a real arm, select Set up arm. In Calibration, follow Connect → Prepare → Test. The main button shows the next action; manual calibration and tuning are under Calibration and motor settings.</li><li>Write your route in Simulation, preview it, and save it with the save icon or Files menu. Select Prepare deployment beside Play, then review and confirm the route.</li></ol></div>
-  <div data-mode="dual"><ol><li>A is the right arm and B is the left. Play the shared starter or use the two-arm Codebook example.</li><li>Set up arm opens separate A and B cards. Follow Connect → Prepare → Test for each arm, one at a time.</li><li>In Simulation, put A. and B. targets in one call to move both together. Preview and save the route, then select Prepare deployment to review both arms.</li></ol></div>
+  <div data-mode="single"><ol><li>You can practise in Simulation without an arm. Play the starter or copy a Codebook example.</li><li>For a real arm, select Set up arm. In Calibration, follow Connect → Reach open pose → Save rest → Test. The main button shows the next action; manual calibration and tuning are under Calibration and motor settings.</li><li>Write your route in Simulation, preview it, and save it with the save icon or Files menu. Select Prepare deployment beside Play, then review and confirm the route.</li></ol></div>
+  <div data-mode="dual"><ol><li>A is the right arm and B is the left. Play the shared starter or use the two-arm Codebook example.</li><li>Set up arm opens separate A and B cards. Follow Connect → Reach open pose → Save rest → Test for each arm, one at a time.</li><li>In Simulation, put A. and B. targets in one call to move both together. Preview and save the route, then select Prepare deployment to review both arms.</li></ol></div>
 </template>
 <template id="help-hardware">
   <p>Support the arm before selecting Release torque. After all six motors verify torque off, you can position it gently by hand. Hold current pose enables holding again after confirmation.</p>
@@ -550,10 +546,10 @@ run_route(robot)</code></pre>
 </template>
 <template id="help-verification"><ol>
 <li><strong>Connect.</strong> Select Connect USB and choose the controller. Enter a name you recognize on the physical arm. <span data-mode="dual">Use the separate A and B cards; test one arm at a time.</span></li>
-<li><strong>Reach open pose.</strong> This previews a path for joints outside the midpoint band. Confirm once to enable holding and run it. Holding is checked first, then a 5-second countdown gives time to clear hands and supports. Stop stays available. The saved rest does not change.</li>
-<li><strong>Save rest.</strong> For manual positioning instead, Prepare arm holds the current supported pose after reading the motor settings and asking for confirmation. Remove supports from the movement path only after holding is verified. After either automatic or manual preparation, use Save rest pose for the current open position. An existing rest is never replaced automatically; Choose rest pose opens the rest controls.</li>
+<li><strong>Reach open pose.</strong> Watch the checked path, then compare the measured starting pose, jaw opening and flat tabletop mount with the arm. Cancel if they differ. One confirmation covers the whole route. Clear hands and supports during the 5-second holding countdown and watch each movement warning. Stop stays available.</li>
+<li><strong>Save rest.</strong> If all six joints already match, the model review is read-only. Use Hold current pose to enable stationary holding when needed. Save rest pose records the verified open position on your request. Choose rest pose opens an existing rest in Robot.</li>
 <li><strong>Test.</strong> Select the joints, then Preview test. Studio saves the options automatically and previews small, bounded moves. Run test shows one confirmation. Watch the warnings and live feedback; Stop remains available. Each excursion returns to saved rest before the next begins.</li>
-</ol><p>Support the arm before using Release torque to unlock its six joints. Holding is released only after confirmation and verified readback. Live midpoint alignment reads USB automatically while the connected arm’s Calibration card is visible and no other operation is running, including after holding and saving rest. Do not force joints against holding torque. Highlighted motors are outside ±0.5% of their calibrated travel from the posture captured during calibration. The six rows show actual ticks, target ticks and signed error. This is encoder alignment only; it does not verify bench clearance or enable torque. Hidden tabs, other operations and stale or failed reads clear the result. Test options contains wider limits and accuracy settings. Calibration and motor settings opens manual midpoint/range capture, file restore and tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
+</ol><p><strong>Recovery under supervision.</strong> Near the tabletop, the nominal path lifts away in steps of at most 1° or 1 gripper percentage point. The full-buffer diagnostic can be negative during recovery. Ordinary moves require at least 10 mm of modeled clearance with the full buffer. The salmon-colored link is closest under that buffer. Encoders do not measure contact force. Keep this page visible and the computer awake during motion.</p><p>Test options specify the requested range. The report records checked limits and measured excursion endpoints separately. An unproved test step blocks the route before movement.</p><p>Support the arm before using Release torque to unlock its six joints. Holding is released only after confirmation and verified readback. Live midpoint alignment reads USB automatically while the connected arm’s Calibration card is visible and no other operation is running, including after holding and saving rest. Do not force joints against holding torque. Highlighted motors are outside ±0.5% of their calibrated travel from the posture captured during calibration. The six rows show actual ticks, target ticks and signed error. This is encoder alignment only; it does not verify bench clearance or enable torque. Hidden tabs, other operations and stale or failed reads clear the result. Test options contains wider limits and accuracy settings. Calibration and motor settings opens manual midpoint/range capture, file restore and tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
 <template id="help-calibration">
   <p>If a measured joint is outside its calibrated range, Studio names the joint and offers Review calibration. This opens the arm’s calibration card; it does not start calibration or change limits. An invalid saved rest has a separate Review rest message.</p>
   <div data-mode="single"><ol><li>Support A and disconnect it in Robot before changing calibration. A’s calibration controls and file editor are grouped together.</li><li>For new calibration, choose Calibrate new and A’s adapter. Capture midpoint, gently move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For an existing JSON, use Files → Import JSON, enter a name, and select the save icon. Files → Saved calibrations opens a saved copy with the eye icon.</li><li>Choose Files → Use for arm A, then Calibration actions → Restore saved calibration to write it to A.</li><li>Servo settings shows motor readback. Calibration file shows the browser’s assigned JSON. Return to Robot and connect A.</li></ol></div>
@@ -597,7 +593,7 @@ run_route(robot)</code></pre>
     <p id="confirm-message"></p>
     <figure id="confirm-pose" class="manual-pose-guide" hidden>
       <figcaption id="confirm-pose-title"></figcaption>
-      <canvas id="confirm-pose-canvas" width="640" height="400" tabindex="0" aria-label="Manual pose reference. Drag or use arrow keys to orbit."></canvas>
+      <canvas id="confirm-pose-canvas" width="640" height="400" tabindex="0" aria-label="Arm pose for review. Drag or use arrow keys to orbit."></canvas>
       <p id="confirm-pose-description"></p>
     </figure>
     <div class="actions"><button value="cancel" autofocus>Cancel</button><button value="confirm" class="primary">Continue</button></div>
@@ -627,7 +623,7 @@ run_route(robot)</code></pre>
 </main>
 <footer class="studio-footer">
   <div class="studio-footer-inner">
-    <p>SO-101 Web Studio <span class="studio-version">v2026.11.23-dev</span> <span id="development-status" class="stage-status" hidden>Development preview</span></p>
+    <p>SO-101 Web Studio <span class="studio-version">v2026.12.01-dev</span> <span id="development-status" class="stage-status" hidden>Development preview</span></p>
     <ul aria-label="Third-party credits and licenses">
       <li><a href="LICENSE-so101-ros2.txt">SO-101 ROS 2 model</a></li>
       <li><a href="LICENSE-meshes.txt">Mesh license</a></li>
@@ -637,26 +633,29 @@ run_route(robot)</code></pre>
 </footer>
 <script src="so101-tabletop-model.js?v=20261118-simultaneous"></script>
 <script src="so101-route-settings.js?v=20261118-simultaneous"></script>
-<script src="so101-viewer.js?v=mode-workspaces"></script>
-<script src="pages-compiler.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="pages-serial.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="arm-config.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="arm-verification.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="midpoint-reference.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="open-pose.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="pages-arm.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
+<script src="so101-viewer.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="bench-geometry.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="bench-planner.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="bench-runtime.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="pages-compiler.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="pages-serial.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="arm-config.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="arm-verification.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="midpoint-reference.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="open-pose.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="pages-arm.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
 <script src="python-editor.js?v=independent-cards"></script>
 <script src="codebook.js?v=independent-cards"></script>
 <script src="studio-dropdowns.js?v=control-row"></script>
-<script src="studio-arm-config.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="manual-pose-guide.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="studio-midpoint-reference.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="studio-range-fault.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="studio-open-pose.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="studio-torque-release.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="studio-arm-verification.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
-<script src="studio.js?v=2026.12.01-first-use-stationary-diagnostics-r1"></script>
+<script src="studio-arm-config.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="manual-pose-guide.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio-midpoint-reference.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio-range-fault.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio-open-pose.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio-torque-release.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio-arm-verification.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio.js?v=2026.12.01-first-use-bench-r2"></script>
 </html>

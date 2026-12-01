@@ -38,12 +38,14 @@ function validateArmConfig(input) {
   return result;
 }
 
-async function readArmConfig(bus) {
-  const calibration = await bus.calibration(), motors = {};
+async function readArmConfig(bus, checkpoint) {
+  const calibration = await bus.calibration(checkpoint), motors = {};
+  if (checkpoint) await checkpoint();
   for (const joint of SERIAL_JOINTS) {
     const id = SERVO_ID[joint], pid = await bus.read(id, 21, 3);
     const rawWord = async register => { const data = await bus.read(id, register, 2); return data[0] | data[1] << 8; };
     motors[joint] = {p: pid[0], d: pid[1], i: pid[2], power_on_cap: await rawWord(16), active_cap: await rawWord(48)};
+    if (checkpoint) await checkpoint();
   }
   return validateArmConfig({schema_version: 1, robot_model: "so101_follower", calibration, motors});
 }
@@ -143,6 +145,17 @@ function validateVerificationMetadata(value) {
   inspect(copy);
   if (Object.hasOwn(copy, "report")) validateVerificationReport(copy.report);
   return copy;
+}
+
+function verificationEndpointBounds(steps, rest, measured = false) {
+  const bounds = {};
+  for (const step of steps) {
+    if (measured && (step.outcome !== "completed" || step.phase !== "excursion")) continue;
+    const joint = step.joint, raw = measured ? step.measured_raw[joint] : step.raw_target;
+    const [low, high] = bounds[joint] ?? [rest[joint], rest[joint]];
+    bounds[joint] = [Math.min(low, raw), Math.max(high, raw)];
+  }
+  return bounds;
 }
 
 // Version 1 evidence contract is mirrored in lerobot_export.py. The report's
@@ -248,12 +261,22 @@ function validateVerificationReport(report) {
   let failed = null;
   for (const [index, step] of report.steps.entries()) {
     const planned = plan.steps[index];
+    const partial = step?.measurement_source === "incomplete_scan";
+    if (partial) {
+      const failure = step.snapshot?.motion_failure;
+      if (step.outcome !== "failed" || failure?.measurement_source !== "incomplete_scan" ||
+          !object(step.measured_raw) || !equal(step.measured_raw, failure.actual_raw) ||
+          !equal(Object.keys(step.measured_raw).sort(), Object.keys(step.errors ?? {}).sort()) ||
+          !Object.entries(step.measured_raw).every(([j, raw]) => SERIAL_JOINTS.includes(j) &&
+            Number.isInteger(raw) && raw >= 0 && raw <= 65535 && failure.feedback?.[j]?.position_raw === raw)) fail();
+    }
+    const measuredJoints = partial ? Object.keys(step.measured_raw) : SERIAL_JOINTS;
     if (!object(step) || step.index !== index || Object.keys(planned).some(key => !equal(step[key], planned[key])) ||
-        !["completed", "failed"].includes(step.outcome) || !pose(step.expected_raw) || !pose(step.measured_raw) ||
-        !object(step.errors) || !SERIAL_JOINTS.every(j => finite(step.errors[j]) && step.errors[j] >= 0) ||
+        !["completed", "failed"].includes(step.outcome) || !pose(step.expected_raw) || (!partial && !pose(step.measured_raw)) ||
+        !object(step.errors) || !measuredJoints.every(j => finite(step.errors[j]) && step.errors[j] >= 0) ||
         !finite(step.started_at) || !finite(step.ended_at) || step.started_at < report.started_at ||
         step.ended_at < step.started_at || step.ended_at > report.ended_at || !object(step.snapshot)) fail();
-    for (const joint of SERIAL_JOINTS) {
+    for (const joint of measuredJoints) {
       const target = joint === step.joint ? step.raw_target : config.rest_raw[joint];
       if (Math.abs(step.errors[joint] - Math.abs(step.measured_raw[joint] - target) * geometry(joint).scale) > 1e-8) fail();
       if (step.outcome === "completed" && step.errors[joint] > settings.tolerance + 1e-8) fail();
@@ -269,6 +292,14 @@ function validateVerificationReport(report) {
       if (failed !== null || index !== report.steps.length - 1 || typeof step.error !== "string") fail();
       failed = index;
     }
+  }
+  // Older reports omit both summaries. Check each supplied summary independently.
+  for (const [field, steps, measured] of [["bench_usable_limits_raw", expectedSteps, false],
+    ["physically_verified_limits_raw", report.steps, true]]) {
+    if (!Object.hasOwn(report, field)) continue;
+    const bounds = verificationEndpointBounds(steps, config.rest_raw, measured);
+    if (!equal(report[field], bounds) || Object.entries(bounds).some(([j, [lo, hi]]) =>
+        lo < config.calibration[j].range_min || hi > config.calibration[j].range_max)) fail();
   }
   if (report.failed_step !== failed) fail();
   if (report.final_pose === null) {
