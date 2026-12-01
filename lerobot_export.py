@@ -264,6 +264,31 @@ def validate_verification_report(report):
     def geometry(joint):
         cal = config["calibration"][joint]
         return (100 / (cal["range_max"] - cal["range_min"]), cal["range_min"]) if joint == "gripper" else (360 / 4095, (cal["range_min"] + cal["range_max"]) / 2)
+    if "range_fault" in report:
+        fault = report["range_fault"]
+        if not isinstance(fault, dict) or fault.get("joint") not in names:
+            fail()
+        cal = config["calibration"][fault["joint"]]
+        raw = fault.get("raw")
+        if (
+            fault.get("code") != "JOINT_OUT_OF_RANGE"
+            or fault.get("label") not in ("A", "B")
+            or fault.get("source") not in ("current", "saved_rest", "target")
+            or not integer(raw)
+            or not all(integer(fault.get(k)) for k in ("minimum_raw", "maximum_raw"))
+            or abs(raw) > 9007199254740991
+            or fault.get("minimum_raw") != cal["range_min"]
+            or fault.get("maximum_raw") != cal["range_max"]
+            or cal["range_min"] <= raw <= cal["range_max"]
+            or report["outcome"] == "completed"
+            or (fault["source"] == "current" and not 0 <= raw <= 4095)
+            or not all(finite(fault.get(k)) for k in ("actual", "minimum", "maximum"))
+            or fault.get("unit") != ("%" if fault["joint"] == "gripper" else "°")
+        ):
+            fail()
+        scale, origin = geometry(fault["joint"])
+        if any(abs(value - (ticks - origin) * scale) > 1e-6 for value, ticks in ((fault["actual"], raw), (fault["minimum"], cal["range_min"]), (fault["maximum"], cal["range_max"]))):
+            fail()
     def pose(value):
         return isinstance(value, dict) and all(integer(value.get(j)) and 0 <= value[j] <= 65535 for j in names)
     if not pose(config["rest_raw"]) or any(type(config["directions"].get(j)) is not int or config["directions"][j] not in (-1, 1) for j in names):

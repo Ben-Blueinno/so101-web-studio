@@ -116,12 +116,20 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
   const report = {schema_version: 1, algorithm_version: "first-use-v1", configuration: copy(configuration), settings: copy(settings),
     plan: copy(plan), started_at: now(), ended_at: null, outcome: "failed", steps: [], failed_step: null,
     unrun_count: plan.total_count, final_pose: null, at_rest: false};
+  const recordRangeFault = error => {
+    for (let depth = 0; error && depth < 8; depth++, error = error.cause) {
+      if (error.code === "JOINT_OUT_OF_RANGE" && error.range_fault) {
+        report.range_fault ??= copy(error.range_fault);
+        return;
+      }
+    }
+  };
   const isStopped = () => stopped() || arm.stopped;
   const readPose = async () => {
     const pose = await arm.bus.positions();
     if (SERIAL_JOINTS.some(joint => !Number.isInteger(pose?.[joint]))) throw new Error("Incomplete encoder pose.");
-    arm.validatePositions(pose);
     arm.current = {...pose};
+    arm.validatePositions(pose);
     return {...pose};
   };
   const errors = (pose, targets) => Object.fromEntries(SERIAL_JOINTS.map(joint =>
@@ -194,6 +202,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
     }
     if (report.steps.length === plan.total_count && report.steps.every(step => step.outcome === "completed")) report.outcome = "completed";
   } catch (error) {
+    recordRangeFault(error);
     report.error = String(error.message ?? error);
     report.outcome = stopped() ? "stopped" : "failed";
     if (active) {
@@ -210,6 +219,7 @@ async function runVerificationPlan({arm, configuration: input, settings: supplie
       report.at_rest = atRest(report.final_pose);
       report.final_snapshot = copy(arm.snapshot());
     } catch (error) {
+      recordRangeFault(error);
       report.final_read_error = String(error.message ?? error);
       if (report.outcome === "completed") { report.outcome = "failed"; report.error = report.final_read_error; }
     }

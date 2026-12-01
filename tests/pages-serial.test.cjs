@@ -414,3 +414,28 @@ test('Stop while checking initial goals prevents torque enable',async()=>{
  const run=controller({holding:false,onRead({id}){if(id===6)run.arm.stopped=true;}});
  await run.arm.holdCurrentPose();assert.equal(run.commands.filter(c=>c.register===40).length,0);assert.equal(run.arm.holding,false);
 });
+
+test('range diagnostics distinguish measured encoders, saved rest and code targets without any writes',()=>{
+ const run=controller();
+ for(const source of ['current','saved_rest','target']){
+  assert.throws(()=>run.arm.validatePositions(source==='current'?{...run.expected,elbow_flex:999}:{elbow_flex:999},source),error=>{
+   assert.equal(error.code,'JOINT_OUT_OF_RANGE');assert.equal(error.range_fault.source,source);assert.equal(error.range_fault.joint,'elbow_flex');assert.equal(error.range_fault.raw,999);assert.equal(error.range_fault.minimum_raw,1000);assert.equal(error.range_fault.maximum_raw,3000);return true;
+  });
+ }
+ assert.equal(run.commands.length,0);
+ assert.throws(()=>run.arm.validatePositions({...run.expected,elbow_flex:NaN}),error=>{assert.notEqual(error.code,'JOINT_OUT_OF_RANGE');return true;});
+ assert.throws(()=>run.arm.target('elbow_flex',500),error=>{assert.equal(error.range_fault.source,'target');return true;});
+});
+test('valid fresh measurements clear the current range fault without changing targets or settings',()=>{
+ const run=controller();assert.throws(()=>run.arm.validatePositions({...run.expected,elbow_flex:999}));assert.equal(run.arm.snapshot().range_fault.source,'current');
+ run.arm.validatePositions(run.expected);assert.equal(run.arm.snapshot().range_fault,null);assert.equal(run.commands.length,0);
+});
+
+test('partial or missing current measurements cannot clear an existing range diagnosis',()=>{
+ const run=controller();assert.throws(()=>run.arm.validatePositions({...run.expected,elbow_flex:999}));
+ for(const partial of [{},{elbow_flex:2000},{...run.expected,wrist_roll:NaN}]){
+  assert.throws(()=>run.arm.validatePositions(partial),error=>{assert.notEqual(error.code,'JOINT_OUT_OF_RANGE');return true;});
+  assert.equal(run.arm.snapshot().range_fault.joint,'elbow_flex');
+ }
+ run.arm.validatePositions(run.expected);assert.equal(run.arm.snapshot().range_fault,null);assert.equal(run.commands.length,0);
+});

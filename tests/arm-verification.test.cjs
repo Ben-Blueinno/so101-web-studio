@@ -135,3 +135,27 @@ test('core supports injected arms without optional live configuration properties
   delete h.arm.directions;
   assert.equal((await run(h, c, s)).outcome, 'completed');
 });
+
+function rangeFailure(c, joint='elbow_flex', raw=99) {
+ const cal=c.calibration[joint],scale=joint==='gripper'?100/(cal.range_max-cal.range_min):360/4095,origin=joint==='gripper'?cal.range_min:(cal.range_min+cal.range_max)/2;
+ const error=Error('measured joint outside calibration');error.code='JOINT_OUT_OF_RANGE';error.range_fault={code:error.code,label:'A',joint,source:'current',raw,minimum_raw:cal.range_min,maximum_raw:cal.range_max,actual:(raw-origin)*scale,minimum:(cal.range_min-origin)*scale,maximum:(cal.range_max-origin)*scale,unit:joint==='gripper'?'%':'°'};return error;
+}
+test('initial and final range failures retain structured diagnosis without inventing a valid final pose',async()=>{
+ const c=config(),s=settings(),h=hardware(c),fault=rangeFailure(c);h.arm.current.elbow_flex=99;h.arm.validatePositions=()=>{throw fault;};
+ const r=await run(h,c,s);assert.equal(r.outcome,'failed');assert.equal(r.steps.length,0);assert.equal(r.final_pose,null);assert.equal(r.range_fault.raw,99);assert.match(r.final_read_error,/outside/);assert.equal(h.calls.length,0);
+ const evidence=clean(r);evidence.configuration.directions={...h.arm.directions};assert.doesNotThrow(()=>ctx.validateVerificationMetadata({report:evidence}));
+});
+test('wrapped movement range failure remains recorded after a healthy final read',async()=>{
+ const c=config(),s=settings(),h=hardware(c),fault=rangeFailure(c);h.arm.snapshot=()=>({label:'A',motion_goals:{},motion_trace:[],feedback:{}});h.arm.moveTogether=async()=>{h.calls.push(1);throw new Error('freeze diagnostic',{cause:fault});};
+ const r=await run(h,c,s);assert.equal(r.outcome,'failed');assert.equal(r.range_fault.joint,'elbow_flex');assert.equal(r.range_fault.raw,99);assert.equal(r.at_rest,true);assert.equal(r.final_pose.elbow_flex,c.rest_raw.elbow_flex);assert.equal(h.calls.length,1);
+ fault.range_fault.raw=98;assert.equal(r.range_fault.raw,99,'diagnostic is copied, not a live reference');
+ const evidence=clean(r);evidence.configuration.directions={...h.arm.directions};assert.doesNotThrow(()=>ctx.validateVerificationMetadata({report:evidence}));
+ for(const mutate of [f=>f.source='midpoint',f=>f.raw=2050,f=>f.minimum_raw=0,f=>f.actual=0,f=>f.raw=true]){
+  const bad=clean(evidence);mutate(bad.range_fault);assert.throws(()=>ctx.validateVerificationMetadata({report:bad}));
+ }
+});
+test('a range fault discovered in the final read cannot leave a completed report',async()=>{
+ const c=config(),s=settings(),h=hardware(c);let completed=0;const total=ctx.buildVerificationPlan(c,s).total_count;
+ const r=await run(h,c,s,{onProgress:()=>{if(++completed===total)h.arm.validatePositions=()=>{throw rangeFailure(c);};}});
+ assert.equal(r.outcome,'failed');assert.equal(r.range_fault.code,'JOINT_OUT_OF_RANGE');assert.equal(r.range_fault.source,'current');assert.equal(r.final_pose,null);assert.equal(r.steps.length,total);
+});

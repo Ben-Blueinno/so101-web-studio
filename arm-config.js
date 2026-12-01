@@ -170,6 +170,19 @@ function validateVerificationReport(report) {
     return {scale: joint === "gripper" ? 100 / (cal.range_max - cal.range_min) : 360 / 4095,
       origin: joint === "gripper" ? cal.range_min : (cal.range_min + cal.range_max) / 2};
   };
+  if (Object.hasOwn(report, "range_fault")) {
+    const fault = report.range_fault, cal = config.calibration[fault?.joint];
+    if (!object(fault) || !cal || fault.code !== "JOINT_OUT_OF_RANGE" || !["A", "B"].includes(fault.label) ||
+        !["current", "saved_rest", "target"].includes(fault.source) || !Number.isSafeInteger(fault.raw) ||
+        fault.minimum_raw !== cal.range_min || fault.maximum_raw !== cal.range_max ||
+        (fault.raw >= cal.range_min && fault.raw <= cal.range_max) || report.outcome === "completed" ||
+        (fault.source === "current" && (fault.raw < 0 || fault.raw > 4095)) ||
+        ![fault.actual, fault.minimum, fault.maximum].every(finite) || fault.unit !== (fault.joint === "gripper" ? "%" : "°")) fail();
+    const {scale, origin} = geometry(fault.joint);
+    for (const [value, raw] of [[fault.actual, fault.raw], [fault.minimum, cal.range_min], [fault.maximum, cal.range_max]]) {
+      if (Math.abs(value - (raw - origin) * scale) > 1e-6) fail();
+    }
+  }
   const pose = value => object(value) && SERIAL_JOINTS.every(j => Number.isInteger(value[j]) &&
     value[j] >= 0 && value[j] <= 65535);
   for (const joint of settings.joints) {

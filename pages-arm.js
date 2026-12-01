@@ -91,6 +91,7 @@ const hostedArm = (() => {
     if (action === "verification-prepare") {
       if (!arm.holding) throw new Error("Support the arm and confirm Hold current pose in Robot before clearing supports from the test path.");
       arm.current = await arm.bus.positions();
+      arm.validatePositions(arm.current);
       if (SERIAL_JOINTS.some(joint => Math.abs(arm.current[joint] - config.rest_raw[joint]) * arm.scale(joint) > criteria.tolerance)) {
         throw new Error("The arm is away from saved rest. In Robot, review a separate bounded return-to-rest recovery first.");
       }
@@ -244,7 +245,7 @@ const hostedArm = (() => {
       arm.validatePositions(arm.current);
       const rest = stored.rests[restKey(arm)];
       if (rest) {
-        arm.validatePositions(rest);
+        arm.validatePositions(rest, "saved_rest");
         arm.rest = rest;
       }
       for (const joint of SERIAL_JOINTS) {
@@ -326,7 +327,7 @@ const hostedArm = (() => {
           try {
             (raw[label] ??= {})[joint] = arm.target(joint, hardwareGoal(arm, model, fixed));
           } catch (error) {
-            throw new Error(`Follower ${label}, step ${index + 1}: ${error.message}`);
+            throw new Error(`Follower ${label}, step ${index + 1}: ${error.message}`, {cause: error});
           }
           if (fixed !== undefined) {
             model = {joint, offset_deg: sign * (fixed - arm.units(joint, arm.initial[joint]))};
@@ -481,9 +482,10 @@ const hostedArm = (() => {
       const arm = followers.get(label);
       try {
         arm.current = await arm.bus.positions();
+        arm.validatePositions(arm.current);
         arm.verifyStartingPose(expected[label], arm.current);
       } catch (error) {
-        throw new Error(`Follower ${label}: ${error.message}`);
+        throw new Error(`Follower ${label}: ${error.message}`, {cause: error});
       }
     }));
     const failed = results.find(result => result.status === "rejected");
@@ -521,10 +523,11 @@ const hostedArm = (() => {
       if (JSON.stringify(calibration) !== JSON.stringify(arm.calibration)) throw new Error("Calibration changed. Reconnect before checking the midpoint.");
       const sampled_at = Date.now();
       const raw = await arm.bus.positions();
+      arm.current = raw;
+      arm.validatePositions(raw);
       const comparison = checkMidpointReference(raw, calibration);
       const model_pose = midpointReferenceModel(raw, calibration, arm.directions);
-      arm.current = raw;
-      return {...comparison, label: arm.label, model_pose, sampled_at};
+      return {...comparison, label: arm.label, model_pose, sampled_at, range_fault: null};
     }
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
@@ -651,7 +654,7 @@ const hostedArm = (() => {
       if (!replay || replay.id !== data.plan_id || replay.index !== data.index) throw new Error("This step is no longer current.");
       const group = Object.entries(replay.targets[replay.index]);
       try {
-        for (const [label, armsTargets] of group) followers.get(label).validatePositions(armsTargets);
+        for (const [label, armsTargets] of group) followers.get(label).validatePositions(armsTargets, "target");
         await verifyFollowers(group.map(([label]) => label), replay.expected);
         if (group.some(([label]) => followers.get(label).stopped)) throw new Error("Movement stopped. Review the arm poses.");
         const results = await Promise.allSettled(group.map(async ([label, targets]) => {
@@ -662,7 +665,7 @@ const hostedArm = (() => {
             return readings.map(result => ({...result, follower: label}));
           } catch (error) {
             stopFollowers();
-            throw new Error(`Follower ${label}: ${error.message}`);
+            throw new Error(`Follower ${label}: ${error.message}`, {cause: error});
           }
         }));
         const failures = results.filter(result => result.status === "rejected");
@@ -685,7 +688,9 @@ const hostedArm = (() => {
     if (action === "read-poses") {
       if (replay) throw new Error("Finish or discard the active replay first.");
       const results = await Promise.allSettled([...followers.values()].map(async arm => {
-        arm.current = arm.initial = await arm.bus.positions();
+        arm.current = await arm.bus.positions();
+        arm.validatePositions(arm.current);
+        arm.initial = arm.current;
       }));
       preview = offer = undefined;
       const failed = results.find(result => result.status === "rejected");
@@ -701,6 +706,7 @@ const hostedArm = (() => {
         if (arm.holding) return arm.snapshot();
         if (!motionRequest.stopRequested) arm.stopped = false;
         const before = await arm.bus.positions();
+        arm.current = before;
         arm.validatePositions(before);
         await serialDelay(100);
         arm.current = await arm.bus.positions();
@@ -726,6 +732,7 @@ const hostedArm = (() => {
         if (action === "prepare-rest" && arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay) throw new Error("Finish or discard the active replay first.");
         arm.current = await arm.bus.positions();
+        arm.validatePositions(arm.current);
         if (action === "read-pose") {
           arm.initial = arm.current;
           preview = offer = undefined;
@@ -768,11 +775,13 @@ const hostedArm = (() => {
         for (const {joint, raw_target} of reviewed.steps) {
           if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
           arm.current = await arm.bus.positions();
+          arm.validatePositions(arm.current);
           if (SERIAL_JOINTS.some(key => Math.abs(arm.current[key] - expected[key]) * arm.scale(key) > 0.5)) throw new Error("Recovery starting pose changed. Review a new recovery route.");
           await serialDelay(1000);
           if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
           arm.current = await arm.bus.positions();
           if (arm.stopped) throw new Error("Movement stopped. Review the arm pose.");
+          arm.validatePositions(arm.current);
           if (SERIAL_JOINTS.some(key => Math.abs(arm.current[key] - expected[key]) * arm.scale(key) > 0.5)) throw new Error("Recovery starting pose changed. Review a new recovery route.");
           // Keep the reviewed intermediate pose as the reference, including
           // inactive joints that have not yet returned to saved rest.
@@ -780,6 +789,7 @@ const hostedArm = (() => {
           expected[joint] = raw_target;
         }
         arm.current = await arm.bus.positions();
+        arm.validatePositions(arm.current);
         arm.initial = arm.current;
         if (!arm.atRest()) throw new Error("The live pose is outside the saved rest tolerance.");
         return arm.snapshot();
@@ -820,6 +830,7 @@ const hostedArm = (() => {
       try {
         const results = await (scan = Promise.allSettled([...followers.values()].map(async arm => {
           arm.current = await arm.bus.positions();
+          arm.validatePositions(arm.current);
         })));
         return readings(results.every(result => result.status === "fulfilled"));
       } finally {
