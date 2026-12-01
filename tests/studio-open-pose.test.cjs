@@ -25,3 +25,11 @@ test('initial verified-hold countdown has no motor target and cannot throw or in
 test('an incomplete 3D preview cancels its offer without authorization or motion',async()=>{const f=fixture();f.prepared.model_poses=[];await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-previewed'||c[0]==='open-pose-run'),false);assert.equal(f.calls.at(-1)[0],'open-pose-cancel');assert.match(f.get('open-pose-status').textContent,/preview is incomplete/);});
 
 test('frontend deployment preview is invalidated only when an approved actual run starts',async()=>{const f=fixture();await f.get('reach-open-pose').onclick();assert.equal(f.runStarts(),1);const cancelled=fixture();cancelled.cancelConfirm();await cancelled.get('reach-open-pose').onclick();assert.equal(cancelled.runStarts(),0);const aligned=fixture();aligned.prepared.already_reached=true;aligned.prepared.plan.steps=[];aligned.prepared.plan.total_count=0;aligned.prepared.model_poses=[{}];await aligned.get('reach-open-pose').onclick();assert.equal(aligned.runStarts(),0);});
+
+test('failed reach displays the stationary motor diagnosis and keeps final measured feedback',async()=>{
+ const f=fixture();f.result.report={outcome:'failed',error:'A stationary joint left the saved rest tolerance during movement: Wrist flex measured 1.00° (2058 ticks), expected 0.00° (2047 ticks), error 1.00°, tolerance 0.50°.'};
+ await f.get('reach-open-pose').onclick();
+ assert.match(f.get('open-pose-status').textContent,/failed.*Wrist flex.*measured.*expected.*error.*tolerance/s);
+ assert.equal(f.frames.at(-1)[0],f.result.model_pose);assert.equal(f.arms.at(-1),f.result.arm);
+ assert.equal(f.calls.filter(([action])=>action==='open-pose-run').length,1);
+});

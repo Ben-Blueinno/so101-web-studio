@@ -260,7 +260,7 @@ class BrowserFollower {
     return {label: this.label, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
       model_pose: this.model(this.current), preview_start: this.model(this.initial),
-      range_fault: this.rangeFault ?? null, torque_released: Boolean(this.torqueReleased), torque_state: this.torqueState ?? "unknown", pose_read_error: this.poseReadError, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}};
+      range_fault: this.rangeFault ?? null, torque_released: Boolean(this.torqueReleased), torque_state: this.torqueState ?? "unknown", pose_read_error: this.poseReadError, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}, motion_failure: this.motionFailure};
   }
 
   recordDriveFeedback(joints) {
@@ -365,6 +365,7 @@ class BrowserFollower {
     this.motionSummary = {};
     this.motionTrace = [];
     this.motionGoals = {};
+    this.motionFailure = undefined;
     try {
       this.current = await this.bus.positions();
       this.validatePositions(this.current);
@@ -398,20 +399,37 @@ class BrowserFollower {
         this.current = await this.bus.positions();
         this.recordDriveFeedback(this.activeJoints);
         this.validatePositions(this.current);
-        const stationary = {...expected};
-        for (const {joint} of axes) stationary[joint] = this.current[joint];
-        this.verifyStartingPose(stationary, this.current);
-        if (criteria.stationary_raw && SERIAL_JOINTS.some(joint => !Object.hasOwn(targets, joint) &&
-            Math.abs(this.current[joint] - criteria.stationary_raw[joint]) * this.scale(joint) > toleranceUnits)) {
-          throw new Error("A stationary joint left the saved rest tolerance during movement.");
-        }
-        if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         const now = performance.now();
+        const stationaryRaw = criteria.stationary_raw ?? expected;
+        const inactive = SERIAL_JOINTS.filter(joint => !Object.hasOwn(targets, joint));
+        const samples = (reference, kind, tolerance) => inactive.map(joint => ({
+          reference: kind,
+          joint, actual_raw: this.current[joint], expected_raw: reference[joint],
+          measured: this.units(joint, this.current[joint]), expected: this.units(joint, reference[joint]),
+          error: Math.abs(this.current[joint] - reference[joint]) * this.scale(joint),
+          tolerance: tolerance ?? (joint === "gripper" ? 3 : 2),
+        }));
+        const reviewed = samples(expected, "reviewed_start");
+        const stationary = criteria.stationary_raw ? samples(stationaryRaw, "saved_rest", toleranceUnits) : [];
         this.motionTrace.push({elapsed_ms: now - start, actual_raw: {...this.current},
           targets_raw: {...targets}, goals: JSON.parse(JSON.stringify(this.motionGoals)),
           errors: Object.fromEntries(axes.map(({joint, target, scale}) => [joint, Math.abs(this.current[joint] - target) * scale])),
+          reviewed_raw: {...expected},
+          stationary_raw: {...stationaryRaw}, stationary_tolerance: criteria.stationary_raw ? toleranceUnits : undefined,
+          stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
+        const drift = [...reviewed, ...stationary].filter(sample => sample.error > sample.tolerance);
+        if (drift.length) {
+          this.motionFailure = {code: "STATIONARY_JOINT_DRIFT", joints: drift};
+          const details = drift.map(sample => {
+            const unit = sample.joint === "gripper" ? "%" : "°";
+            return `${JOINTS[sample.joint]} measured ${sample.measured.toFixed(2)}${unit} (${sample.actual_raw} ticks), expected ${sample.expected.toFixed(2)}${unit} (${sample.expected_raw} ticks), error ${sample.error.toFixed(2)}${unit}, tolerance ${sample.tolerance.toFixed(2)}${unit}`;
+          }).join("; ");
+          const reason = drift.some(sample => sample.reference === "reviewed_start") ? "The arm left the reviewed starting pose" : "A stationary joint left the saved rest tolerance during movement";
+          throw new Error(`${reason}: ${details}.`);
+        }
+        if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
         const arrived = axes.every(({joint, target, tolerance}) => Math.abs(this.current[joint] - target) <= tolerance);
         for (const axis of axes) {
           const {joint, before, target, tolerance, pathMargin} = axis;
