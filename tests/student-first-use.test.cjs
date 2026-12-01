@@ -53,7 +53,7 @@ function studentUI(f) {
  const node=()=>({value:'',textContent:'',checked:true,disabled:false,hidden:false,children:[],attributes:{},append(...items){this.children.push(...items);},setAttribute(k,v){this.attributes[k]=v;},focus(){this.focused=true;},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const api=async(action,data)=>{calls.push([action,data]);return f.api.request(action,{...data,label:'A'});};
- Object.assign(f.ctx,{document:{createElement:node,getElementById:get},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},clearTimeout(){},get,label:'A',armApi:api,armSnapshots:{},
+ Object.assign(f.ctx,{document:{createElement:node,createElementNS:node,getElementById:get},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},clearTimeout(){},get,label:'A',armApi:api,armSnapshots:{},
   confirmAction:async(text,title)=>{confirmations.push({text,title});return confirm;},
   connectArm:async()=>{await f.api.connectUSB('A','dual');connected=true;},
   showSettings(){},connected(){connected=true;},resetPreview(){},selectView:target=>navigation.push(target)});

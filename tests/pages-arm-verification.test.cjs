@@ -404,10 +404,11 @@ test('failed open reach retains stationary drift evidence through abort and fina
   return actual;
  };
  const value=await f.api.request('open-pose-run',{label:'A',token:prepared.token,confirmed:true});
- assert.equal(value.report.outcome,'failed');assert.match(value.report.error,/stationary.*wrist_flex.*measured.*expected.*tolerance/s);
+ assert.equal(value.report.outcome,'failed');assert.match(value.report.error,/stationary.*reviewed intermediate pose.*wrist_flex.*measured.*expected.*tolerance/s);
  const firstGripper=prepared.plan.steps.findIndex(s=>s.joint==='gripper');
  assert.equal(value.report.steps.length,firstGripper+1);const failed=value.report.steps.at(-1);
  assert.equal(failed.snapshot.motion_failure.joints[0].joint,'wrist_flex');
+ assert.equal(failed.snapshot.motion_failure.joints[0].reference,'reviewed_intermediate_pose');
  assert.equal(failed.snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+7);
  assert.equal(value.report.final_snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+7);
  assert.equal(value.report.final_pose.wrist_flex,failed.expected_raw.wrist_flex);

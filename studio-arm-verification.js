@@ -241,7 +241,18 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get("reach-open-pose").hidden = !connected || nextAction === "reach" || openPose.active();
     const labels = {connect:"Connect USB", tuning:"Review motor settings", reach:"Reach open pose", hold:"Hold current pose",
       "save-rest":"Save rest pose", rest:"Choose rest pose", name:"Name arm", preview:"Preview test"};
-    get("verification-next").textContent = labels[nextAction];
+    const nextButton = get("verification-next");
+    nextButton.textContent = labels[nextAction];
+    nextButton.title = nextAction === "hold" ? "Enable holding torque at the current supported pose" : labels[nextAction];
+    nextButton.setAttribute("aria-label", nextButton.title);
+    if (nextAction === "hold") {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      for (const [name, value] of Object.entries({viewBox:"0 0 24 24", fill:"none", stroke:"currentColor", "stroke-width":"1.8", "stroke-linecap":"round", "stroke-linejoin":"round", "aria-hidden":"true", focusable:"false"})) svg.setAttribute(name, value);
+      const icon = document.createElementNS("http://www.w3.org/2000/svg", "use");
+      icon.setAttribute("href", "#glyph-lock");
+      svg.append(icon);
+      nextButton.append(svg);
+    }
     get("verification-next").disabled = locked;
     get("verification-next").hidden = running;
     get("verification-next").setAttribute("data-secondary", token ? "true" : "false");

@@ -447,10 +447,11 @@ class BrowserFollower {
 
   async moveTogether(targets, expected, criteria = {}) {
     const toleranceUnits = criteria.tolerance ?? 0.5, holdMS = criteria.hold_ms ?? 500;
+    const intermediateReference = criteria.stationary_reference === "reviewed_intermediate_pose";
     if (!Number.isFinite(toleranceUnits) || toleranceUnits < 0.1 || toleranceUnits > 5 ||
         !Number.isInteger(holdMS) || holdMS < 500 || holdMS > 5000) throw new Error("Invalid movement verification criteria.");
     if (criteria.stationary_raw !== undefined) {
-      if (!criteria.stationary_raw || SERIAL_JOINTS.some(joint => !Number.isInteger(criteria.stationary_raw[joint]))) throw new Error("Invalid stationary saved rest.");
+      if (!criteria.stationary_raw || SERIAL_JOINTS.some(joint => !Number.isInteger(criteria.stationary_raw[joint]))) throw new Error(intermediateReference ? "Invalid stationary reviewed intermediate pose." : "Invalid stationary saved rest.");
       this.validatePositions(criteria.stationary_raw, "saved_rest");
     }
     this.validatePositions(targets, "target");
@@ -474,7 +475,7 @@ class BrowserFollower {
       if (criteria.stationary_raw && SERIAL_JOINTS.some(joint => {
         const reviewed = Object.hasOwn(targets, joint) ? expected[joint] : criteria.stationary_raw[joint];
         return Math.abs(this.current[joint] - reviewed) * this.scale(joint) > toleranceUnits;
-      })) throw new Error("The verification starting pose left the reviewed saved rest/target tolerance.");
+      })) throw new Error(intermediateReference ? "The verification starting pose left the reviewed intermediate pose/target tolerance." : "The verification starting pose left the reviewed saved rest/target tolerance.");
       checkEdge(this.current);
       const checkPrewrite = raw => { recoveryState.watch?.observe(raw); return checkEdge(raw); };
       await this.holdCurrentPose(identity, checkPrewrite);
@@ -525,7 +526,7 @@ class BrowserFollower {
           tolerance: tolerance ?? (joint === "gripper" ? 3 : 2),
         }));
         const reviewed = samples(expected, "reviewed_start");
-        const stationary = samples(stationaryRaw, "saved_rest", Math.min(.5,toleranceUnits));
+        const stationary = samples(stationaryRaw, intermediateReference ? "reviewed_intermediate_pose" : "saved_rest", Math.min(.5,toleranceUnits));
         this.motionTrace.push({elapsed_ms: now - start, actual_raw: {...this.current},
           command_start_raw:{...fresh}, targets_raw: {...targets}, goals: JSON.parse(JSON.stringify(this.motionGoals)),
           errors: Object.fromEntries(axes.map(({joint, target, scale}) => [joint, Math.abs(this.current[joint] - target) * scale])),
@@ -551,7 +552,7 @@ class BrowserFollower {
             const unit = sample.joint === "gripper" ? "%" : "°";
             return `${JOINTS[sample.joint]} measured ${sample.measured.toFixed(2)}${unit} (${sample.actual_raw} ticks), expected ${sample.expected.toFixed(2)}${unit} (${sample.expected_raw} ticks), error ${sample.error.toFixed(2)}${unit}, tolerance ${sample.tolerance.toFixed(2)}${unit}`;
           }).join("; ");
-          const reason = drift.some(sample => sample.reference === "reviewed_start") ? "The arm left the reviewed starting pose" : "A stationary joint left the saved rest tolerance during movement";
+          const reason = drift.some(sample => sample.reference === "reviewed_start") ? "The arm left the reviewed starting pose" : `A stationary joint left the ${intermediateReference ? "reviewed intermediate pose" : "saved rest"} tolerance during movement`;
           throw new Error(`${reason}: ${details}.`);
         }
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
