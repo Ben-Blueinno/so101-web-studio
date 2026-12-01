@@ -208,6 +208,8 @@ test('first-open Save refuses an existing rest and leaves the explicit Robot sav
 
 test('first-open Save preserves a rest explicitly saved by another already-open Studio', async () => {
   const shared={storage:new Map(),locks:lockManager()};
+  const initial=fixture(shared);
+  await initial.api.request('config-save',{label:'A',configuration:initial.config});
   const first=fixture(shared), second=fixture(shared);
   const firstBuses=simulate(first), secondBuses=simulate(second), s=studentUI(first);
   await s.initialize();
@@ -223,6 +225,8 @@ test('first-open Save preserves a rest explicitly saved by another already-open 
   assert.equal(shared.storage.get(setupKey),durable);
   assert.match(s.get('verification-status').textContent,/already has a saved rest/);
   assert.equal(s.get('verification-next').textContent,'Choose rest pose');
+  assert.equal((await first.api.request('settings')).configurations.A.rest_raw.elbow_flex,2018);
+  assert.equal((await first.api.request('export-configurations')).configurations.A.rest_raw.elbow_flex,2018);
   assert.equal(firstBuses[0].writes.length,writes);
 });
 

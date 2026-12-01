@@ -1,16 +1,16 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 function fixture(options={}){
- const nodes=new Map(), calls=[],frames=[],highlights=[],alignmentStates=[];let confirmed=true;
- const node=()=>({value:'',textContent:'',checked:true,disabled:false,children:[],append(...n){this.children.push(...n);},setAttribute(){},validity:{valid:true}});
+ const nodes=new Map(), calls=[],frames=[],highlights=[],alignmentStates=[];let confirmed=true,atRest=true;
+ const node=()=>({value:'',textContent:'',checked:true,disabled:false,children:[],attributes:{},append(...n){this.children.push(...n);},setAttribute(k,v){this.attributes[k]=v;},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const settings={schema_version:1,joints,limits:Object.fromEntries(joints.map(j=>[j,[-3,3]])),amplitude:3,tolerance:.5,hold_ms:500,step_size:3,endpoint_inset:.5};
  const ctx=vm.createContext({createOpenPoseUI:()=>({active:()=>false,sync(){},invalidate(){},clearClearance(){}}),createMidpointReferenceUI:()=>({active:()=>false,sync(active){alignmentStates.push(active);}}),SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},SO101_MODEL:{},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
- const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding:true},arm:{at_rest:true,bench:{model_match:'confirmed'}}};};
+ const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};if(action==='verification-run'&&options.waitForRun)await options.waitForRun();return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding:true},arm:{at_rest:atRest,bench:{model_match:'confirmed'}}};};
  const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
- return {get,ui,calls,frames,highlights,alignmentStates,cancelConfirm:()=>confirmed=false};
+ return {get,ui,calls,frames,highlights,alignmentStates,setAtRest(value){atRest=value;},cancelConfirm:()=>confirmed=false};
 }
 test('preview renders reviewed poses before backend preview completion and confirmation runs once',async()=>{
  const f=fixture();await f.ui.refresh();await f.get('verification-preview').onclick();assert.equal(f.frames.length,2);
@@ -53,4 +53,21 @@ test('holding at saved rest keeps midpoint alignment available while ready, and 
  f.ui.sync(true,true,false);assert.equal(f.alignmentStates.at(-1),false);
  f.ui.sync(false,true,false);assert.equal(f.alignmentStates.at(-1),true);
  f.ui.sync(false,false,false);assert.equal(f.alignmentStates.at(-1),false);
+});
+
+test('the setup stepper stays on Test during a range excursion away from saved rest', async () => {
+ let finishRun;
+ const f=fixture({waitForRun:()=>new Promise(resolve=>{finishRun=resolve;})});
+ await f.ui.refresh();
+ f.ui.sync(false,true,false);
+ await f.get('verification-preview').onclick();
+ const running=f.get('verification-run').onclick();
+ while (!finishRun) await Promise.resolve();
+ f.setAtRest(false);
+ await f.ui.refresh();
+ const stepDuringExcursion=f.get('verification-step-test').attributes['aria-current'];
+ f.setAtRest(true);
+ finishRun();
+ await running;
+ assert.equal(stepDuringExcursion,'step');
 });

@@ -247,9 +247,10 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get("verification-next").setAttribute("data-secondary", token ? "true" : "false");
     get("verification-run").hidden = !token && !running;
     get("verification-stop").hidden = !running && !previewing;
+    const setupNeeded = ["reach", "hold", "save-rest", "rest", "tuning"].includes(nextAction);
+    const activeStep = !connected ? "connect" : setupNeeded && !running && !previewing ? "prepare" : "test";
     for (const step of ["connect", "prepare", "test"]) {
-      const active = !connected ? "connect" : ["reach", "hold", "save-rest", "rest", "tuning"].includes(nextAction) ? "prepare" : "test";
-      get("verification-step-" + step).setAttribute("aria-current", step === active ? "step" : "false");
+      get("verification-step-" + step).setAttribute("aria-current", step === activeStep ? "step" : "false");
     }
     for (const id of ["verification-save", "verification-preview"]) {
       get(id).disabled = locked || !ready || (id === "verification-preview" && (!hasSettings || prerequisites.holding === false));
