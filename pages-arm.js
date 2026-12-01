@@ -228,13 +228,17 @@ const hostedArm = (() => {
     openRun = undefined;
     return openPoseStatus(label);
   }
+  // A quota-failed report remains exportable, but it never became the durable
+  // baseline for comparing the next run against other tabs.
+  const unsavedReportBases = new WeakMap();
   async function persistVerification(label, entry, changes, previousReport) {
+    const durableBase = unsavedReportBases.has(previousReport) ? unsavedReportBases.get(previousReport) : previousReport;
     const pendingError = entry.persistence_error;
     let reportConflict = false;
     try {
       const committed = await save(setup => {
         const latest = setup.verifications[label] ?? {};
-        if (changes.report && JSON.stringify(latest.report) !== JSON.stringify(previousReport)) {
+        if (changes.report && JSON.stringify(latest.report) !== JSON.stringify(durableBase)) {
           reportConflict = true;
           throw new Error("The stored verification report changed in another tab.");
         }
@@ -248,6 +252,7 @@ const hostedArm = (() => {
         stored.verifications[label] = committed;
       }
     } catch {
+      if (changes.report) unsavedReportBases.set(changes.report, durableBase);
       if (reportConflict) delete verifiedSession[label];
       entry.persistence_error = reportConflict
         ? "Another tab changed the stored report. This result is available in this session. Export JSON before closing."

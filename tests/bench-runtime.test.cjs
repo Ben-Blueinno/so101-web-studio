@@ -635,3 +635,25 @@ test("a transient reversal inside a tuning batch aborts before further config re
   assert.equal(laterTuningReads,0);
   assert.deepEqual(f.writes.filter(w=>displacement(w.reg,w.values)).map(w=>w.values.elbow_flex),[2469,2469]);
 });
+
+test("range report persistence recovers after quota failure when durable evidence is unchanged",async()=>{
+  const entries=new Map();
+  let quota=false;
+  const storage={getItem:k=>entries.get(k),setItem:(k,v)=>{
+    if(quota) throw new Error("quota exceeded");
+    entries.set(k,v);
+  }};
+  const f=setup(home,{storage});
+  const range=await prepareElbowRange(f);
+  quota=true;
+  const first=await range.run();
+  assert.equal(first.report.outcome,"completed");
+  assert.match(first.persistence_error,/storage/);
+  quota=false;
+  const p=await f.request("verification-prepare");
+  await f.request("verification-previewed",{token:p.token});
+  const second=await f.request("verification-run",{token:p.token,confirmed:true});
+  assert.equal(second.report.outcome,"completed");
+  assert.equal(second.persistence_error,undefined);
+  assert.equal(JSON.parse([...entries.values()][0]).verifications.A.report.ended_at,second.report.ended_at);
+});
