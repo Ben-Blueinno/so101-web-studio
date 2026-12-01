@@ -21,3 +21,19 @@ The correction records the sample before either stationary gate, names every fai
 Automated regression tests cover transient multi-joint drift that disappears on the abort read, preservation through the open-pose report, UI error display, and both independent gates with a deliberately looser tolerance or different references. A new live diagnostic and the six-joint usable-range tests remain pending. The hardware cause is not yet established.
 
 Verification: all 237 Node tests passed; root independently reported 11 Python tests passed and `git diff --check` passed. The new multi-joint evidence test first failed on the original generic message. The two independent-gate regression tests also failed against an intermediate implementation that combined those gates, then passed after both original safeguards were retained.
+
+## Retry with the diagnostic build
+
+The user reconnected Arm A and confirmed physical support. A fresh read returned pan 26.15°, lift −0.75°, elbow 41.98°, wrist flex 61.98°, wrist roll 12.35°, gripper 30.76%. Root previewed the new 65-step midpoint plan, warned before enabling holding torque and movement, then ran it with feedback monitoring.
+
+The gripper and wrist-roll steps completed. The run then stopped on the first wrist-flex step: measured 60.22°, target 59.52°, error 0.70°. The diagnostic reported peak drive 17.0%, peak phase current 46 mA, minimum voltage 7.20 V and faults 0x0. No stationary-joint drift was reported in this retry. The measured 3D view updated during the run and on failure. No later joint step was sent. The open midpoint and saved-rest return were not verified.
+
+A read-only Settings refresh confirmed wrist flex P24/I0/D32 and power-on/active output caps 100%/100%. Other settings read back as pan 24/0/32 · 100/100%, lift 24/1/32 · 30/30%, elbow 32/1/32 · 25/25%, roll 16/0/32 · 100/100%, gripper 16/0/32 · 50/50%. No motor settings, calibration or saved rest were changed in this retry.
+
+The user confirmed that the arm touched the bench or a support during this retry. Although the user also approved the proposed I1/25% wrist-flex comparison, that proposal was conditional on no contact. Root did not apply it: the obstructed result cannot establish a gain or torque deficiency.
+
+With the user's fresh support confirmation, root used Release torque. The UI verified all six motor holding torques off while USB remained connected. Root displayed the rendered Open rest reference and asked the user to position the supported arm away from the contact for a read-only check. Gains, caps, calibration and saved rest remain unchanged. The gain comparison was not run. Six-joint usable-range verification remains incomplete.
+
+Screenshot: `/tmp/so101-2026-12-01-wrist-flex-open-retry.png`.
+
+Torque-off positioning reference: `/tmp/so101-2026-12-01-clear-open-rest-reference.png`.
