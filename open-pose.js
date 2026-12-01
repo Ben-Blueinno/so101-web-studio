@@ -73,7 +73,7 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       active = {...copy(step), outcome: "pending", started_at: now()};
       report.steps.push(active);
       const [movement] = await arm.moveTogether({[step.joint]: step.raw_target}, step.expected_raw,
-        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, bench_step:step, bench_config:benchConfig, recovery_state:recoveryState});
+        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, stationary_reference: "reviewed_intermediate_pose", bench_step:step, bench_config:benchConfig, recovery_state:recoveryState});
       active.no_write = movement.no_write;
       active.command_start_raw = movement.command_start_raw;
       active.actual_command_units = movement.no_write ? 0 :

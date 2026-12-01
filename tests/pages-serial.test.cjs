@@ -482,7 +482,7 @@ test('stationary failures name all drifting motors and retain the decisive sampl
   }});
   await assert.rejects(run.arm.moveTogether(run.targets, run.expected,
     {tolerance: .5, hold_ms: 500, stationary_raw: run.expected}), error => {
-      assert.match(error.message, /stationary.*shoulder_lift.*wrist_flex/s);
+      assert.match(error.message, /stationary.*saved rest.*shoulder_lift.*wrist_flex/s);
       assert.match(error.message, /measured.*expected.*error.*tolerance/s);
       return true;
     });
@@ -493,6 +493,7 @@ test('stationary failures name all drifting motors and retain the decisive sampl
   assert.ok(decisive.stationary_errors.shoulder_lift > .5);
   assert.equal(decisive.stationary_tolerance, .5);
   assert.deepEqual(Array.from(snapshot.motion_failure.joints, entry => entry.joint), ['shoulder_lift', 'wrist_flex']);
+  assert.equal(snapshot.motion_failure.joints[0].reference, 'saved_rest');
   assert.equal(snapshot.motion_failure.joints[0].actual_raw, 2007);
   assert.equal(snapshot.motion_failure.joints[0].expected_raw, 2000);
   assert.equal(snapshot.motion_failure.joints[0].tolerance, .5);

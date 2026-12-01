@@ -26,6 +26,8 @@
   <symbol id="glyph-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
   <symbol id="glyph-save" viewBox="0 0 24 24"><path d="M5 3h12l4 4v14H3V3h2m3 0v6h8V3M7 21v-8h10v8"/></symbol>
   <symbol id="glyph-chevron" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="glyph-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+  <symbol id="glyph-unlock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 7.5-2m-3.5 9v3"/></symbol>
   <symbol id="glyph-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="glyph-code" viewBox="0 0 24 24"><path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 16"/></symbol>
   <symbol id="glyph-eye" viewBox="0 0 24 24"><path d="M2 12s3.6-6 10-6 10 6 10 6-3.6 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></symbol>
@@ -371,8 +373,8 @@ run_route(robot)</code></pre>
   </div>
   <div data-field="rest-actions" class="actions rest-actions" role="group" aria-label="Rest pose" hidden>
     <span>Rest pose</span>
-    <button data-field="hold-pose" type="button" class="icon-action" title="Hold the current supported pose" aria-label="Hold the current supported pose"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-check"/></svg></button>
-    <button data-field="release-torque" type="button" title="Turn off holding torque after supporting the arm" disabled>Release torque</button>
+    <button data-field="hold-pose" type="button" class="icon-action" title="Enable holding torque at the current supported pose" aria-label="Enable holding torque at the current supported pose"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-lock"/></svg></button>
+    <button data-field="release-torque" type="button" class="icon-action" title="Turn off holding torque after supporting the arm" aria-label="Release torque" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-unlock"/></svg></button>
     <button data-field="save-rest" type="button" class="icon-action" aria-label="Save current pose as rest" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-save"/></svg></button>
     <button data-field="return-rest" type="button" class="icon-action" aria-label="Return this arm to rest"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-reset"/></svg></button>
     <button data-field="stop-rest" class="stop labeled-action" hidden><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-stop"/></svg><span>Stop return to rest</span></button>
@@ -391,9 +393,9 @@ run_route(robot)</code></pre>
     </ol>
     <label class="verification-name">Arm name <input data-field="verification-name" maxlength="80" placeholder="e.g. Right bench arm" autocomplete="off"></label>
     <div class="actions verification-main-actions">
-      <button type="button" class="primary" data-field="verification-next">Connect USB</button>
+      <button type="button" class="primary labeled-action" data-field="verification-next">Connect USB</button>
       <button type="button" data-field="reach-open-pose" title="Preview and reach the captured calibration midpoint" disabled>Reach open pose</button>
-      <button type="button" data-field="verification-release-torque" title="Support this arm before turning off holding torque" disabled>Release torque</button>
+      <button type="button" class="icon-action" data-field="verification-release-torque" title="Support this arm before turning off holding torque" aria-label="Release torque" disabled><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-unlock"/></svg></button>
       <button type="button" class="danger" data-field="open-pose-stop" aria-label="Stop reaching open pose" hidden disabled>Stop</button>
       <button type="button" hidden data-field="verification-preview" aria-label="Preview movement test in 3D">Preview test</button>
       <button type="button" class="primary" data-field="verification-run" aria-label="Confirm and run supervised movement test" hidden disabled>Run test</button>
@@ -428,7 +430,7 @@ run_route(robot)</code></pre>
         <button type="button" data-field="verification-link-connect">USB connection</button>
         <button type="button" data-field="verification-link-calibration">Calibrate or restore</button>
         <button type="button" data-field="verification-link-tuning">Motor tuning</button>
-        <button type="button" data-field="verification-link-hold">Hold pose</button>
+        <button type="button" class="labeled-action" data-field="verification-link-hold" title="Open the holding torque control in Robot"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-lock"/></svg><span>Open hold control</span></button>
         <button type="button" data-field="verification-link-rest">Pose and rest</button>
       </div>
     </details>
@@ -540,7 +542,7 @@ run_route(robot)</code></pre>
   <div data-mode="dual"><ol><li>A is the right arm and B is the left. Play the shared starter or use the two-arm Codebook example.</li><li>Set up arm opens separate A and B cards. Follow Connect → Reach open pose → Save rest → Test for each arm, one at a time.</li><li>In Simulation, put A. and B. targets in one call to move both together. Preview and save the route, then select Prepare deployment to review both arms.</li></ol></div>
 </template>
 <template id="help-hardware">
-  <p>Support the arm before selecting Release torque. After all six motors verify torque off, you can position it gently by hand. Hold current pose enables holding again after confirmation.</p>
+  <p>Support the arm before selecting the unlock icon to release torque. After all six motors verify torque off, you can position it gently by hand. The lock icon enables holding again after confirmation.</p>
   <div data-mode="single"><ol><li>Secure A, connect motor power and USB, and close other apps using its port. Use desktop Chrome or Edge.</li><li>Select Connect USB on Arm A’s card and choose its adapter. For a new arm, use Calibration first.</li><li>Select Pose and rest. The crosshair reads the current pose; the save icon records it as rest; the reset icon returns to rest after a warning.</li><li>The disconnect icon releases the connection. Support A before confirming.</li></ol></div>
   <div data-mode="dual"><ol><li>Secure both arms and connect motor power and a USB data cable for each. Use desktop Chrome or Edge.</li><li>On Right arm · A, select Connect USB and choose A’s adapter. On Left arm · B, choose B’s other adapter.</li><li>The cards are stacked. Each Pose and rest button opens that arm’s own controls; both panels can stay open.</li><li>Use each crosshair to read pose, save icon to record rest, and reset icon to return to rest after a warning. Support the named arm before disconnecting.</li></ol></div>
 </template>
@@ -549,7 +551,7 @@ run_route(robot)</code></pre>
 <li><strong>Reach open pose.</strong> Watch the checked path, then compare the measured starting pose, jaw opening and flat tabletop mount with the arm. Cancel if they differ. One confirmation covers the whole route. Clear hands and supports during the 5-second holding countdown and watch each movement warning. Stop stays available.</li>
 <li><strong>Save rest.</strong> If all six joints already match, the model review is read-only. Use Hold current pose to enable stationary holding when needed. Save rest pose records the verified open position on your request. Choose rest pose opens an existing rest in Robot.</li>
 <li><strong>Test.</strong> Select the joints, then Preview test. Studio saves the options automatically and previews small, bounded moves. Run test shows one confirmation. Watch the warnings and live feedback; Stop remains available. Each excursion returns to saved rest before the next begins.</li>
-</ol><p><strong>Recovery under supervision.</strong> Near the tabletop, the nominal path lifts away in steps of at most 1° or 1 gripper percentage point. The full-buffer diagnostic can be negative during recovery. Ordinary moves require at least 10 mm of modeled clearance with the full buffer. The salmon-colored link is closest under that buffer. Encoders do not measure contact force. Keep this page visible and the computer awake during motion.</p><p>Test options specify the requested range. The report records checked limits and measured excursion endpoints separately. An unproved test step blocks the route before movement.</p><p>Support the arm before using Release torque to unlock its six joints. Holding is released only after confirmation and verified readback. Live midpoint alignment reads USB automatically while the connected arm’s Calibration card is visible and no other operation is running, including after holding and saving rest. Do not force joints against holding torque. Highlighted motors are outside ±0.5% of their calibrated travel from the posture captured during calibration. The six rows show actual ticks, target ticks and signed error. This is encoder alignment only; it does not verify bench clearance or enable torque. Hidden tabs, other operations and stale or failed reads clear the result. Test options contains wider limits and accuracy settings. Calibration and motor settings opens manual midpoint/range capture, file restore and tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
+</ol><p><strong>Recovery under supervision.</strong> Near the tabletop, the nominal path lifts away in steps of at most 1° or 1 gripper percentage point. The full-buffer diagnostic can be negative during recovery. Ordinary moves require at least 10 mm of modeled clearance with the full buffer. The salmon-colored link is closest under that buffer. Encoders do not measure contact force. Keep this page visible and the computer awake during motion.</p><p>Test options specify the requested range. The report records checked limits and measured excursion endpoints separately. An unproved test step blocks the route before movement.</p><p>Support the arm before using the unlock icon to release torque on its six joints. Holding is released only after confirmation and verified readback. Live midpoint alignment reads USB automatically while the connected arm’s Calibration card is visible and no other operation is running, including after holding and saving rest. Do not force joints against holding torque. Highlighted motors are outside ±0.5% of their calibrated travel from the posture captured during calibration. The six rows show actual ticks, target ticks and signed error. This is encoder alignment only; it does not verify bench clearance or enable torque. Hidden tabs, other operations and stale or failed reads clear the result. Test options contains wider limits and accuracy settings. Calibration and motor settings opens manual midpoint/range capture, file restore and tuning. Calibration still requires moving joints by hand; skip wrist roll when recording ranges. Results contains the measured report and its download button. Changed settings make previous results historical.</p></template>
 <template id="help-calibration">
   <p>If a measured joint is outside its calibrated range, Studio names the joint and offers Review calibration. This opens the arm’s calibration card; it does not start calibration or change limits. An invalid saved rest has a separate Review rest message.</p>
   <div data-mode="single"><ol><li>Support A and disconnect it in Robot before changing calibration. A’s calibration controls and file editor are grouped together.</li><li>For new calibration, choose Calibrate new and A’s adapter. Capture midpoint, gently move the joints through their usable range while skipping wrist roll, then Save range.</li><li>For an existing JSON, use Files → Import JSON, enter a name, and select the save icon. Files → Saved calibrations opens a saved copy with the eye icon.</li><li>Choose Files → Use for arm A, then Calibration actions → Restore saved calibration to write it to A.</li><li>Servo settings shows motor readback. Calibration file shows the browser’s assigned JSON. Return to Robot and connect A.</li></ol></div>
@@ -638,11 +640,11 @@ run_route(robot)</code></pre>
 <script src="bench-planner.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="bench-runtime.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="pages-compiler.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="pages-serial.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="pages-serial.js?v=2026.12.01-torque-icons"></script>
 <script src="arm-config.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="arm-verification.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="midpoint-reference.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="open-pose.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="open-pose.js?v=2026.12.01-torque-icons"></script>
 <script src="pages-arm.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
@@ -656,6 +658,6 @@ run_route(robot)</code></pre>
 <script src="studio-range-fault.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="studio-open-pose.js?v=2026.12.01-first-use-bench-r2"></script>
 <script src="studio-torque-release.js?v=2026.12.01-first-use-bench-r2"></script>
-<script src="studio-arm-verification.js?v=2026.12.01-first-use-bench-r2"></script>
+<script src="studio-arm-verification.js?v=2026.12.01-torque-icons"></script>
 <script src="studio.js?v=2026.12.01-first-use-bench-r2"></script>
 </html>

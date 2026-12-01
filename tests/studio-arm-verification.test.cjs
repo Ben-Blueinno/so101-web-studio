@@ -1,16 +1,16 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 function fixture(options={}){
- const nodes=new Map(), calls=[],frames=[],highlights=[],alignmentStates=[];let confirmed=true,atRest=true;
- const node=()=>({value:'',textContent:'',checked:true,disabled:false,children:[],attributes:{},append(...n){this.children.push(...n);},setAttribute(k,v){this.attributes[k]=v;},validity:{valid:true}});
+ const nodes=new Map(), calls=[],frames=[],highlights=[],alignmentStates=[];let confirmed=true,atRest=true,holding=options.holding??true;
+ const node=()=>({value:'',_textContent:'',get textContent(){return this._textContent;},set textContent(value){this._textContent=value;this.children=[];},checked:true,disabled:false,children:[],attributes:{},append(...n){this.children.push(...n);},setAttribute(k,v){this.attributes[k]=v;},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const settings={schema_version:1,joints,limits:Object.fromEntries(joints.map(j=>[j,[-3,3]])),amplitude:3,tolerance:.5,hold_ms:500,step_size:3,endpoint_inset:.5};
- const ctx=vm.createContext({createOpenPoseUI:()=>({active:()=>false,sync(){},invalidate(){},clearClearance(){}}),createMidpointReferenceUI:()=>({active:()=>false,sync(active){alignmentStates.push(active);}}),SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},SO101_MODEL:{},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
+ const ctx=vm.createContext({createOpenPoseUI:()=>({active:()=>false,sync(){},invalidate(){},clearClearance(){}}),createMidpointReferenceUI:()=>({active:()=>false,sync(active){alignmentStates.push(active);}}),SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node,createElementNS:node},SO101_MODEL:{},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
- const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};if(action==='verification-run'&&options.waitForRun)await options.waitForRun();return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding:true},arm:{at_rest:atRest,bench:{model_match:'confirmed'}}};};
+ const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};if(action==='verification-run'&&options.waitForRun)await options.waitForRun();return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding,at_open_reference:true},arm:{at_rest:atRest,bench:{model_match:'confirmed'}}};};
  const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
- return {get,ui,calls,frames,highlights,alignmentStates,setAtRest(value){atRest=value;},cancelConfirm:()=>confirmed=false};
+ return {get,ui,calls,frames,highlights,alignmentStates,setAtRest(value){atRest=value;},setHolding(value){holding=value;},cancelConfirm:()=>confirmed=false};
 }
 test('preview renders reviewed poses before backend preview completion and confirmation runs once',async()=>{
  const f=fixture();await f.ui.refresh();await f.get('verification-preview').onclick();assert.equal(f.frames.length,2);
@@ -70,4 +70,14 @@ test('the setup stepper stays on Test during a range excursion away from saved r
  finishRun();
  await running;
  assert.equal(stepDuringExcursion,'step');
+});
+
+test('the setup action shows a lock only while offering to enable holding torque',async()=>{
+ const f=fixture({holding:false});f.ui.sync(false,false,false);
+ assert.equal(f.get('verification-next').textContent,'Connect USB');assert.equal(f.get('verification-next').children.length,0);
+ await f.ui.refresh();f.ui.sync(false,true,false);
+ const button=f.get('verification-next');assert.equal(button.textContent,'Hold current pose');assert.match(button.attributes['aria-label'],/enable holding torque/i);
+ assert.equal(button.children.length,1);assert.equal(button.children[0].children[0].attributes.href,'#glyph-lock');
+ f.setHolding(true);await f.ui.refresh();f.ui.sync(false,true,false);
+ assert.equal(button.textContent,'Preview test');assert.equal(button.attributes['aria-label'],'Preview test');assert.equal(button.children.length,0);
 });
