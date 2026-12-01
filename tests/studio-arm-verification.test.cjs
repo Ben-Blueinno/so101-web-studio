@@ -24,6 +24,11 @@ test('cancelled confirmation sends no run; editing a criterion requires preview 
 test('disconnected setup disables prerequisites and shows clear next action',async()=>{
  const f=fixture();f.ui.sync(false,false);assert.equal(f.get('verification-save').disabled,true);assert.equal(f.get('verification-preview').disabled,true);assert.equal(f.get('verification-name').disabled,true);assert.match(f.get('verification-status').textContent,/connect/i);
 });
+test('verification links forward each destination without performing a hardware action',()=>{
+ const f=fixture();
+ for(const target of ['connect','calibration','tuning','hold','rest']) f.get('verification-link-'+target).onclick();
+ assert.deepEqual(f.calls,[['navigate','connect'],['navigate','calibration'],['navigate','tuning'],['navigate','hold'],['navigate','rest']]);
+});
 test('one next action connects first, then previews when preparation is complete',async()=>{
  const f=fixture();f.ui.sync(false,false);assert.equal(f.get('verification-next').textContent,'Connect USB');
  await f.get('verification-next').onclick();assert.ok(f.calls.some(c=>c[0]==='prepare'&&c[1]==='connect'));

@@ -113,3 +113,79 @@ test('only the selected accepted follower in visible Prepare can poll midpoint a
  assert.equal(f.views.A.alignment,false);assert.equal(f.views.B.alignment,true);
  f.get('setup').hidden=true;f.ui.sync();assert.equal(f.views.B.alignment,false);
 });
+
+for (const label of ["A", "B"]) {
+  for (const [target, stage, disclosureIndex, field] of [
+    ["hold", "connect", 2, "hold-pose"],
+    ["rest", "connect", 2, "read-pose"],
+    ["calibration", "calibrate", 1, "calibration-title"],
+    ["tuning", "prepare", 3, "tuning-read"],
+  ]) test(`${label} verification ${target} opens its destination before focus`, () => {
+    const f = workspace(), root = f.get("setup-arms").children[label === "A" ? 0 : 1];
+    const disclosure = root.children[disclosureIndex], destination = f.get(label + "-" + field);
+    let focused = false;
+    destination.focus = () => {
+      assert.equal(root.hidden, false);
+      assert.equal(disclosure.hidden, false);
+      assert.equal(disclosure.open, true);
+      if (target === "hold" || target === "rest") {
+        assert.equal(f.cards.get(label).controls.hidden, false);
+        assert.equal(f.get("component-controls-trigger-" + label).attributes["aria-expanded"], "true");
+      }
+      focused = true;
+    };
+    f.ui.navigateVerification(label, target);
+    assert.equal(f.ui.selected(), label);
+    assert.equal(f.get("setup-title").textContent, `${stage[0].toUpperCase() + stage.slice(1)} · Arm ${label}`);
+    assert.equal(focused, true);
+    assert.notEqual(f.get("setup-arms").children[label === "A" ? 1 : 0].children[disclosureIndex].open, true);
+  });
+}
+
+test("verification USB link focuses the visible setup action when available", () => {
+  const f = workspace();
+  f.ui.navigateVerification("B", "connect");
+  assert.equal(f.ui.selected(), "B");
+  assert.equal(f.get("setup-title").textContent, "Connect · Arm B");
+  assert.equal(f.get("setup-next").focused, true);
+});
+
+test("verification navigation does nothing while motion is locked", () => {
+  const f = workspace();
+  f.ctx.setupMotion = {kind:"test", label:"A"};
+  f.ui.navigateVerification("B", "hold");
+  assert.equal(f.ui.selected(), "A");
+  assert.notEqual(f.get("setup-arms").children[1].children[2].open, true);
+  assert.deepEqual(f.calls, []);
+});
+
+for (const label of ["A", "B"]) {
+  for (const [target, index, field] of [
+    ["hold", 2, "hold-pose"], ["rest", 2, "read-pose"], ["tuning", 3, "tuning-read"],
+  ]) test(`${label} verification ${target} focuses the disclosure when its control is disabled`, () => {
+    const f = workspace(), disclosure = f.get("setup-arms").children[label === "A" ? 0 : 1].children[index];
+    const control = f.get(label + "-" + field), summary = disclosure.children[0];
+    control.disabled = true;
+    control.focus = () => assert.fail("disabled control must not receive focus");
+    summary.focus = () => { assert.equal(disclosure.open, true); summary.focused = true; };
+    f.ui.navigateVerification(label, target);
+    assert.equal(summary.focused, true);
+  });
+}
+
+test("disabled return-to-rest control focuses its maintenance disclosure", () => {
+  const f = workspace(), disclosure = f.get("setup-arms").children[0].children[2];
+  f.get("A-return-rest").disabled = true;
+  f.get("A-return-rest").focus = () => assert.fail("disabled control must not receive focus");
+  f.ui.openMaintenance("A", "rest");
+  assert.equal(disclosure.open, true);
+  assert.equal(disclosure.children[0].focused, true);
+});
+
+test("verification USB link focuses the heading when the setup action is disabled", () => {
+  const f = workspace();
+  f.get("B-connect-usb").disabled = true;
+  f.ui.navigateVerification("B", "connect");
+  assert.equal(f.get("setup-next").disabled, true);
+  assert.equal(f.get("setup-title").focused, true);
+});

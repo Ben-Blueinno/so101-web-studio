@@ -50,12 +50,27 @@ function createStudioSetupWorkflow() {
     const item = arms.get(label);
     if (part === "tuning") {
       item.tuning.open = true;
-      get(label + "-tuning-read").focus();
+      const target = get(label + "-tuning-read");
+      (target.disabled ? item.tuning.children[0] : target).focus();
     } else {
       item.maintenance.open = true;
       item.card.controls.hidden = false;
       get("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
-      get(label + "-" + (part === "rest" ? "return-rest" : part === "hold" ? "hold-pose" : "read-pose")).focus();
+      const target = get(label + "-" + (part === "rest" ? "return-rest" : part === "hold" ? "hold-pose" : "read-pose"));
+      (target.disabled ? item.maintenance.children[0] : target).focus();
+    }
+  }
+  function navigateVerification(label, target) {
+    if (locked() || !arms.has(label) || (label === "B" && activeMode !== "dual")) return;
+    const stage = target === "calibration" ? "calibrate" : target === "tuning" ? "prepare" : "connect";
+    visit(stage, label, false);
+    if (target === "calibration") {
+      arms.get(label).cal.open = true;
+      get(label + "-calibration-title").focus();
+    } else if (target === "connect") {
+      (primary.disabled ? title : primary).focus();
+    } else {
+      openMaintenance(label, target === "rest" ? "pose" : target);
     }
   }
   function updateDock(owner) {
@@ -205,7 +220,7 @@ function createStudioSetupWorkflow() {
     }
   }
   return {
-    sync, observe, visit, openMaintenance, locked,
+    sync, observe, visit, openMaintenance, navigateVerification, locked,
     failedConnection(label, error) { const item = arms.get(label); item.session.failedConnection(error); item.cal.open = item.session.stage === "calibrate"; sync(); },
     calibrated(label) { const item = arms.get(label); item.session.reconnect = true; item.session.message = ""; sync(); },
     retry(label) { arms.get(label).session.message = ""; sync(); },
