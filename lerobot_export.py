@@ -366,9 +366,24 @@ def validate_verification_report(report):
     failed = None
     for index, step in enumerate(steps):
         planned = plan["steps"][index]
-        if not isinstance(step, dict) or not integer(step.get("index")) or step["index"] != index or any(type(step.get(k)) is not type(v) or step.get(k) != v for k, v in planned.items()) or step.get("outcome") not in ("completed", "failed") or not pose(step.get("expected_raw")) or not pose(step.get("measured_raw")) or not isinstance(step.get("errors"), dict) or not all(finite(step["errors"].get(j)) and step["errors"][j] >= 0 for j in names) or not finite(step.get("started_at")) or not finite(step.get("ended_at")) or not start <= step["started_at"] <= step["ended_at"] <= end or not isinstance(step.get("snapshot"), dict):
+        partial = isinstance(step, dict) and step.get("measurement_source") == "incomplete_scan"
+        measured_joints = names
+        if partial:
+            failure = step.get("snapshot", {}).get("motion_failure") if isinstance(step.get("snapshot"), dict) else None
+            raw = step.get("measured_raw")
+            if (step.get("outcome") != "failed" or not isinstance(failure, dict) or
+                    failure.get("measurement_source") != "incomplete_scan" or not isinstance(raw, dict) or
+                    raw != failure.get("actual_raw") or not isinstance(step.get("errors"), dict) or
+                    raw.keys() != step["errors"].keys() or not isinstance(failure.get("feedback"), dict)):
+                fail()
+            for joint, value in raw.items():
+                packet = failure["feedback"].get(joint)
+                if joint not in names or not integer(value) or not 0 <= value <= 65535 or not isinstance(packet, dict) or packet.get("position_raw") != value:
+                    fail()
+            measured_joints = raw.keys()
+        if not isinstance(step, dict) or not integer(step.get("index")) or step["index"] != index or any(type(step.get(k)) is not type(v) or step.get(k) != v for k, v in planned.items()) or step.get("outcome") not in ("completed", "failed") or not pose(step.get("expected_raw")) or (not partial and not pose(step.get("measured_raw"))) or not isinstance(step.get("errors"), dict) or not all(finite(step["errors"].get(j)) and step["errors"][j] >= 0 for j in measured_joints) or not finite(step.get("started_at")) or not finite(step.get("ended_at")) or not start <= step["started_at"] <= step["ended_at"] <= end or not isinstance(step.get("snapshot"), dict):
             fail()
-        for joint in names:
+        for joint in measured_joints:
             target = step["raw_target"] if joint == step["joint"] else config["rest_raw"][joint]
             error = abs(step["measured_raw"][joint] - target) * geometry(joint)[0]
             if abs(step["errors"][joint] - error) > 1e-8 or (step["outcome"] == "completed" and error > settings["tolerance"] + 1e-8):
@@ -386,6 +401,24 @@ def validate_verification_report(report):
             if failed is not None or index != len(steps) - 1 or not isinstance(step.get("error"), str):
                 fail()
             failed = index
+    for field, evidence, measured in (("bench_usable_limits_raw", expected_steps, False),
+                                      ("physically_verified_limits_raw", steps, True)):
+        if field not in report:
+            continue
+        bounds = {}
+        for step in evidence:
+            if measured and (step["outcome"] != "completed" or step["phase"] != "excursion"):
+                continue
+            joint = step["joint"]
+            raw = step["measured_raw"][joint] if measured else step["raw_target"]
+            lo, hi = bounds.get(joint, (config["rest_raw"][joint],) * 2)
+            bounds[joint] = [min(lo, raw), max(hi, raw)]
+        if report[field] != bounds:
+            fail()
+        for joint, values in report[field].items():
+            cal = config["calibration"][joint]
+            if not all(integer(v) and cal["range_min"] <= v <= cal["range_max"] for v in values):
+                fail()
     if "failed_step" not in report or "final_pose" not in report or report.get("failed_step") != failed or (failed is not None and not integer(report.get("failed_step"))):
         fail()
     if report.get("final_pose") is None:

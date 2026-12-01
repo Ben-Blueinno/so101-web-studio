@@ -11,16 +11,24 @@ function setup(start, options = {}) {
   let now = 0, torque = 0;
   const advance = ms => { now += ms; };
   const writes = [], goals = {...start}, registers = structuredClone(fixture.motors);
-  const bus = {feedback:{}, async calibration(){return structuredClone(fixture.calibration);},
+  const bus = {feedback:{}, async calibration(checkpoint){
+    if (options.rtt) for (const joint of joints) {
+      advance(3 * options.rtt);
+      if (checkpoint) await checkpoint();
+    }
+    return structuredClone(fixture.calibration);
+  },
     async positions(){
+      advance(6 * (options.rtt ?? 0));
       const pose = {...goals};
       options.sample?.(pose, writes, now, advance);
-      for (const j of joints) this.feedback[j] = {sampled_at:now, position_raw:pose[j], status:0,
+      for (const j of joints) this.feedback[j] = {sampled_at:now-(5-joints.indexOf(j))*(options.rtt ?? 0), position_raw:pose[j], status:0,
         drive_pct:10,current_mA:120,voltage:7.4,temperature:32};
       options.feedback?.(this.feedback, writes);
       return pose;
     }, async read(id, reg){
-      options.read?.(reg, writes);
+      advance(options.rtt ?? 0);
+      options.read?.(reg, writes, advance);
       const j = joints[id-1], m = registers[j];
       if (reg === 21) return [m.p,m.d,m.i];
       if (reg === 55) return [1];
@@ -34,8 +42,8 @@ function setup(start, options = {}) {
       options.write?.(reg,values,registers,now);
     },async close(){}};
   const ctx = vm.createContext({atob,TextEncoder,crypto,structuredClone,performance:{now:()=>now},Date:{now:()=>now},
-    setTimeout:(cb,ms)=>{advance(options.delay?.(ms, writes) ?? ms);cb();},localStorage:{getItem:()=>null,setItem(){}},
-    navigator:{serial:{requestPort:async()=>({getInfo:()=>({usbVendorId:1}),connected:true})}},bus});
+    setTimeout:(cb,ms)=>{advance(options.delay?.(ms, writes) ?? ms);cb();},localStorage:options.storage ?? {getItem:()=>null,setItem(){}},
+    navigator:{locks:{request:async(_key,commit)=>commit()},serial:{requestPort:async()=>({getInfo:()=>({usbVendorId:1}),connected:true})}},bus});
   require("./bench-usb-harness.cjs").loadBench(ctx);
   vm.runInContext(fs.readFileSync(path.join(__dirname,"..","so101-viewer.js"),"utf8"),ctx);
   for (const file of [
@@ -437,4 +445,193 @@ test("a skipped different axis keeps its own reversal guard while the issued goa
   await assert.rejects(move("wrist_roll",start.wrist_roll+1,{...start,elbow_flex:start.elbow_flex-5}), /wrist_roll.*revers/i);
   assert.equal(f.writes.filter(w => displacement(w.reg,w.values)).length, 2);
   assert.ok(f.writes.filter(w => displacement(w.reg,w.values)).every(w => Object.hasOwn(w.values,"elbow_flex")));
+});
+
+for (const blackout of [false, true]) test("11 ms recovery preflight " + (blackout ? "halts on a real blackout" : "keeps observing the held goal"), async () => {
+  let injected = false;
+  const f = setup(fixture.poses.reported_bench_contact, {rtt:11, read(reg,writes,advance) {
+    if (blackout && !injected && reg === 21 && writes.some(w => displacement(w.reg,w.values))) {
+      advance(510);
+      injected = true;
+    }
+  }});
+  await f.connect();
+  const p = await f.request("open-pose-prepare");
+  const {report} = await f.run(p);
+  if (blackout) {
+    assert.ok(injected);
+    assert.equal(report.outcome, "failed");
+    assert.match(report.error, /feedback gap/);
+    assert.deepEqual(f.writes.filter(w => displacement(w.reg,w.values)).map(w=>w.values.elbow_flex), [2469,2469]);
+  } else {
+    assert.equal(report.outcome, "completed", report.error);
+    assert.equal(report.steps.length, p.plan.total_count);
+  }
+});
+
+test("faulting encoder packet and abort hold retain distinct measurements", async () => {
+  const f = setup(fixture.poses.reported_bench_contact);
+  await f.connect();
+  const p = await f.request("open-pose-prepare");
+  const read = f.bus.read.bind(f.bus);
+  let injected = false;
+  f.bus.read = async (id,reg,count) => {
+    if (reg !== 56) return read(id,reg,count);
+    const joint = joints[id-1], data = Array(15).fill(0);
+    let raw = f.goals[joint];
+    if (!injected && joint === "elbow_flex" && f.writes.some(w=>displacement(w.reg,w.values))) {
+      injected = true;
+      raw = 2467;
+      data[9] = 32;
+    }
+    data[0]=raw&255; data[1]=raw>>8; data[6]=74; data[7]=32;
+    return data;
+  };
+  f.bus.positions = vm.runInContext("ServoSerial.prototype.positions", f.ctx);
+  const {report} = await f.run(p);
+  assert.equal(report.outcome, "failed");
+  const failure = report.final_snapshot.motion_failure;
+  assert.equal(failure.actual_raw.elbow_flex,2467);
+  assert.deepEqual(Object.keys(failure.actual_raw),joints.slice(0,3));
+  assert.deepEqual(Object.keys(failure.feedback),joints.slice(0,3));
+  assert.equal(failure.feedback.elbow_flex.status,32);
+  assert.equal(failure.bench,undefined);
+  assert.equal(failure.last_complete_scan.actual_raw.elbow_flex,2474);
+  assert.ok(Number.isFinite(failure.last_complete_scan.read_at));
+  assert.equal(report.steps[0].measured_raw.elbow_flex,2467);
+  assert.equal(failure.abort_hold_raw.elbow_flex,2469);
+  assert.equal(report.final_pose.elbow_flex,2469);
+});
+
+async function prepareElbowRange(f) {
+  await f.connect();
+  await f.run(await f.request("open-pose-prepare"));
+  await f.request("hold-pose",{confirmed:true});
+  await f.request("save-rest");
+  const {settings} = await f.request("verification-save",{name:"Arm A"});
+  settings.joints = ["elbow_flex"];
+  await f.request("verification-save",{settings});
+  const p = await f.request("verification-prepare");
+  await f.request("verification-previewed",{token:p.token});
+  return {settings, count:p.plan.total_count, run:()=>f.request("verification-run",{token:p.token,confirmed:true})};
+}
+
+test("last independent rest check invalidates current range verification and exports the drift",async()=>{
+  const f=setup(home);
+  const range=await prepareElbowRange(f);
+  const positions=f.bus.positions.bind(f.bus);
+  let lastReads=0;
+  f.bus.positions=async(...args)=>{
+    const raw=await positions(...args);
+    if(f.writes.filter(w=>displacement(w.reg,w.values)).length===range.count && ++lastReads===13) {
+      raw.shoulder_pan+=15;
+      f.bus.feedback.shoulder_pan.position_raw=raw.shoulder_pan;
+    }
+    return raw;
+  };
+  const result=await range.run();
+  assert.equal(result.report.final_pose.shoulder_pan,2062);
+  assert.equal(result.report.outcome,"failed");
+  assert.equal(result.current,false);
+  assert.equal(result.report.at_rest,false);
+  assert.equal(result.report.steps.filter(s=>s.outcome==="completed").length,range.count);
+  const saved=await f.request("export-configurations");
+  assert.equal(saved.configurations.A.verification.report.error,result.report.error);
+});
+
+test("stale tab editing preferences retains the newer durable range report", async () => {
+  const entries=new Map();
+  const storage={getItem:k=>entries.get(k),setItem:(k,v)=>entries.set(k,v)};
+  const seed=setup(home,{storage});
+  await seed.connect(); await seed.request("save-rest"); await seed.request("disconnect");
+  const author=setup(home,{storage}), stale=setup(home,{storage});
+  const range=await prepareElbowRange(author);
+  const {report}=await range.run();
+  assert.equal(report.outcome,"completed");
+  const modified=structuredClone(report);
+  modified.physically_verified_limits_raw.elbow_flex[0]++;
+  author.ctx.modified=modified;
+  assert.throws(()=>vm.runInContext("validateVerificationReport(modified)", author.ctx), /evidence/);
+  const python=require("node:child_process").spawnSync("python3",["-c",
+    "import json, sys; from lerobot_export import validate_verification_report; validate_verification_report(json.load(sys.stdin))"],
+    {cwd:path.join(__dirname,".."),input:JSON.stringify(modified),encoding:"utf8"});
+  assert.equal(python.status,1);
+  assert.match(python.stderr,/Invalid verification report evidence/);
+  await author.request("disconnect");
+  await stale.connect();
+  const updated=await stale.request("verification-save",{name:"Lab arm",settings:range.settings});
+  assert.equal(updated.report?.ended_at,report.ended_at);
+  const durable=JSON.parse([...entries.values()][0]).verifications.A;
+  assert.deepEqual(durable.report,structuredClone(report));
+  assert.equal(durable.name,"Lab arm");
+});
+
+test("a competing durable report survives a stale run commit, with the new result available for export", async()=>{
+  const entries=new Map();
+  const storage={getItem:k=>entries.get(k),setItem:(k,v)=>entries.set(k,v)};
+  const f=setup(home,{storage});
+  const range=await prepareElbowRange(f);
+  const key="so101-web-studio:usb-setup:v1";
+  const durable=JSON.parse(storage.getItem(key));
+  const other=require("./fixtures/verification-report.json");
+  Object.assign(durable.verifications.A,{report:other,name:"Other tab"});
+  storage.setItem(key,JSON.stringify(durable));
+  const result=await range.run();
+  assert.equal(JSON.parse(storage.getItem(key)).verifications.A.report.started_at,other.started_at);
+  assert.match(result.persistence_error,/another tab/i);
+  assert.equal(result.current,false);
+  assert.equal((await f.request("export-configurations")).configurations.A.verification.report.outcome,"completed");
+});
+
+test("range fault preserves the incomplete scan across JS and Python historical export", async()=>{
+  const f=setup(home);
+  const range=await prepareElbowRange(f);
+  let injected=false;
+  const read=f.bus.read.bind(f.bus);
+  f.bus.read=async(id,reg,count)=>{
+    if(reg!==56) return read(id,reg,count);
+    const joint=joints[id-1], bytes=Array(15).fill(0);
+    let raw=f.goals[joint];
+    if(!injected && joint==="elbow_flex" && f.writes.some(w=>displacement(w.reg,w.values))){
+      injected=true; raw+=2; bytes[9]=32;
+    }
+    bytes[0]=raw&255; bytes[1]=raw>>8; bytes[6]=74; bytes[7]=32;
+    return bytes;
+  };
+  f.bus.positions=vm.runInContext("ServoSerial.prototype.positions",f.ctx);
+  const {report}=await range.run();
+  const step=report.steps[0];
+  assert.equal(report.outcome,"failed");
+  assert.deepEqual(Object.keys(step.measured_raw),joints.slice(0,3));
+  assert.equal(step.measured_raw.elbow_flex,step.raw_target+2);
+  assert.equal(step.snapshot.motion_failure.abort_hold_raw.elbow_flex,step.raw_target);
+  assert.equal(step.measurement_source,"incomplete_scan");
+  const bundle=await f.request("export-configurations");
+  const python=require("node:child_process").spawnSync("python3",["-c",
+    "import json, sys; from lerobot_export import validate_configs; validate_configs(json.load(sys.stdin))"],
+    {cwd:path.join(__dirname,".."),input:JSON.stringify(bundle.configurations),encoding:"utf8"});
+  assert.equal(python.status,0,python.stderr);
+});
+
+test("a transient reversal inside a tuning batch aborts before further config reads or motion",async()=>{
+  let tuning=false, injected=false, laterTuningReads=0;
+  const f=setup(fixture.poses.reported_bench_contact,{rtt:11,
+    read(reg,writes){
+      if(reg===21 && writes.some(w=>displacement(w.reg,w.values))) {
+        tuning=true;
+        if(injected) laterTuningReads++;
+      }
+    },
+    sample(raw,writes){
+      if(!injected && writes.some(w=>displacement(w.reg,w.values))) raw.elbow_flex=2464;
+      if(tuning && !injected){ raw.elbow_flex=2473; injected=true; }
+    }
+  });
+  await f.connect();
+  const {report}=await f.run(await f.request("open-pose-prepare"));
+  assert.equal(report.outcome,"failed");
+  assert.match(report.error,/reversed/);
+  assert.equal(report.final_snapshot.motion_failure.actual_raw.elbow_flex,2473);
+  assert.equal(laterTuningReads,0);
+  assert.deepEqual(f.writes.filter(w=>displacement(w.reg,w.values)).map(w=>w.values.elbow_flex),[2469,2469]);
 });

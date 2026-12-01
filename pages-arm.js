@@ -228,10 +228,31 @@ const hostedArm = (() => {
     openRun = undefined;
     return openPoseStatus(label);
   }
-  async function persistVerification(label, entry) {
-    delete entry.persistence_error;
-    try { await save(setup => { setup.verifications[label] = entry; }); }
-    catch { entry.persistence_error = "Report retained in this session only: browser storage is full or unavailable. Export JSON before closing."; }
+  async function persistVerification(label, entry, changes, previousReport) {
+    const pendingError = entry.persistence_error;
+    let reportConflict = false;
+    try {
+      const committed = await save(setup => {
+        const latest = setup.verifications[label] ?? {};
+        if (changes.report && JSON.stringify(latest.report) !== JSON.stringify(previousReport)) {
+          reportConflict = true;
+          throw new Error("The stored verification report changed in another tab.");
+        }
+        const merged = {name:entry.name, settings:entry.settings, ...latest, ...changes};
+        setup.verifications[label] = merged;
+        return merged;
+      });
+      if (!changes.report && pendingError && JSON.stringify(entry.report) !== JSON.stringify(committed.report)) {
+        stored.verifications[label] = {...committed, report:entry.report, persistence_error:pendingError};
+      } else {
+        stored.verifications[label] = committed;
+      }
+    } catch {
+      if (reportConflict) delete verifiedSession[label];
+      entry.persistence_error = reportConflict
+        ? "Another tab changed the stored report. This result is available in this session. Export JSON before closing."
+        : "Report retained in this session only: browser storage is full or unavailable. Export JSON before closing.";
+    }
   }
   async function verificationAction(action, data) {
     const epoch = stopRevision;
@@ -247,7 +268,10 @@ const hostedArm = (() => {
       entry.settings = validateVerificationSettings(data.settings ?? entry.settings ?? defaultVerificationSettings(config), config);
       verificationOffer = undefined;
       delete verifiedSession[label];
-      await persistVerification(label, entry);
+      await persistVerification(label, entry, {
+        ...(data.name !== undefined ? {name:entry.name} : {}),
+        ...(data.settings !== undefined ? {settings:entry.settings} : {}),
+      });
       return verificationStatus(label);
     }
     if (replay || calibrationSession) throw new Error("Finish the active route or calibration before testing.");
@@ -267,14 +291,13 @@ const hostedArm = (() => {
         throw new Error("The arm is away from saved rest. In Robot, review a separate bounded return-to-rest recovery first.");
       }
       const plan = buildVerificationPlan(config, criteria), token = crypto.randomUUID();
-      const benchUsable = {}, cursor = {...config.rest_raw};
+      const cursor = {...config.rest_raw};
       for (const [i,step] of plan.steps.entries()) {
         try { arm.bench.checkEdge(cursor,{[step.joint]:step.raw_target}); }
         catch (error) { throw new Error("Range step " + (i+1) + ": " + error.message, {cause:error}); }
         cursor[step.joint] = step.raw_target;
-        const range = benchUsable[step.joint] ?? [config.rest_raw[step.joint],config.rest_raw[step.joint]];
-        benchUsable[step.joint] = [Math.min(range[0],step.raw_target), Math.max(range[1],step.raw_target)];
       }
+      const benchUsable = verificationEndpointBounds(plan.steps, config.rest_raw);
       if (stopRevision !== epoch) throw new Error("Range preview stopped.");
       verificationOffer = {token, label, fingerprint, benchUsable, benchConfig:arm.bench.configIdentity(actual), criteria: JSON.stringify(criteria), revision: verificationRevisions[label] ?? 0, config, plan, previewed: false};
       preview = offer = undefined;
@@ -303,18 +326,15 @@ const hostedArm = (() => {
         onWarning: step => { run.warning = step; },
         onProgress: (step, index) => { run.warning = undefined; run.progress = {completed: index + 1, total: reviewed.plan.total_count, step}; }});
       report.bench_usable_limits_raw = detached(reviewed.benchUsable);
-      report.physically_verified_limits_raw = {};
-      for (const step of report.steps.filter(s=>s.outcome==="completed" && s.phase==="excursion")) {
-        const j=step.joint, range=report.physically_verified_limits_raw[j] ?? [config.rest_raw[j],config.rest_raw[j]];
-        report.physically_verified_limits_raw[j] = [Math.min(range[0],step.measured_raw[j]),Math.max(range[1],step.measured_raw[j])];
-      }
+      report.physically_verified_limits_raw = verificationEndpointBounds(report.steps, config.rest_raw, true);
       report.physical_arm_name = entry.name;
       report.configuration_fingerprint = fingerprint;
       compactVerificationReport(report);
       entry.settings = criteria;
+      const previousReport = entry.report;
       entry.report = report;
       if (report.outcome === "completed") verifiedSession[label] = JSON.stringify([fingerprint, criteria, verificationRevisions[label] ?? 0]);
-      await persistVerification(label, entry);
+      await persistVerification(label, entry, {report}, previousReport);
       return verificationStatus(label);
     } finally { verificationRun = undefined; }
   }

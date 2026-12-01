@@ -114,3 +114,13 @@ test('failed final encoder read removes the stale point estimate and closest lin
   assert.equal(details.final_raw,null);
   assert.equal(details.final_read_error,'serial read failed');
 });
+
+test("incomplete fault scan distinguishes unavailable fault clearance and later final sample",async()=>{
+  const f=fixture();
+  f.result.report={outcome:"failed",error:"status 0x20",final_pose:{elbow_flex:2469},final_read_at:200,
+    final_snapshot:{motion_failure:{measurement_source:"incomplete_scan",actual_raw:{elbow_flex:2467}}},steps:[]};
+  await f.get("reach-open-pose").onclick();
+  const details=JSON.parse(f.get("verification-feedback").textContent);
+  assert.match(details.fault_clearance,/unavailable.*incomplete/i);
+  assert.equal(details.final_read_at,200);
+});

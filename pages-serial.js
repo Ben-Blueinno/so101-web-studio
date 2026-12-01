@@ -105,7 +105,7 @@ class ServoSerial {
     await this.port.close();
   }
 
-  async calibrationRegisters() {
+  async calibrationRegisters(checkpoint) {
     const calibration = {};
     for (const [joint, id] of Object.entries(SERVO_ID)) {
       if (word(await this.read(id, SERIAL_REG.model, 2)) !== 777) {
@@ -117,12 +117,13 @@ class ServoSerial {
       const offset = word(config);
       calibration[joint] = {id, mode: config[2], homing_offset: (offset & 2048 ? -1 : 1) * (offset & 2047),
                             range_min, range_max};
+      if (checkpoint) await checkpoint();
     }
     return calibration;
   }
 
-  async calibration() {
-    const registers = await this.calibrationRegisters();
+  async calibration(checkpoint) {
+    const registers = await this.calibrationRegisters(checkpoint);
     return Object.fromEntries(SERIAL_JOINTS.map(joint => {
       const {id, mode, homing_offset, range_min, range_max} = registers[joint];
       if (mode !== 0 || range_max > 4095 || range_max - range_min < 20 ||
@@ -182,20 +183,31 @@ class ServoSerial {
   }
 
   async positions({allowFaults = false} = {}) {
-    const pose = {};
-    this.feedback ??= {};
-    for (const [joint, id] of Object.entries(SERVO_ID)) {
-      // Registers 56..70 contain position, drive duty, voltage, faults and current.
-      const data = await this.read(id, SERIAL_REG.position, 15);
-      const position = word(data), load = word(data, 4);
-      this.feedback[joint] = {sampled_at: performance.now(), position_raw: position, speed_raw: word(data, 2),
-        drive_pct: (load & 1023) / 10, drive_direction: load & 1024 ? -1 : 1,
-        voltage: data[6] / 10, temperature: data[7], status: data[9],
-        moving: data[10], current_raw: word(data, 13), current_mA: word(data, 13) * 6.5};
-      if (data[9] && !allowFaults) throw new Error(`${JOINTS[joint]} reported status 0x${data[9].toString(16)}.`);
-      if (position > 4095) throw new Error(`${JOINTS[joint]} returned an invalid position.`);
-      pose[joint] = position;
+    const pose = {}, packets = {}, startedAt = performance.now();
+    try {
+      for (const [joint, id] of Object.entries(SERVO_ID)) {
+        // Registers 56..70 contain position, drive duty, voltage, faults and current.
+        const data = await this.read(id, SERIAL_REG.position, 15);
+        const position = word(data), load = word(data, 4);
+        packets[joint] = {sampled_at: performance.now(), position_raw: position, speed_raw: word(data, 2),
+          drive_pct: (load & 1023) / 10, drive_direction: load & 1024 ? -1 : 1,
+          voltage: data[6] / 10, temperature: data[7], status: data[9],
+          moving: data[10], current_raw: word(data, 13), current_mA: word(data, 13) * 6.5};
+        pose[joint] = position;
+        if (data[9] && !allowFaults) throw new Error(`${JOINTS[joint]} reported status 0x${data[9].toString(16)}.`);
+        if (position > 4095) throw new Error(`${JOINTS[joint]} returned an invalid position.`);
+      }
+    } catch (error) {
+      // Keep only packets received during this scan, including the faulting motor.
+      this.feedback = packets;
+      this.poseScanIncomplete = true;
+      error.incomplete_scan = {started_at:startedAt, read_at:performance.now(), actual_raw:pose, feedback:packets};
+      throw error;
     }
+    this.feedback = packets;
+    this.poseScanIncomplete = false;
+    this.lastCompleteScan = {started_at:startedAt, read_at:performance.now(), actual_raw:{...pose},
+      sampled_at:Object.fromEntries(Object.entries(packets).map(([joint, packet]) => [joint, packet.sampled_at]))};
     return pose;
   }
 }
@@ -254,7 +266,8 @@ class BrowserFollower {
   }
 
   snapshot() {
-    return {label: this.label, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
+    return {label: this.label, pose_source:this.bus.poseScanIncomplete ? "last_complete_scan" : "complete_scan",
+      pose_read_at:this.bus.lastCompleteScan?.read_at, holding: this.holding, hold_unverified: Boolean(this.holdUnverified),
       pose: Object.fromEntries(SERIAL_JOINTS.map(joint => [joint + ".pos", this.units(joint, this.current[joint])])),
       bench: this.bench.status(this.current), model_pose: this.model(this.current), preview_start: this.model(this.initial),
       range_fault: this.rangeFault ?? null, torque_released: Boolean(this.torqueReleased), torque_state: this.torqueState ?? "unknown", pose_read_error: this.poseReadError, at_rest: this.atRest(), feedback: this.bus.feedback ?? {}, motion_summary: this.motionSummary ?? {}, motion_trace: this.motionTrace ?? [], motion_goals: this.motionGoals ?? {}, motion_failure: this.motionFailure};
@@ -275,10 +288,11 @@ class BrowserFollower {
     }
   }
 
-  driveFailureDetails(targets) {
+  driveFailureDetails(targets, actual = this.current) {
     return Object.entries(targets).map(([joint, raw]) => {
       const unit = joint === "gripper" ? "%" : "°";
-      const measured = this.units(joint, this.current[joint]), target = this.units(joint, raw);
+      if (!Object.hasOwn(actual, joint)) return `${JOINTS[joint]} target ${raw} ticks, no encoder packet in the failed scan`;
+      const measured = this.units(joint, actual[joint]), target = this.units(joint, raw);
       const summary = this.motionSummary[joint];
       const position = `${JOINTS[joint]} measured ${measured.toFixed(2)}${unit}, target ${target.toFixed(2)}${unit}, error ${Math.abs(measured - target).toFixed(2)}${unit}`;
       return summary ? `${position}; peak drive ${summary.peak_drive_pct.toFixed(1)}%, peak phase current ${summary.peak_current_mA.toFixed(0)}mA, min voltage ${summary.min_voltage.toFixed(2)}V, faults 0x${summary.faults.toString(16)}` : position;
@@ -311,11 +325,21 @@ class BrowserFollower {
     }
   }
 
-  async benchPrewrite(identity, check, {holding = false} = {}) {
-    await this.bench.checkConfig(identity);
+  async benchPrewrite(identity, check, {holding = false, watch} = {}) {
+    // Bound configuration batches while the previous recovery goal is live.
+    // Only a newly acquired six-packet scan advances its watchdog.
+    const checkpoint = watch && (async () => {
+      if (this.stopped) throw new Error("Movement stopped before the next servo write.");
+      if (performance.now() - watch.window.last_read_at >= 100) {
+        this.current = await this.bus.positions();
+        watch.observe(this.current);
+      }
+    });
+    await this.bench.checkConfig(identity, true, checkpoint);
     if (holding) for (const j of SERIAL_JOINTS) {
       if ((await this.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0] !== 1)
         throw new Error(j + ": torque hold was lost. Review the arm.");
+      if (checkpoint) await checkpoint();
     }
     this.current = await this.bus.positions();
     if (this.stopped) throw new Error("Movement stopped before the next servo write.");
@@ -378,8 +402,17 @@ class BrowserFollower {
   }
 
   recordMotionFailure(error, targets) {
-    this.motionFailure ??= {code:"MOTION_CHECK_FAILED", reason:String(error.message), actual_raw:{...this.current},
-      targets_raw:{...targets}, bench:this.bench.status(this.current), feedback:JSON.parse(JSON.stringify(this.bus.feedback ?? {}))};
+    if (this.motionFailure?.actual_raw) return;
+    const partial = error.incomplete_scan;
+    const previous = partial && this.bus.lastCompleteScan;
+    this.motionFailure = {...this.motionFailure, code:this.motionFailure?.code ?? "MOTION_CHECK_FAILED",
+      reason:String(error.message), targets_raw:{...targets},
+      actual_raw:{...(partial ? partial.actual_raw : this.current)},
+      measurement_source:partial ? "incomplete_scan" : "complete_scan",
+      feedback:JSON.parse(JSON.stringify(partial ? partial.feedback : this.bus.feedback ?? {})),
+      ...(partial ? {scan_started_at:partial.started_at, read_at:partial.read_at,
+        last_complete_scan:previous && {...previous, bench:this.bench.status(previous.actual_raw), model_pose:this.model(previous.actual_raw)}}
+        : {read_at:this.bus.lastCompleteScan?.read_at, bench:this.bench.status(this.current)})};
   }
 
   async holdAfterFailure(joints, error) {
@@ -387,6 +420,10 @@ class BrowserFollower {
     try {
       // A motor fault must not prevent stopping the other active joints.
       this.current = await this.bus.positions({allowFaults:true});
+      if (this.motionFailure) {
+        this.motionFailure.abort_hold_raw = {...this.current};
+        this.motionFailure.abort_read_at = performance.now();
+      }
       this.validatePositions(this.current);
       const hold = Object.fromEntries(joints.map(joint => [joint, this.current[joint]]));
       await this.bus.write(SERIAL_REG.goal, hold, 2);
@@ -435,7 +472,7 @@ class BrowserFollower {
       checkEdge(this.current);
       const checkPrewrite = raw => { recoveryState.watch?.observe(raw); return checkEdge(raw); };
       await this.holdCurrentPose(identity, checkPrewrite);
-      const {guard, sample} = await this.benchPrewrite(identity, checkPrewrite, {holding:true});
+      const {guard, sample} = await this.benchPrewrite(identity, checkPrewrite, {holding:true, watch:recoveryState.watch});
       if (this.stopped) throw new Error("Movement stopped.");
       const fresh = {...this.current};
       const axes = Object.entries(targets).map(([joint, target]) => {
@@ -553,7 +590,7 @@ class BrowserFollower {
       this.recordDriveFeedback(this.activeJoints);
       const watch = recoveryState.watch;
       this.recordMotionFailure(error, !issued && watch?.issued ? {[watch.joint]:watch.target} : targets);
-      error.message += ` ${this.driveFailureDetails(targets)}.`;
+      error.message += ` ${this.driveFailureDetails(targets, this.motionFailure.actual_raw)}.`;
       this.stopped = true;
       recoveryState.watch = undefined;
       await this.holdAfterFailure(issued ? Object.keys(targets) : watch?.issued ? [watch.joint] : [], error);

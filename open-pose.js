@@ -100,6 +100,7 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       heldSince ??= monotonic();
       if (finalWindow.observed_through - heldSince >= 500) {
         report.final_pose = final;
+        report.final_read_at = lastSample.read_at;
         report.outcome = "completed";
         break;
       }
@@ -113,7 +114,8 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     const watch = recoveryState.watch;
     arm.recordMotionFailure(error, watch ? {[watch.joint]:watch.target} : active ? {[active.joint]:active.raw_target} : plan.targets_raw);
     if (active) Object.assign(active, {outcome: report.outcome, error: report.error,
-      measured_raw: {...arm.current}, snapshot: copy(arm.snapshot()), ended_at: now()});
+      measured_raw: {...arm.motionFailure.actual_raw}, measurement_source:arm.motionFailure.measurement_source,
+      snapshot: copy(arm.snapshot()), ended_at: now()});
     for (let depth = 0, cause = error; cause && depth < 8; depth++, cause = cause.cause) {
       if (cause.code === "JOINT_OUT_OF_RANGE" && cause.range_fault) { report.range_fault = copy(cause.range_fault); break; }
     }
@@ -124,7 +126,7 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     }
   } finally {
     if (!report.final_pose) {
-      try { arm.current = await arm.bus.positions(); arm.validatePositions(arm.current); report.final_pose = {...arm.current}; }
+      try { arm.current = await arm.bus.positions(); arm.validatePositions(arm.current); report.final_pose = {...arm.current}; report.final_read_at = monotonic(); }
       catch (error) { report.final_read_error = String(error.message ?? error); }
     }
     report.final_snapshot = copy(arm.snapshot());

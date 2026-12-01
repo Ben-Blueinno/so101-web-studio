@@ -85,8 +85,8 @@ function createBenchRuntime(arm) {
     checkCalibration(actual.calibration);
     return benchCanonical([identity(),actual.calibration,actual.motors]);
   }
-  async function checkConfig(expected, requireOutput = true) {
-    const live = await readArmConfig(arm.bus);
+  async function checkConfig(expected, requireOutput = true, checkpoint) {
+    const live = await readArmConfig(arm.bus, checkpoint);
     if (configIdentity(live) !== expected)
       throw new Error("Bench configuration, directions, calibration or motor settings changed. Preview again.");
     if (requireOutput && Object.values(live.motors).some(m => !m.active_cap || !m.power_on_cap)) throw new Error("Motor output cap is zero. Review Settings.");

@@ -54,14 +54,16 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   function showRecord(prepared, report, bench) {
     const targets = prepared.plan.targets_raw;
     const final = report?.final_pose;
+    const failure = report?.final_snapshot?.motion_failure;
     const errorTicks = final && targets && Object.fromEntries(Object.keys(targets).map(joint => [joint, final[joint] - targets[joint]]));
     get("verification-feedback").textContent = JSON.stringify({
       operation:"Reach open pose", outcome:report?.outcome ?? prepared.plan.outcome, model_match:bench?.model_match,
       contract:prepared.contract, nominal_initial_clearance_m:prepared.nominal_initial_clearance_m,
       full_buffer_minimum_m:prepared.minimum_clearance_m, ordinary_minimum_m:prepared.ordinary_minimum_m,
       registration:prepared.registration, start_raw:prepared.plan.start_raw, targets_raw:targets,
-      final_raw:final, error_ticks:errorTicks, final_read_error:report?.final_read_error,
-      motion_failure:report?.final_snapshot?.motion_failure, error:report?.error,
+      final_raw:final, final_read_at:report?.final_read_at, error_ticks:errorTicks, final_read_error:report?.final_read_error,
+      fault_clearance:failure?.measurement_source === "incomplete_scan" ? "Unavailable for the incomplete encoder scan." : undefined,
+      motion_failure:failure, error:report?.error,
     }, null, 2);
   }
   function show(value) {
@@ -72,11 +74,12 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     const checkedStep = step ?? ((value.running || failed) ? route?.plan.steps[completed] : undefined);
     const activeJoint = step?.joint ?? (failed && report.final_snapshot?.motion_failure ? checkedStep?.joint : undefined);
     const finalUnavailable = report?.final_pose === null || report?.final_read_error;
+    const lastSampleLabel = value.arm?.pose_source === "last_complete_scan" ? "Last complete pose before the interrupted scan" : "Last reported encoder sample";
     const closestLink = finalUnavailable
       ? showClearance({unavailable:"Final clearance unavailable · final encoder read failed. Viewer may show earlier feedback."})
       : showClearance({
         bench:value.bench, step:value.running ? step : undefined,
-        sample:value.already_reached ? "Read-only measured sample" : report?.final_pose ? "Final measured sample" : "Last reported encoder sample",
+        sample:value.already_reached ? "Read-only measured sample" : report?.final_pose ? "Final measured sample" : lastSampleLabel,
       });
     if (value.model_pose || lastPose) draw(value.model_pose ?? lastPose,
       activeJoint || closestLink ? {joint:activeJoint, closestLink, mode:"physical"} : undefined);
