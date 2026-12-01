@@ -16,6 +16,7 @@ let simulating = false;
 let returningToRest = false;
 let setupWorkflow, setupMotion;
 let previewFollowers = [];
+let deploymentIssue = "";
 let routeStopped = false;
 let pythonEditor;
 const modeSelector = get("robot-mode");
@@ -151,9 +152,9 @@ get("close-codebook").onclick = () => {
 
 document.addEventListener("click", event => {
   const button = event.target.closest("[data-help-view]");
-  if (!button) return;
+  if (!button || setupMotion) return;
     const view = button.dataset.helpView;
-    const titles = {verification: "Setup and test", hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
+    const titles = {program:"Program", deployment:"Deployment review", settings:"Motor tuning and arm profile", calibration:"Calibrate", verification: "Setup and test", hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
     const label = button.dataset.helpComponent ?? "";
     const title = titles[view] ?? tabs.find(tab => tab.dataset.view === view)?.textContent ?? "Help";
     get("help-title").textContent = title + (label ? " · Arm " + label : "");
@@ -227,10 +228,10 @@ function updateControls() {
     ? `Connect ${missingFollowers.join(" and ")} and preview again to prepare deployment`
     : unreviewed.length ? "Review calibration for " + unreviewed.join(" and ") : "Prepare deployment";
   if (!currentStep && !moving && !actionPending) {
-    deploymentStatus.textContent = previewId && missingFollowers.length ? `Connect ${missingFollowers.map(label => "follower " + label).join(" and ")} and preview again.`
+    deploymentStatus.textContent = deploymentIssue || (previewId && missingFollowers.length ? `Connect ${missingFollowers.map(label => "follower " + label).join(" and ")} and preview again.`
       : unreviewed.length ? "Review calibration for " + unreviewed.join(" and ") + " before deploying."
       : !previewId ? "Simulate your program to prepare a route."
-      : "Select Prepare deployment beside Play to review the joint targets.";
+      : "Select Prepare deployment beside Play to review the joint targets.");
   }
   get("preview").disabled = !render || compiling || moving || Boolean(currentStep) || actionPending;
   const modeLocked = compiling || simulating || moving || calibrating || Boolean(currentStep) || actionPending;
@@ -242,7 +243,10 @@ function updateControls() {
   get("stop-motion").disabled = !moving || !currentStep;
   get("discard").disabled = moving || !currentStep;
   code.readOnly = Boolean(currentStep) || actionPending || moving || Boolean(setupMotion);
-  for (const id of ["program-files", "expand-editor", "codebook-switch"]) get(id).disabled = code.readOnly;
+  for (const button of document.querySelectorAll("[data-help-view]")) button.disabled = Boolean(setupMotion);
+  get("program-editor").inert = Boolean(setupMotion);
+  get("codebook-panel").inert = Boolean(setupMotion);
+  for (const id of ["program-save", "program-files", "expand-editor", "codebook-switch"]) get(id).disabled = code.readOnly;
   if (pythonEditor && pythonEditor.getOption("readOnly") !== code.readOnly) pythonEditor.setOption("readOnly", code.readOnly);
   updateComponentCards();
   for (const card of armCards.values()) card.sync();
@@ -427,6 +431,7 @@ function animate(route, id, missing) {
 
 hook("preview", async () => {
   if (currentStep) return;
+  deploymentIssue = "";
   expandEditor(false);
   resetPreview(false);
   compiling = true;
@@ -495,12 +500,15 @@ hook("deploy", async () => {
     const plan = await api("deploy", {preview_id: previewId});
     if (owner.stopped) {
       await api("discard");
+      deploymentIssue = "Deployment stopped. Simulate the route again before preparing deployment.";
       resetPreview();
-      stepStatus.textContent = "Preparation stopped. Simulate the route again.";
       return;
     }
     showStep(plan);
     deploymentStatus.textContent = "Route ready. Servo speed can differ from the preview.";
+  } catch (error) {
+    deploymentIssue = error.message + " Simulate the route again before preparing deployment.";
+    resetPreview(false);
   } finally {
     setupMotion = undefined;
     actionPending = false;
@@ -1331,7 +1339,7 @@ async function chooseMode(id) {
   }
   if (code.value !== cleanProgram.text || get("program-name").value !== cleanProgram.name) {
     const proceed = await confirmAction(
-      "You have unsaved changes. Switching mode replaces the editor with the new starter. To keep your changes, cancel and save in Simulation.",
+      "You have unsaved changes. Switching mode replaces the editor with the new starter. To keep your changes, cancel and save in Program.",
       "Switch mode",
     );
     if (!proceed) return;

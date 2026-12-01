@@ -5,6 +5,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   button.setAttribute("aria-label", `Reach open pose on arm ${label}`);
   stop.setAttribute("aria-label", `Stop reaching open pose on arm ${label}`);
   let phase, token, cancelled = false, pollTimer, locked = false, connected = false, operation = 0;
+  let pendingStop, stopError = "";
   const active = () => Boolean(phase);
   function controls() {
     button.disabled = active() || locked || !connected;
@@ -122,22 +123,26 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     const offered = token; token = undefined;
     await api("open-pose-cancel", offered ? {token: offered} : {});
   }
-  async function stopOperation(message = "Stop requested · waiting for measured feedback.") {
+  function stopOperation(message) {
     if (!active()) return;
     cancelled = true;
-    status.textContent = message;
+    status.textContent = message ?? (phase === "running" ? "Stop requested · waiting for measured feedback." : "Stopping the open-pose preview…");
     controls();
-    try {
-      await api("stop");
+    pendingStop = api("stop").then(async () => {
+      stopError = "";
       if (phase !== "running") await cancelOffer();
-    } catch (error) { status.textContent = `Stop requested · ${error.message}`; return false; }
+    }).catch(error => {
+      stopError = status.textContent = "Stop requested · " + error.message;
+      return false;
+    });
+    return pendingStop;
   }
   stop.onclick = () => stopOperation();
   button.onclick = async () => {
     if (active() || locked || !connected) return;
     operation++;
     onResult(false);
-    phase = "preparing"; cancelled = false; token = undefined; route = lastPose = undefined; clearClearance();
+    phase = "preparing"; cancelled = false; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
     status.hidden = false; status.textContent = "Preparing a read-only preview of the path to open pose…";
     controls(); setBusy(true);
     try {
@@ -221,6 +226,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     } catch (error) {
       onResult(false);
       status.textContent = error.message;
+      if (cancelled && phase !== "running" && !stopError) stopError = error.message;
       if (phase === "running") {
         showClearance({unavailable:"Final clearance unavailable · viewer may show earlier feedback."});
         if (lastPose) draw(lastPose);
@@ -228,6 +234,10 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       if (token) { try { await cancelOffer(); } catch {} }
     } finally {
       clearTimeout(pollTimer);
+      await pendingStop;
+      if (cancelled && phase !== "running")
+        status.textContent = (stopError ? stopError + " " : "") + "Open-pose preview stopped. Preview again before moving.";
+      else if (stopError) status.textContent = stopError + " " + status.textContent;
       phase = undefined; token = undefined;
       controls(); setBusy(false);
     }

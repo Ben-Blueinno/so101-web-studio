@@ -3,6 +3,7 @@
 function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, onChange = () => {}, navigate, prepare}) {
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
+  let prepareVisible = false, pendingStop, stopError = "";
   let reachResult, durableStatus = "", completed = false, refreshRevision = 0;
   let referencePose, alignmentOwnsFrame = false, openPoseFrame;
   const alignment = createMidpointReferenceUI({get, api,
@@ -144,11 +145,23 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get("verification-run").disabled = true;
   });
   async function previewTest() {
-    cancelled = false; token = undefined; completed = false;
+    cancelled = false; stopError = ""; token = undefined; completed = false;
     previewing = true;
     get("verification-stop").disabled = false;
     get("verification-stop").hidden = false;
-    try { await reviewTestPreview(); } finally { previewing = false; }
+    try {
+      await reviewTestPreview();
+    } catch (error) {
+      if (!cancelled) throw error;
+      durableStatus = error.message;
+    } finally {
+      await pendingStop;
+      previewing = false;
+      if (cancelled) {
+        const detail = [stopError, durableStatus].filter(Boolean).join(" ");
+        durableStatus = status.textContent = (detail ? detail + " " : "") + "Test preview stopped. Preview again before running.";
+      }
+    }
   }
   async function reviewTestPreview() {
     get("verification-run").disabled = true;
@@ -168,7 +181,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     populate(value);
     const prepared = await api("verification-prepare");
     for (let index = 0; index < prepared.model_poses.length; index++) {
-      if (cancelled) { durableStatus = status.textContent = "Preview stopped · preview again before running."; return; }
+      if (cancelled) return;
       const step = prepared.plan.steps[index - 1];
       render(prepared.model_poses[index], step?.joint);
       status.textContent = `Preview only · ${index}/${prepared.plan.total_count}${step ? " · " + JOINTS[step.joint] + " · " + step.target.toFixed(2) + " · raw " + step.raw_target : " · saved rest"}`;
@@ -190,11 +203,12 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       try { await refresh(); } catch (error) { status.textContent = error.message; }
       return;
     }
+    if (action === "name") { get("verification-name").focus?.(); return; }
     let failure;
     setBusy(true, action === "preview" ? "verification-preview" : action);
     try {
       if (action === "preview") return await previewTest();
-      if (action === "name") { get("verification-name").focus?.(); return; }
+
       if (prepare) await prepare(action);
       else navigate(action);
       await refresh();
@@ -224,14 +238,20 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       show(value);
       durableStatus = status.textContent = value.report ? `Test ${value.report.outcome}${value.report.error ? " · " + value.report.error : " · review the measured report."}` : "Test ended.";
     } finally {
+      await pendingStop;
+      if (stopError) durableStatus = status.textContent = stopError + " " + (durableStatus || status.textContent);
       running = false; clearTimeout(pollTimer); get("verification-stop").disabled = true;
       await refresh();
     }
   });
-  get("verification-stop").onclick = async () => {
+  get("verification-stop").onclick = () => {
     cancelled = true; token = undefined; completed = false; get("verification-run").disabled = true;
-    try { await api("stop"); if (running || previewing) durableStatus = status.textContent = "Stop requested · wait for the final measured report."; }
-    catch (error) { durableStatus = status.textContent = error.message; return false; }
+    status.textContent = running ? "Stop requested · waiting for the final measured report." : "Stopping the test preview…";
+    pendingStop = api("stop").then(() => { stopError = ""; }, error => {
+      stopError = status.textContent = error.message;
+      return false;
+    });
+    return pendingStop;
   };
   get("verification-export").onclick = () => {
     if (report) downloadArmJSON(report, `so101-arm-${label.toLowerCase()}-verification.json`);
@@ -255,7 +275,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       : !prerequisites.holding ? (canHold ? "hold" : "reach")
       : !prerequisites.saved_rest ? "save-rest" : currentArm?.at_rest === false ? "rest"
       : !get("verification-name").value.trim() ? "name" : "preview";
-    alignment.sync(connected && reachResult !== false && !locked && !running && !previewing && !openPose.active());
+    syncAlignment();
     status.hidden = openPose.active();
     get("reach-open-pose").hidden = !connected || nextAction === "reach" || openPose.active();
     const labels = {connect:"Connect USB", tuning:"Review motor settings", reach:"Reach open pose", hold:"Hold current pose",
@@ -312,7 +332,15 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).disabled = locked;
     onChange();
   }
+  function syncAlignment() {
+    alignment.sync(prepareVisible && lastConnected && reachResult !== false && !lastLocked && !running && !previewing && !openPose.active());
+  }
   return {refresh, sync,
+    setPrepareVisible(visible) {
+      if (prepareVisible === visible) return;
+      prepareVisible = visible;
+      syncAlignment();
+    },
     state: () => ({next:nextAction, reviewed:Boolean(token), completed, running, previewing}),
     renderRest(arm, joints, live) {
       if (arm?.model_pose) drawPose(arm.model_pose, {joint:joints?.[0], mode:"physical"});

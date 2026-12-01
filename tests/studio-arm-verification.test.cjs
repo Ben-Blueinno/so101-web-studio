@@ -8,8 +8,9 @@ function fixture(options={}){
  const ctx=vm.createContext({createOpenPoseUI:()=>({active:()=>false,sync(){},invalidate(){},clearClearance(){}}),createMidpointReferenceUI:()=>({active:()=>false,sync(active){alignmentStates.push(active);}}),SERIAL_JOINTS:joints,JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node,createElementNS:node},SO101_MODEL:{},createViewer:()=>(pose,highlight)=>{frames.push(pose);highlights.push(highlight);},setTimeout:(fn,ms)=>{if(ms===80)fn();return 1;},clearTimeout(){},confirmAction:async()=>confirmed,downloadArmJSON(){}});
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
- const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-prepare'&&options.waitForPrepare)await options.waitForPrepare();if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};if(action==='verification-run'&&options.waitForRun)await options.waitForRun();return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding,at_open_reference:true},arm:{at_rest:atRest,bench:{model_match:'confirmed'}}};};
- const ui=ctx.createUI({label:'A',get,api,setBusy(){},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
+ const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-save'&&options.waitForSave)await options.waitForSave();if(action==='stop'&&options.stopFails)throw Error('USB stop acknowledgement failed');if(action==='verification-prepare'&&options.waitForPrepare)await options.waitForPrepare();if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};if(action==='verification-run'&&options.waitForRun)await options.waitForRun();return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding,at_open_reference:true},arm:{at_rest:atRest,bench:{model_match:'confirmed'}}};};
+ const ui=ctx.createUI({label:'A',get,api,setBusy(value){if(options.syncBusy)ui.sync(value,true,false);},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
+ ui.setPrepareVisible(true);
  return {get,ui,calls,frames,highlights,alignmentStates,setAtRest(value){atRest=value;},setHolding(value){holding=value;},cancelConfirm:()=>confirmed=false};
 }
 test('preview renders reviewed poses before backend preview completion and confirmation runs once',async()=>{
@@ -103,4 +104,26 @@ test('polling preserves a test failure until a new explicit action',async()=>{
  const message=f.get('verification-status').textContent;
  f.setAtRest(false); await f.ui.refresh();
  assert.equal(f.get('verification-status').textContent,message);
+});
+
+test('name action focuses an enabled input before any operation lock',async()=>{
+ const f=fixture({syncBusy:true});await f.ui.refresh();f.ui.sync(false,true,false);
+ const name=f.get('verification-name');name.value='';name.oninput();
+ let enabledAtFocus;name.focus=()=>{enabledAtFocus=!name.disabled;};
+ await f.get('verification-next').onclick();
+ assert.equal(enabledAtFocus,true);name.value='Bench A';name.oninput();
+ assert.equal(f.get('verification-next').textContent,'Preview test');
+});
+for(const stopFails of [false,true]) test('Stop during the first setting save reports an idle recovery, stop fault='+stopFails,async()=>{
+ let release;
+ const f=fixture({empty:true,stopFails,waitForSave:()=>new Promise(resolve=>release=resolve)});
+ await f.ui.refresh();f.ui.sync(false,true,false);
+ const preview=f.get('verification-preview').onclick();
+ while(!release)await Promise.resolve();
+ await f.get('verification-stop').onclick();release();await preview;
+ f.ui.sync(false,true,false);
+ const message=f.get('verification-status').textContent;
+ assert.match(message,/preview again/i);assert.doesNotMatch(message,/wait for/i);
+ if(stopFails)assert.match(message,/USB stop acknowledgement failed/);
+ assert.equal(f.ui.state().reviewed,false);
 });

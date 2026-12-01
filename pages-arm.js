@@ -107,7 +107,7 @@ const hostedArm = (() => {
     unchanged();
     arm.bench.checkCalibration(actual.calibration);
     const requireOutput = () => {
-      if (SERIAL_JOINTS.some(joint => actual.motors[joint].active_cap === 0 || actual.motors[joint].power_on_cap === 0)) throw new Error("A motor output cap is zero. Review Settings before enabling holding torque; no cap was changed.");
+      if (SERIAL_JOINTS.some(joint => actual.motors[joint].active_cap === 0 || actual.motors[joint].power_on_cap === 0)) throw new Error("A motor output cap is zero. Open Motor tuning and arm profile before enabling holding torque.");
     };
     const configuration = validateArmConfig({...actual, directions: {...arm.directions}});
     const fingerprint = JSON.stringify([profile, configuration]);
@@ -297,11 +297,11 @@ const hostedArm = (() => {
     const criteria = validateVerificationSettings(entry.settings ?? defaultVerificationSettings(config), config);
     if (action === "verification-prepare") {
       verificationOffer = undefined;
-      if (!arm.holding) throw new Error("Support the arm and confirm Hold current pose in Robot before clearing supports from the test path.");
+      if (!arm.holding) throw new Error("Support the arm and confirm Hold current pose in Prepare before clearing supports from the test path.");
       arm.current = await arm.bus.positions();
       arm.validatePositions(arm.current);
       if (SERIAL_JOINTS.some(joint => Math.abs(arm.current[joint] - config.rest_raw[joint]) * arm.scale(joint) > criteria.tolerance)) {
-        throw new Error("The arm is away from saved rest. In Robot, review a separate bounded return-to-rest recovery first.");
+        throw new Error("The arm is away from saved rest. In Prepare, select Review return to rest for a separate bounded recovery.");
       }
       const plan = buildVerificationPlan(config, criteria), token = crypto.randomUUID();
       const cursor = {...config.rest_raw};
@@ -437,11 +437,11 @@ const hostedArm = (() => {
         if (Object.hasOwn(setup.rests, key)) {
           const existing = setup.rests[key];
           if (!SERIAL_JOINTS.every(joint => Number.isInteger(existing?.[joint])))
-            throw new Error("This arm already has a saved rest with missing or invalid encoder values. Review it in Robot.");
+            throw new Error("This arm already has a saved rest with missing or invalid encoder values. Review it under Torque, pose and rest in Setup.");
           arm.validatePositions(existing, "saved_rest");
           stored.rests[key] = arm.rest = existing;
           if (matchingConfig) stored.configurations[label] = matchingConfig;
-          throw new Error("This arm already has a saved rest. Review it in Robot.");
+          throw new Error("This arm already has a saved rest. Review it under Torque, pose and rest in Setup.");
         }
         arm.bench.requireMatch();
         if (!arm.holding || arm.holdUnverified) throw new Error("Confirm holding before saving this open rest.");
@@ -517,7 +517,7 @@ const hostedArm = (() => {
       const profile = stored.profiles[label];
       if (profile.calibration_file &&
           JSON.stringify(getCalibration(profile.calibration_file)) !== JSON.stringify(calibration)) {
-        throw new Error("The servo calibration differs from the selected copy. Check the follower and its calibration file in Calibration.");
+        throw new Error("The servo calibration differs from the selected copy. Check the follower and its assigned file in Calibrate.");
       }
       const directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, profile[joint] === "-1" ? -1 : 1]));
       measuredConfigs[label] = await readArmConfig(bus);
@@ -586,7 +586,7 @@ const hostedArm = (() => {
           throw new Error("Two-arm mode is Coming soon in this release.");
         }
         if (data.mode === "single" && label !== "A") {
-          throw new Error("This route targets another follower. Choose Two tabletop followers in Start here.");
+          throw new Error("This route targets another follower. Choose Two tabletop followers under Robot mode in Setup.");
         }
         const {joint} = target;
         if (!stored.profiles[label]) throw new Error("Choose follower A or B.");
@@ -698,7 +698,7 @@ const hostedArm = (() => {
       let wanted;
       if (action === "cal-apply") {
         const name = stored.profiles[data.label].calibration_file;
-        if (!name) throw new Error("In Calibration, select a saved file and choose Use for this follower.");
+        if (!name) throw new Error("In Calibrate, open Saved calibration files and choose Use for arm A or B.");
         const saved = validateCalibration(getCalibration(name));
         wanted = Object.fromEntries(SERIAL_JOINTS.map(joint => {
           const {drive_mode, ...motor} = saved[joint];
@@ -1065,7 +1065,7 @@ const hostedArm = (() => {
       return {arms: snapshots()};
     }
     const arm = data.label ? followers.get(data.label) : follower;
-    if (!arm) throw new Error("Connect this arm in Robot first.");
+    if (!arm) throw new Error("Select this follower in Setup and choose Connect USB.");
     switch (action) {
       case "release-torque": {
         if (data.confirmed !== true) throw new Error("Support the arm and confirm Release torque first.");

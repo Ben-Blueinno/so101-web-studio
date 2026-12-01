@@ -64,6 +64,7 @@ function studentUI(f) {
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),f.ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createTrialUI=createArmVerificationUI;',f.ctx);
  ui=f.ctx.createTrialUI({label:'A',get,api,prepare:f.ctx.prepareTrial,setBusy:value=>ui?.sync(value,connected,false),navigate:target=>navigation.push(target)});
+ ui.setPrepareVisible(true);
  const choice=joint=>get('verification-joints').children[joints.indexOf(joint)].children[0];
  return {ui,get,calls,confirmations,frames,highlights,navigation,choice,setConfirm:value=>confirm=value,
   async next(expected){assert.equal(get('verification-next').textContent,expected);assert.equal(get('verification-next').disabled,false);await get('verification-next').onclick();},

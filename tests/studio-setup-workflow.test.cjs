@@ -44,7 +44,7 @@ function workspace() {
     views[label] = {next:"reach"};
     cards.set(label,{profile:element(),calibration,controls:element(),
       invalidateReviewed(){ calls.push(["invalidate",label]); },
-      verification:{state:()=>views[label], renderRest:(arm,joints,live)=>calls.push(["rest",label,arm,joints,live])}});
+      verification:{setPrepareVisible(value){views[label].alignment=value;},state:()=>views[label], renderRest:(arm,joints,live)=>calls.push(["rest",label,arm,joints,live])}});
     for (const id of ["connect-usb","cal-start","verification-next","verification-run","disconnect","verification-stop"])
       get(label+"-"+id).onclick = () => calls.push([id,label]);
   }
@@ -103,4 +103,13 @@ test("a failed A connection can disconnect B in place while preserving the under
   assert.equal(f.get("setup-title").textContent,"Calibrate · Arm A");
   f.get("setup-next").click();assert.deepEqual(f.calls.at(-1),["cal-start","A"]);
   f.ui.calibrated("A");f.get("setup-next").click();assert.deepEqual(f.calls.at(-1),["connect-usb","A"]);
+});
+
+test('only the selected accepted follower in visible Prepare can poll midpoint alignment',()=>{
+ const f=workspace();f.ctx.armSnapshots={A:{},B:{}};f.ui.observe();f.ui.sync();
+ f.get('setup-next').click();assert.equal(f.views.A.alignment,true);assert.equal(f.views.B.alignment,false);
+ f.ui.visit('test');assert.equal(f.views.A.alignment,false);
+ f.ui.visit('calibrate','B');f.get('setup-next').click();
+ assert.equal(f.views.A.alignment,false);assert.equal(f.views.B.alignment,true);
+ f.get('setup').hidden=true;f.ui.sync();assert.equal(f.views.B.alignment,false);
 });

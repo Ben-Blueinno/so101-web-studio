@@ -106,6 +106,7 @@ function createStudioSetupWorkflow() {
     for (const [label, item] of arms) {
       item.root.hidden = label !== selected;
       item.card.profile.hidden = false;
+      item.card.verification.setPrepareVisible(label === selected && stage === "prepare" && session.accepted && !get("setup").hidden);
     }
     get("setup-arm").value = selected;
     get("setup-arm").disabled = busy;
@@ -123,6 +124,7 @@ function createStudioSetupWorkflow() {
     get("setup-arms").hidden = inProgram;
     verification.hidden = !preparing || !session.accepted;
     cal.hidden = !inCal;
+    cal.inert = Boolean(setupMotion);
     const calBlock = inCal && [...arms.values()].some(item => item.session.connected);
     get("setup-disconnects").hidden = !calBlock;
     for (const button of disconnects) {
