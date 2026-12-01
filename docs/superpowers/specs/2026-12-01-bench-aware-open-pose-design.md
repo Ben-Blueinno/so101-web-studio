@@ -1,6 +1,6 @@
 # Automatic open pose with a fixed bench
 
-Status: proposed for user review. No planner implementation or physical movement is authorized by this document alone.
+Status: implementation approved by the user on 1 December 2026. Physical movement still requires the existing reviewed preview, warning and monitoring workflow.
 
 ## Outcome
 
