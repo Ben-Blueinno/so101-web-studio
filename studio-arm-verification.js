@@ -242,5 +242,12 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get("verification-run").disabled = locked || !ready || !token;
     for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).disabled = locked;
   }
-  return {refresh, sync, invalidateOpenPose: () => openPose.invalidate()};
+  return {refresh, sync, invalidateOpenPose: () => openPose.invalidate(),
+    invalidatePreparedMovements() {
+      token = undefined;
+      get("verification-run").disabled = true;
+      get("verification-run").hidden = !running;
+      openPose.invalidate();
+    },
+  };
 }

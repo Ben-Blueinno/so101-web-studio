@@ -765,7 +765,10 @@ function acceptArms(arms) {
   if (get("connection").textContent !== status) get("connection").textContent = status;
   for (const label of ["A", "B"]) {
     const indicator = get("usb-status-" + label);
-    const text = arms[label] ? (arms[label].holding ? (arms[label].at_rest ? "Holding torque · At rest" : "Holding torque · Away from rest") : "Connected · Torque hold not verified") : "Disconnected";
+    const arm = arms[label];
+    const text = arm ? (arm.torque_state === "unknown" || arm.hold_unverified ? "Torque unknown · Keep supported"
+      : arm.torque_released === true && arm.torque_state === "off" ? "Torque off"
+      : arm.holding ? (arm.at_rest ? "Holding torque · At rest" : "Holding torque · Away from rest") : "Connected · Torque hold not verified") : "Disconnected";
     if (indicator.textContent !== text) indicator.textContent = text;
   }
   updateControls();
@@ -1188,6 +1191,14 @@ function createArmCards(label, data) {
         get(target === "tuning" ? "tuning-read" : "calibration-title").focus();
       }
     }});
+  const torqueReleaseUI = createTorqueReleaseUI({label,
+    buttons: [get("release-torque"), get("verification-release-torque")],
+    statuses: [get("torque-release-status"), get("verification-release-status")],
+    api: armApi, confirm: confirmAction,
+    setBusy(value) { actionPending = value; updateControls(); },
+    onArm: connected,
+    onReleaseStart() { verificationUI.invalidatePreparedMovements(); resetPreview(false); },
+  });
   verificationUI.refresh().catch(error => { get("verification-status").textContent = error.message; });
   const tuningUI = createArmTuningUI({label: armId, get, api: armApi, onSettings: showSettings,
     setBusy(value) { actionPending = value; updateControls(); }});
@@ -1214,6 +1225,7 @@ function createArmCards(label, data) {
     }
     tuningUI.sync(locked, Boolean(initialized));
     verificationUI.sync(locked, Boolean(initialized));
+    torqueReleaseUI.sync(locked, Boolean(initialized), initialized);
     get("profile-id").disabled = locked;
     for (const joint of Object.keys(JOINTS)) get("direction-" + joint).disabled = locked;
     get("hold-pose").disabled ||= Boolean(initialized?.holding);

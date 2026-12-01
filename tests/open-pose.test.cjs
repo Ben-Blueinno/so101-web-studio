@@ -59,3 +59,12 @@ test('a failed first controller attempt is recorded without claiming a packet wa
  const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,delay:async()=>{}});
  assert.equal(report.outcome,'failed');assert.equal(report.steps.length,1);assert.equal(report.steps[0].outcome,'failed');assert.match(report.steps[0].error,/not following/);assert.ok(report.steps[0].snapshot);assert.equal(report.unrun_count,plan.total_count-1);assert.equal(h.writes.length,0);
 });
+
+test('blank profile signs use standard +1 without claiming physical verification or mutating the profile',()=>{
+ const profile=Object.fromEntries(joints.map(j=>[j,''])),directions=Object.fromEntries(joints.map(j=>[j,1])),before=JSON.stringify(profile);
+ assert.doesNotThrow(()=>ctx.validateOpenPoseDirections(profile,directions));assert.equal(JSON.stringify(profile),before);
+ for(const value of ['invalid','0','-2']){assert.throws(()=>ctx.validateOpenPoseDirections({...profile,elbow_flex:value},directions));}
+ assert.throws(()=>ctx.validateOpenPoseDirections({...profile,elbow_flex:'-1'},directions));
+ assert.throws(()=>ctx.validateOpenPoseDirections(profile,{...directions,elbow_flex:0}));
+ assert.doesNotThrow(()=>ctx.validateOpenPoseDirections({...profile,elbow_flex:'-1'},{...directions,elbow_flex:-1}));
+});

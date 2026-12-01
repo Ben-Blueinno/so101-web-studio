@@ -43,7 +43,7 @@ frontend deployment-preview invalidation and typed reference-fault handling.
 The implementation agent performed no browser or hardware actions. Final full
 suite results and connected-arm evidence belong to the coordinating review.
 
-The backend binds each preview token to its connection, verified directions,
+The backend binds each preview token to its connection, resolved configured/default directions,
 calibration, fresh motor tuning, reviewed encoder pose and cancellation epoch.
 Current and default-reference targets must fit the measured calibration; limits
 are never widened or clamped. Only initially unreached joints receive staged
@@ -82,3 +82,11 @@ Reach open pose is visible and correctly disabled until connection. Screenshot:
 `/tmp/so101-2026-12-01-reach-open-pose-button.png`. Only that review tab was
 closed. The existing USB tab was left untouched; no live automatic reach,
 torque change or arm movement was tested for this feature during this review.
+
+
+The standard blank direction fields now resolve to +1, matching connection and
+Settings behavior. This permits the default open-pose workflow without saving
+profile signs first. Explicit configured signs still must be valid and match
+the connected arm. The raw profile and resolved configuration remain part of
+the reviewed fingerprint; neither is written by preparation or reaching.
+Using the standard mapping is not an independent physical direction check.

@@ -47,6 +47,7 @@ test('running owns USB while cached status and Stop remain available; selected a
  for(let i=0;i<1000&&!unblock;i++)await Promise.resolve();
  const s=await f.api.request('verification-status',{label:'A'});assert.equal(s.running,true);
  await assert.rejects(f.api.request('read-pose',{label:'A'}),/busy|test/i);
+ await assert.rejects(f.api.request('release-torque',{label:'A',confirmed:true}),/busy|test/i);
  await assert.rejects(f.api.request('midpoint-reference',{label:'A'}),/busy|test/i);
  await f.api.request('stop');unblock();const result=await running;assert.equal(result.report.outcome,'stopped');assert.equal(f.writes.length,0);
  assert.ok((await f.api.request('verification-status',{label:'A'})).report);
@@ -439,8 +440,8 @@ test('open reference outside a valid imported range is classified as reference, 
  await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),error=>{assert.equal(error.range_fault.source,'reference');assert.equal(error.range_fault.raw,2047);return true;});
  assert.equal((await f.api.request('verification-status',{label:'A'})).arm.range_fault,null);assert.equal(f.writes.length,0);
 });
-test('open reach blocks unverified directions and zero motor output rather than applying settings',async()=>{
- const f=fixture();await f.api.connectUSB('A','single');await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/directions/i);assert.equal(f.writes.length,0);
+test('open reach blocks invalid direction settings and zero motor output rather than applying settings',async()=>{
+ const f=fixture();await f.api.request('profile-save',{label:'A',values:{elbow_flex:'invalid'}});await f.api.connectUSB('A','single');await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/directions/i);assert.equal(f.writes.length,0);
  const g=fixture(),buses=await openReady(g),bus=buses[0],read=bus.read;
  bus.read=async(id,reg,width)=>reg===48?[0,0]:read(id,reg,width);
  await assert.rejects(g.api.request('open-pose-prepare',{label:'A'}),/zero.*Settings/i);assert.equal(bus.writes.length,0);
@@ -497,4 +498,55 @@ test('a previously cached hold is rechecked and restored after actual servo torq
  bus.read=async(id,reg,width)=>{if(reg===40){torqueReads++;return [powered?1:0];}return read(id,reg,width);};
  bus.write=async(reg,values)=>{if(reg===40)powered=true;return write(reg,values);};
  const value=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(value.report.outcome,'completed');assert.equal(value.running,false);assert.ok(torqueReads>=12);assert.ok(bus.writes.some(([reg])=>reg===40));assert.equal(value.arm.holding,true);
+});
+
+test('standard blank direction defaults permit read-only open preparation and guarded reach without writing profile signs',async()=>{
+ const f=fixture(),buses=simulate(f);f.ctx.Date={now:()=>f.ctx.performance.now()};await f.api.connectUSB('A','single');const before=JSON.stringify([...f.storage]);
+ const p=await f.api.request('open-pose-prepare',{label:'A'});assert.ok(p.token);assert.equal(buses[0].writes.length,0);assert.equal(JSON.stringify([...f.storage]),before);
+ await f.api.request('open-pose-previewed',{label:'A',token:p.token});const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});
+ assert.equal(result.report.outcome,'completed');assert.equal(result.report.comparison.matched,true);assert.equal(JSON.stringify([...f.storage]),before);
+});
+
+test('release torque requires explicit confirmation and verifies all six off without changing goals, rest or settings',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');await f.api.request('hold-pose',{label:'A',confirmed:true});await f.api.request('save-rest',{label:'A'});f.writes.length=0;
+ const stored=JSON.stringify([...f.storage]),goals=JSON.stringify(f.bus.goals),cal=JSON.stringify(f.config.calibration);let reads=0;const read=f.bus.read;
+ f.bus.read=async(id,reg,width)=>{if(reg===40)reads++;return read(id,reg,width);};
+ await assert.rejects(f.api.request('release-torque',{label:'A'}),/confirm/i);assert.equal(f.writes.length,0);
+ const value=await f.api.request('release-torque',{label:'A',confirmed:true});
+ assert.equal(value.torque_released,true);assert.equal(value.torque_state,'off');assert.equal(value.holding,false);assert.equal(value.hold_unverified,false);assert.equal(reads,6);
+ assert.equal(f.writes.length,1);assert.equal(f.writes[0][0],40);assert.deepEqual(Object.values(f.writes[0][1]),[0,0,0,0,0,0]);assert.equal(JSON.stringify(f.bus.goals),goals);assert.equal(JSON.stringify(f.config.calibration),cal);assert.equal(JSON.stringify([...f.storage]),stored);
+ const cached=(await f.api.request('verification-status',{label:'A'})).arm;assert.equal(cached.torque_released,true);assert.equal(cached.torque_state,'off');
+ await f.api.request('hold-pose',{label:'A',confirmed:true});const held=(await f.api.request('verification-status',{label:'A'})).arm;assert.equal(held.torque_released,false);assert.equal(held.torque_state,'on');
+});
+test('partial torque-off verification reports unknown and never rolls torque back on',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');await f.api.request('hold-pose',{label:'A',confirmed:true});f.writes.length=0;const read=f.bus.read;
+ f.bus.read=async(id,reg,width)=>reg===40&&id===3?[1]:read(id,reg,width);
+ await assert.rejects(f.api.request('release-torque',{label:'A',confirmed:true}),error=>{
+  assert.equal(error.arm.torque_released,false);assert.equal(error.arm.torque_state,'unknown');assert.equal(error.arm.holding,false);assert.equal(error.arm.hold_unverified,true);return true;
+ });
+ assert.equal(f.writes.length,1);assert.equal(f.writes[0][0],40);assert.ok(Object.values(f.writes[0][1]).every(v=>v===0));assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.unsafe,true);
+ await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),/unsafe|hold/i);
+ f.bus.read=read;f.writes.length=0;const retry=await f.api.request('release-torque',{label:'A',confirmed:true});assert.equal(retry.torque_state,'off');assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.unsafe,true);assert.equal(f.writes.length,1);
+});
+test('post-release position-read failure or hard-range fault does not undo verified torque-off truth',async()=>{
+ for(const mode of ['missing','range']){
+  const f=fixture();await f.api.connectUSB('A','single');await f.api.request('hold-pose',{label:'A',confirmed:true});f.writes.length=0;
+  f.bus.positions=async()=>{if(mode==='missing')throw Error('encoder read unavailable');return Object.fromEntries(joints.map(j=>[j,j==='elbow_flex'?99:2000]));};
+  const value=await f.api.request('release-torque',{label:'A',confirmed:true});assert.equal(value.torque_state,'off');assert.equal(value.torque_released,true);assert.match(value.pose_read_error,/unavailable|outside/i);if(mode==='range')assert.equal(value.range_fault.source,'current');assert.equal(f.writes.length,1);
+  f.bus.positions=async()=>Object.fromEntries(joints.map(j=>[j,2000]));const fresh=await f.api.request('read-pose',{label:'A'});assert.equal(fresh.pose_read_error,undefined);assert.equal(fresh.torque_state,'off');assert.equal(fresh.range_fault,null);
+ }
+});
+test('Stop while release waits behind a read prevents the torque-off write',async()=>{
+ for(const source of ['midpoint-reference','telemetry']){
+  const f=fixture();await f.api.connectUSB('A','single');await f.api.request('hold-pose',{label:'A',confirmed:true});f.writes.length=0;
+  const positions=f.bus.positions;let release;f.bus.positions=()=>new Promise(resolve=>{release=resolve;});const reading=f.api.request(source,{label:'A'});
+  for(let i=0;i<100&&!release;i++)await Promise.resolve();assert.ok(release);
+  const queued=f.api.request('release-torque',{label:'A',confirmed:true}).then(value=>({value}),error=>({error}));await Promise.resolve();await f.api.request('stop');f.bus.positions=positions;release(Object.fromEntries(joints.map(j=>[j,2000])));await reading;
+  const result=await queued;assert.match(result.error.message,/stopped/i);assert.equal(f.writes.length,0);
+ }
+});
+test('Stop after the release packet does not prevent completing truthful all-off readback',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');await f.api.request('hold-pose',{label:'A',confirmed:true});f.writes.length=0;
+ const write=f.bus.write,read=f.bus.read;let reads=0;f.bus.write=async(...args)=>{await write(...args);if(args[0]===40)await f.api.request('stop');};f.bus.read=async(id,reg,width)=>{if(reg===40)reads++;return read(id,reg,width);};
+ const value=await f.api.request('release-torque',{label:'A',confirmed:true});assert.equal(value.torque_state,'off');assert.equal(value.torque_released,true);assert.equal(reads,6);assert.equal(f.writes.length,1);
 });

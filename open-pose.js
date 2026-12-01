@@ -1,8 +1,19 @@
 "use strict";
 
+function validateOpenPoseDirections(profile, directions) {
+  for (const joint of SERIAL_JOINTS) {
+    const configured = profile?.[joint];
+    const blank = configured === undefined || configured === null || configured === "";
+    const resolved = configured === "-1" ? -1 : 1;
+    if ((!blank && !["1", "-1"].includes(configured)) || ![1, -1].includes(directions?.[joint]) || directions[joint] !== resolved) {
+      throw new Error("Motor directions are invalid or differ from the connected arm. Review Settings before reaching the open pose.");
+    }
+  }
+}
+
 function buildOpenPosePlan(input, start_raw) {
   const configuration = validateArmConfig(input);
-  if (!configuration.directions) throw new Error("Verify all six motor directions before reaching the open pose.");
+  if (!configuration.directions) throw new Error("Complete all six motor directions before reaching the open pose.");
   const reference_raw = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 2047]));
   const initial = checkMidpointReference(start_raw, configuration.calibration);
   const expected = {...start_raw}, steps = [];

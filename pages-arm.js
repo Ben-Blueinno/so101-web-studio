@@ -78,9 +78,7 @@ const hostedArm = (() => {
       if (stopEpoch !== stopRevision || openRun?.stopRequested) throw new Error("Open-pose operation stopped.");
       if (revision !== (openRevisions[label] ?? 0) || setupRevision !== (verificationRevisions[label] ?? 0) || profile !== JSON.stringify(stored.profiles[label])) throw new Error("Open-pose setup changed or was cancelled. Preview again.");
     };
-    const requireDirections = () => {
-      if (SERIAL_JOINTS.some(joint => !["1", "-1"].includes(stored.profiles[label][joint]) || Number(stored.profiles[label][joint]) !== arm.directions[joint])) throw new Error("Verify all six motor directions in Settings before reaching the open pose.");
-    };
+    const requireDirections = () => validateOpenPoseDirections(stored.profiles[label], arm.directions);
     if (action === "open-pose-previewed") {
       if (!openOffer || openOffer.arm !== arm || openOffer.token !== data.token || openOffer.revision !== revision) throw new Error("The open-pose preview is missing or stale.");
       openOffer.previewed = true;
@@ -132,6 +130,8 @@ const hostedArm = (() => {
     try {
       run.phase = "holding";
       const wasHolding = arm.holding;
+      arm.torqueReleased = false;
+      arm.torqueState = "unknown";
       arm.holding = false;
       arm.holdUnverified = true;
       let allTorqueOn = true;
@@ -142,6 +142,7 @@ const hostedArm = (() => {
       }
       arm.holdUnverified = false;
       arm.holding = wasHolding && allTorqueOn;
+      if (arm.holding) arm.torqueState = "on";
       await dispatch("hold-pose", {label, confirmed: true, expected_raw: reviewed.plan.start_raw});
       unchanged();
       arm.current = await arm.bus.positions();
@@ -818,6 +819,35 @@ const hostedArm = (() => {
     const arm = data.label ? followers.get(data.label) : follower;
     if (!arm) throw new Error("Connect this arm in Robot first.");
     switch (action) {
+      case "release-torque": {
+        if (data.confirmed !== true) throw new Error("Support the arm and confirm Release torque first.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(other => other.moving)) throw new Error("Finish or cancel the active movement before releasing torque.");
+        // No await may separate the final intent check from the first write.
+        if (data.intent_stop_revision !== stopRevision || data.intent_setup_revision !== (verificationRevisions[arm.label] ?? 0)) throw new Error("Release torque was stopped or setup changed. Support the arm and review release again.");
+        arm.holding = false;
+        arm.holdUnverified = true;
+        arm.torqueReleased = false;
+        arm.torqueState = "unknown";
+        arm.stopped = true;
+        preview = offer = verificationOffer = openOffer = undefined;
+        delete verifiedSession[arm.label];
+        try {
+          const values = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 0]));
+          await (arm.bus.writeVerified ?? ServoSerial.prototype.writeVerified).call(arm.bus, SERIAL_REG.torque, values, 1);
+        } catch (error) {
+          arm.tuningUnsafe = true;
+          error.arm = arm.snapshot();
+          throw error;
+        }
+        arm.holdUnverified = false;
+        arm.torqueReleased = true;
+        arm.torqueState = "off";
+        try {
+          arm.current = await arm.bus.positions();
+          arm.validatePositions(arm.current);
+        } catch (error) { arm.poseReadError = String(error.message ?? error); }
+        return arm.snapshot();
+      }
       case "hold-pose": {
         if (!data.confirmed) throw new Error("Support the arm and confirm Hold current pose first.");
         if (replay || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
@@ -923,8 +953,9 @@ const hostedArm = (() => {
   async function request(action, data = {}) {
     const requestedStopRevision = stopRevision;
     const requestedOpenRevision = openRevisions[data.label] ?? 0;
+    const requestedSetupRevision = verificationRevisions[data.label] ?? 0;
     if (code) {
-      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
+      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
         if (route.steps.some(step => step.actions || step.follower)) {
@@ -973,7 +1004,7 @@ const hostedArm = (() => {
     // A manual alignment read owns the same serial gate. A button action waits
     // for that read to finish, then performs its own normal fresh preflight.
     if (referenceRead && action !== "midpoint-reference") await referenceRead.catch(() => {});
-    if (["verification-run", "hold-pose", "return-rest", "deploy", "move", "open-pose-run", "open-pose-prepare"].includes(action) && requestedStopRevision !== stopRevision) {
+    if (["verification-run", "hold-pose", "return-rest", "deploy", "move", "open-pose-run", "open-pose-prepare", "release-torque"].includes(action) && requestedStopRevision !== stopRevision) {
       throw new Error("Movement stopped while waiting for USB. Review the arm before requesting another move.");
     }
     if (action.startsWith("open-pose-") && requestedOpenRevision !== (openRevisions[data.label] ?? 0)) throw new Error("The open-pose operation was cancelled. Preview again.");
@@ -999,7 +1030,8 @@ const hostedArm = (() => {
       if (action.startsWith("open-pose-") && (requestedStopRevision !== stopRevision || requestedOpenRevision !== (openRevisions[data.label] ?? 0))) {
         throw new Error("The open-pose operation was stopped or cancelled while waiting for USB. Preview again.");
       }
-      const operation = dispatch(action, data);
+      if (action === "release-torque" && (requestedStopRevision !== stopRevision || requestedSetupRevision !== (verificationRevisions[data.label] ?? 0))) throw new Error("Release torque was stopped or setup changed. Support the arm and review release again.");
+      const operation = dispatch(action, action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
       return await operation;
