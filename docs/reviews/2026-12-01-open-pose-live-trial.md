@@ -37,3 +37,13 @@ With the user's fresh support confirmation, root used Release torque. The UI ver
 Screenshot: `/tmp/so101-2026-12-01-wrist-flex-open-retry.png`.
 
 Torque-off positioning reference: `/tmp/so101-2026-12-01-clear-open-rest-reference.png`.
+
+## Fixed-bench constraint for subsequent tests
+
+The user specified that the arm is fixed on a bench and requested avoiding movements that could hit it. Subsequent physical verification must use a raised, clear open rest, test one joint at a time with the others at rest, and record bench-limited endpoints separately from calibrated/mechanical limits. Do not repeat the distal-first midpoint route from the contacted posture. Contact is not evidence for increasing gain or output caps.
+
+A read-only geometry review found that the viewer draws its decorative bench at model Z = −8 mm, while the static base mesh reaches Z = −2.4 mm. For the earlier raw pose 2302/2006/2474/2760/2050/2044, using the midpoint mapping, all +1 directions and an approximate gripper span of 1463 ticks, decoded gripper geometry reaches Z ≈ −4.01 mm. That is only 3.99 mm above the drawn bench and 1.61 mm below a plane at the base-mesh bottom, consistent with the reported contact. This conditional model calculation is not a physical clearance measurement.
+
+There is no collision checker. Ordinary `BrowserFollower.model()` and `midpointReferenceModel()` also use different encoder-to-model origins. Before a software bench guard could authorize physical motion, model-to-real alignment, the physical mounting plane, conservative swept link geometry and a clearance margin would need validation. Supports, clamps, cables and self-collision are not represented. No automatic collision-avoidance feature was implemented or claimed in this review.
+
+Root's later read-only browser check still showed all six holding torques verified off. A shoulder-lift out-of-range warning had appeared at 807 ticks (minimum 813); the subsequent live read was back inside range at 1742 ticks. No bounds were widened, no holding torque or movement target was enabled, and no saved rest or motor setting changed. The user is still being asked to finish positioning the supported arm near the rendered elevated open-rest reference before a fresh pose check.
