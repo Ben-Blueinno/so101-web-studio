@@ -34,10 +34,13 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
   const requireRunning = () => { if (isStopped()) throw new Error("Open-pose movement stopped."); };
   const recoveryState = {};
   arm.motionFailure = undefined;
+  let lastSample;
   const read = async (recovery, window) => {
     arm.current = await arm.bus.positions();
+    const readAt = monotonic();
     recoveryState.watch?.observe(arm.current);
-    arm.bench.readSample(arm.current, window);
+    lastSample = arm.bench.readSample(arm.current, window);
+    lastSample.read_at = readAt;
     arm.bench.checkPose(arm.current, recovery);
     return {...arm.current};
   };
@@ -84,8 +87,9 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       await onProgress(copy(active), report.steps.length);
       active = undefined;
     }
-    const finalWindow = {last_read_at:monotonic()};
-    const verificationDeadline = finalWindow.last_read_at + 10000;
+    const verificationStartedAt = monotonic();
+    const finalWindow = arm.bench.startFeedbackWindow(verificationStartedAt, lastSample);
+    const verificationDeadline = verificationStartedAt + 10000;
     let heldSince;
     while (true) {
       requireRunning();

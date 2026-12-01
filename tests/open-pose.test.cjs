@@ -18,7 +18,16 @@ function config(){return {schema_version:1,robot_model:'so101_follower',calibrat
 function hardware(c=config()){
  const writes=[],raw=Object.fromEntries(joints.map(j=>[j,2100])),rest=Object.fromEntries(joints.map(j=>[j,2000]));
  const arm={current:{...raw},rest,stopped:false,calibration:c.calibration,directions:c.directions,scale:j=>j==='gripper'?100/(c.calibration[j].range_max-c.calibration[j].range_min):360/4095,validatePositions(p){for(const j of joints){if(!Number.isInteger(p[j])||p[j]<c.calibration[j].range_min||p[j]>c.calibration[j].range_max)throw Error('out of range');}},snapshot(){return {pose:{...this.current}};},bus:{async positions(){return {...arm.current};}},async moveTogether(targets,expected,criteria){writes.push({targets:{...targets},expected:{...expected},criteria:JSON.parse(JSON.stringify(criteria))});Object.assign(this.current,targets);return [{no_write:false,command_start_raw:{...expected}}];}};
- arm.bench={readSample(p,window){arm.validatePositions(p);if(window)window.observed_through=arm.clock();},checkPose(){}};
+ arm.bench={
+   startFeedbackWindow(){return {};},
+   readSample(p,window){
+     arm.validatePositions(p);
+     const sampledAt=arm.clock();
+     if(window)window.observed_through=sampledAt;
+     return {read_at:sampledAt,sampled_at:Object.fromEntries(joints.map(j=>[j,sampledAt]))};
+   },
+   checkPose(){}
+ };
  arm.clock=()=>performance.now();
  arm.recordMotionFailure=(error,targets)=>{arm.motionFailure={reason:error.message,targets_raw:targets};};
  return {arm,writes,rest};

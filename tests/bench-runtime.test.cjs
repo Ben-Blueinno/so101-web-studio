@@ -325,7 +325,7 @@ test("explicit stationary Hold works on an unverified arm without correction", a
 
 test("packet skew and a wall-clock jump preserve a full final holding interval", async () => {
   let goals = 0, planned, finalDelays = 0, wallOffset = 0;
-  const f = setup({...home, elbow_flex:2100}, {
+  const f = setup(fixture.poses.reported_bench_contact, {
     write(reg, values) { if (displacement(reg,values)) goals++; },
     sample(_raw, _writes, _now, advance) { advance(18); },
     feedback(packets) { joints.forEach((j,i) => { packets[j].sampled_at -= (5-i)*3; }); },
@@ -360,6 +360,62 @@ test("a single encoder feedback gap stops recovery even with timely complete sca
   assert.match(report.error, /shoulder_pan.*feedback gap/i);
   assert.deepEqual(Array.from(report.steps[0].snapshot.motion_trace, s => s.elapsed_ms), [215,555]);
 });
+
+for (const handoff of ["recovery goal", "ordinary goal", "final verification"]) {
+  test("a single encoder gap at the handoff to " + handoff + " stops open pose", async () => {
+    let goal = 0, handoffGoal, planned, afterGoal = 0, prewrite = false;
+    let previousReceipt, nextReceipt, completedRead, issuedAt;
+    const final = handoff === "final verification";
+    const f = setup(final ? {...home, elbow_flex:2100} : fixture.poses.reported_bench_contact, {
+      write(reg, values, _settings, now) {
+        if (!displacement(reg, values)) return;
+        goal++;
+        afterGoal = 0;
+        if (goal === handoffGoal) issuedAt = now;
+      },
+      read(reg) { if (!final && goal === handoffGoal - 1 && reg === 40) prewrite = true; },
+      sample(_raw, _writes, now, advance) {
+        afterGoal++;
+        if (prewrite || (final && goal === planned && afterGoal === 12)) {
+          previousReceipt = now;
+          advance(300);
+          completedRead = now + 300;
+          prewrite = false;
+        } else if ((final ? goal === planned && afterGoal === 13 : goal === handoffGoal && afterGoal === 1) &&
+            previousReceipt !== undefined) {
+          advance(310);
+          nextReceipt = now + 310;
+        }
+      },
+      feedback(packets) {
+        if (packets.shoulder_pan.sampled_at === completedRead) packets.shoulder_pan.sampled_at = previousReceipt;
+      },
+    });
+    await f.connect();
+    const preview = await f.request("open-pose-prepare");
+    planned = preview.plan.total_count;
+    if (!final) {
+      const index = handoff === "recovery goal" ? 1 : preview.plan.steps.findIndex(s => s.kind !== "lift_away");
+      assert.equal(preview.plan.steps[index - 1].kind, "lift_away");
+      assert.equal(preview.plan.steps[index].kind === "lift_away", handoff === "recovery goal");
+      handoffGoal = index + 1;
+    }
+    const {report} = await f.run(preview);
+    assert.equal(nextReceipt - previousReceipt, 610);
+    assert.equal(nextReceipt - completedRead, 310);
+    assert.equal(report.outcome, "failed", "the run advanced across the encoder observation gap");
+    assert.match(report.error, /shoulder_pan.*feedback gap/i);
+    const failure = report.final_snapshot.motion_failure;
+    assert.equal(failure.feedback.shoulder_pan.sampled_at, nextReceipt);
+    assert.equal(report.steps.length, final ? planned : handoffGoal);
+    if (!final) {
+      assert.equal(nextReceipt - issuedAt, 310);
+      assert.equal(report.steps.at(-1).outcome, "failed");
+      assert.deepEqual(Array.from(report.steps.at(-1).snapshot.motion_trace, s => s.elapsed_ms), [310]);
+      assert.equal(goal, handoffGoal + 1, "only the issued goals and one abort Hold were sent");
+    }
+  });
+}
 
 test("a skipped different axis keeps its own reversal guard while the issued goal stays active", async () => {
   const start = fixture.poses.reported_bench_contact;

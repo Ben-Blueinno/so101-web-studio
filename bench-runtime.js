@@ -31,10 +31,17 @@ function createBenchRuntime(arm) {
   function requireMatch() {
     if (!matchedNow()) throw new Error("Compare the measured Reach open pose preview with the physical arm and confirm the model match first.");
   }
+  function startFeedbackWindow(startedAt, sample) {
+    // The operation has its own first-read deadline. Keep the previous scan
+    // completion and each encoder's receipt as separate observation times.
+    return {started_at:startedAt, last_read_at:sample?.read_at ?? startedAt, sampled_at:{...sample?.sampled_at}};
+  }
   function readSample(raw, window) {
     arm.validatePositions(raw);
     const now = performance.now();
-    if (window && (now < window.last_read_at || now - window.last_read_at > BENCH_FEEDBACK_MAX_GAP_MS))
+    if (window && (now < window.last_read_at || now < window.started_at ||
+        now - window.last_read_at > BENCH_FEEDBACK_MAX_GAP_MS ||
+        (window.observed_through === undefined && now - window.started_at > BENCH_FEEDBACK_MAX_GAP_MS)))
       throw new Error("Bench feedback gap exceeded the continuous observation window.");
     const received = {};
     for (const j of SERIAL_JOINTS) {
@@ -43,17 +50,18 @@ function createBenchRuntime(arm) {
           now - s.sampled_at > BENCH_FEEDBACK_MAX_GAP_MS || s.status !== 0)
         throw new Error(j + ": stale, missing or faulted bench feedback.");
       if (window) {
-        const previous = window.sampled_at?.[j] ?? window.last_read_at;
-        if (s.sampled_at < previous || s.sampled_at - previous > BENCH_FEEDBACK_MAX_GAP_MS)
+        const previous = window.sampled_at[j] ?? window.started_at;
+        if (s.sampled_at < window.started_at || s.sampled_at < previous || s.sampled_at - previous > BENCH_FEEDBACK_MAX_GAP_MS)
           throw new Error(j + ": bench feedback gap or out-of-order sample.");
-        received[j] = s.sampled_at;
       }
+      received[j] = s.sampled_at;
     }
     if (window) {
       window.last_read_at = now;
       window.sampled_at = received;
       window.observed_through = Math.min(...Object.values(received));
     }
+    return {read_at:now, sampled_at:received};
   }
   function checkPose(raw, recovery = false) {
     const b = pose(raw);
@@ -119,7 +127,7 @@ function createBenchRuntime(arm) {
     }
     return progressed;
   }
-  function startRecoveryWatch(start, step, issued, startedAt) {
+  function startRecoveryWatch(start, step, issued, window) {
     const j = step.joint;
     const tracked = [];
     function includeWaypoint(raw, waypoint) {
@@ -129,7 +137,6 @@ function createBenchRuntime(arm) {
       tracked.push({joint, direction, radiansPerTick, peak:direction * raw[joint]});
     }
     includeWaypoint(start, step);
-    const window = {last_read_at:startedAt};
     const watch = {joint:j, target:step.raw_target, issued, settled:false, window, includeWaypoint, observe(raw) {
       readSample(raw, window);
       checkPose(raw, true);
@@ -155,7 +162,7 @@ function createBenchRuntime(arm) {
     }};
     return watch;
   }
-  return Object.freeze({geometry,registration,model,pose,status,requireMatch,readSample,checkPose,checkEdge,checkExpected,
+  return Object.freeze({geometry,registration,model,pose,status,requireMatch,startFeedbackWindow,readSample,checkPose,checkEdge,checkExpected,
     checkConfig,configIdentity,checkCalibration,observeRecovery,startRecoveryWatch,confirmMatch:()=>{matched=identity();}});
 }
 

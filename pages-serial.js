@@ -319,10 +319,10 @@ class BrowserFollower {
     }
     this.current = await this.bus.positions();
     if (this.stopped) throw new Error("Movement stopped before the next servo write.");
+    const sample = this.bench.readSample(this.current);
+    const guard = check(this.current);
     this.bench.readSample(this.current);
-    const result = check(this.current);
-    this.bench.readSample(this.current);
-    return result;
+    return {guard, sample};
   }
 
   async holdCurrentPose(identity = this.benchConfig, check = raw => this.bench.checkPose(raw)) {
@@ -435,7 +435,7 @@ class BrowserFollower {
       checkEdge(this.current);
       const checkPrewrite = raw => { recoveryState.watch?.observe(raw); return checkEdge(raw); };
       await this.holdCurrentPose(identity, checkPrewrite);
-      const guard = await this.benchPrewrite(identity, checkPrewrite, {holding:true});
+      const {guard, sample} = await this.benchPrewrite(identity, checkPrewrite, {holding:true});
       if (this.stopped) throw new Error("Movement stopped.");
       const fresh = {...this.current};
       const axes = Object.entries(targets).map(([joint, target]) => {
@@ -447,19 +447,19 @@ class BrowserFollower {
       const start = performance.now();
       const timeout = Math.max(10000, ...axes.map(axis => axis.bestError * axis.scale * 200 + 8000));
       let settledSince;
-      const window = {last_read_at:start};
+      const window = this.bench.startFeedbackWindow(start, sample);
 
       if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
       // Like Bambot, send the complete reviewed target in one synchronized write.
       // The servo's configured speed/acceleration control the physical movement.
       if (!guard.no_write) {
-        recoveryState.watch = recovery ? this.bench.startRecoveryWatch(fresh, step, true, start) : undefined;
+        recoveryState.watch = recovery ? this.bench.startRecoveryWatch(fresh, step, true, window) : undefined;
         issued = true;
         await this.bus.write(SERIAL_REG.goal, targets, 2);
       } else {
         // A skipped waypoint leaves the previous servo goal and its peak live.
         if (recoveryState.watch) recoveryState.watch.includeWaypoint(fresh, step);
-        else recoveryState.watch = this.bench.startRecoveryWatch(fresh, step, false, start);
+        else recoveryState.watch = this.bench.startRecoveryWatch(fresh, step, false, window);
       }
       for (const {joint, target} of guard.no_write ? [] : axes) {
         if (this.stopped) throw new Error("Movement stopped. Review the arm pose.");
