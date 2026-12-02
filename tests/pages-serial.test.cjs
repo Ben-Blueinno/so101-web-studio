@@ -11,10 +11,12 @@ function controller(options = {}) {
   let now = 0;
   let arm;
   const commands = [];
+  const torqueReads = [];
   const samples = [];
   const pose = Object.fromEntries(joints.map(joint => [joint, 2000]));
   const goals = {...pose};
   let exactAt;
+  let torque = (options.holding ?? true) ? 1 : 0;
   const targets = options.targets ?? {elbow_flex: 2040};
   const context = vm.createContext({
     JOINTS: Object.fromEntries(joints.map(joint => [joint, joint])),
@@ -44,10 +46,11 @@ function controller(options = {}) {
         Object.assign(goals, values);
         if (Object.keys(targets).every(joint => values[joint] === targets[joint])) exactAt ??= now;
       }
+      if (register === 40) torque = Object.values(values)[0];
       options.onWrite?.({register, arm});
     },
     async read(id, register) {
-      if (register === 40) return Uint8Array.of(1);
+      if (register === 40) { torqueReads.push({id, value:torque, writes:commands.length}); return Uint8Array.of(torque); }
       assert.equal(register, 42);
       const goal = options.onRead?.({id, exactAt, goals}) ?? goals[joints[id - 1]];
       return Uint8Array.of(goal & 255, goal >> 8);
@@ -59,7 +62,7 @@ function controller(options = {}) {
   arm.benchConfig = arm.bench.configIdentity(config);
   context.readArmConfig = async()=>config;
   arm.holding = options.holding ?? true;
-  return {arm, commands, samples, targets, expected: {...pose}, clock: () => now, exactAt: () => exactAt};
+  return {arm, commands, torqueReads, samples, targets, expected: {...pose}, clock: () => now, exactAt: () => exactAt};
 }
 
 test('commands the exact final goal and verifies it for at least 500 ms', async () => {
@@ -528,6 +531,8 @@ test('verification rejects drift in follower first read before any goal or torqu
 });
 test('explicit initial hold verifies exact current goals and all torque readbacks',async()=>{
  const run=controller({holding:false});await run.arm.holdCurrentPose();assert.equal(run.arm.snapshot().holding,true);
+ assert.deepEqual(run.torqueReads.slice(0,6).map(read=>[read.id,read.value,read.writes]),joints.map((_,i)=>[i+1,0,0]));
+ assert.deepEqual(run.torqueReads.slice(6).map(read=>read.value),joints.map(()=>1));
  assert.deepEqual(run.commands[0].values,run.expected);assert.equal(run.commands[1].register,40);
 });
 test('failed torque readback never claims verified hold',async()=>{
