@@ -85,8 +85,15 @@ function createStudioSetupWorkflow() {
         const viewport = owner.kind === "program" ? get("viewer").parentElement : get(owner.label + "-verification-viewer");
         const marker = document.createComment("movement preview");
         viewport.before(marker);
+        let loading, loadingMarker;
+        if (owner.kind === "reach") {
+          loading = get(owner.label + "-open-pose-loading");
+          loadingMarker = document.createComment("open-pose loading");
+          loading.before(loadingMarker);
+          get("setup-dock-viewport").append(loading);
+        }
         get("setup-dock-viewport").append(viewport);
-        restoreViewport = () => marker.replaceWith(viewport);
+        restoreViewport = () => { marker.replaceWith(viewport); loadingMarker?.replaceWith(loading); };
         const names = {reach:"Open-pose route", test:"Joint checks", rest:"Return to rest", program:"Python route"};
         setText(get("setup-dock-title"), names[owner.kind] + (owner.label ? " · Arm " + owner.label : ""));
       }

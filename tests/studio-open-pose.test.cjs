@@ -244,3 +244,37 @@ test('read-only Stop failure survives preview cleanup',async()=>{
  assert.match(f.get('open-pose-status').textContent,/Stop register read failed/);
  assert.match(f.get('open-pose-status').textContent,/preview again/i);
 });
+
+test('preparation shows loading beside an available Stop until a route response arrives', async () => {
+  const f=fixture(); let resolve, finish;
+  f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>resolve=r):action==='open-pose-previewed'?new Promise(r=>finish=r):undefined);
+  assert.equal(f.get('open-pose-loading').hidden,true);
+  const started=f.get('reach-open-pose').onclick();
+  assert.equal(f.get('open-pose-loading').hidden,false);
+  assert.equal(f.get('open-pose-stop').hidden,false);
+  assert.equal(f.get('open-pose-stop').disabled,false);
+  resolve(f.prepared);
+  while(!finish) await Promise.resolve();
+  assert.equal(f.get('open-pose-loading').hidden,true);
+  assert.match(f.get('open-pose-status').textContent,/preview only/i);
+  finish({}); await started;
+  assert.equal(f.get('open-pose-loading').hidden,true);
+});
+
+test('preparation errors, Stop and disconnect clear the loading indicator', async () => {
+  const error=fixture(); error.setResponder(action=>action==='open-pose-prepare'?Promise.reject(Error('Read failed')):undefined);
+  await error.get('reach-open-pose').onclick();
+  assert.equal(error.get('open-pose-loading').hidden,true);
+  assert.match(error.get('open-pose-status').textContent,/Read failed/);
+  for (const disconnect of [false,true]) {
+    const f=fixture(); let resolve;
+    f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>resolve=r):undefined);
+    const started=f.get('reach-open-pose').onclick();
+    assert.equal(f.get('open-pose-loading').hidden,false);
+    if (disconnect) f.ui.sync(false,false); else await f.get('open-pose-stop').onclick();
+    assert.equal(f.get('open-pose-loading').hidden,true);
+    resolve(f.prepared); await started;
+    assert.equal(f.get('open-pose-loading').hidden,true);
+    assert.equal(f.calls.some(([name])=>name==='open-pose-previewed'||name==='open-pose-run'),false);
+  }
+});

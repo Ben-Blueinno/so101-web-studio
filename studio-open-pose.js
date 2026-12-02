@@ -1,7 +1,7 @@
 "use strict";
 
 function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, onRunStart = () => {}, onResult = () => {}, confirm = confirmAction}) {
-  const button = get("reach-open-pose"), stop = get("open-pose-stop"), status = get("open-pose-status");
+  const button = get("reach-open-pose"), stop = get("open-pose-stop"), status = get("open-pose-status"), loading = get("open-pose-loading");
   button.setAttribute("aria-label", `Reach open pose on arm ${label}`);
   stop.setAttribute("aria-label", `Stop reaching open pose on arm ${label}`);
   let phase, token, cancelled = false, pollTimer, locked = false, connected = false, operation = 0;
@@ -11,6 +11,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     button.disabled = active() || locked || !connected;
     stop.hidden = !active();
     stop.disabled = !active() || cancelled;
+    loading.hidden = phase !== "preparing" || cancelled;
   }
   const clearance = get("open-pose-clearance");
   const mm = metres => Number.isFinite(metres) ? (metres * 1000).toFixed(1) + " mm" : "unavailable";
@@ -168,10 +169,11 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     operation++;
     onResult(false);
     phase = "preparing"; cancelled = false; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
-    status.hidden = false; status.textContent = "Preparing a read-only preview of the path to open pose…";
+    status.hidden = false; status.textContent = "Reading the arm and planning a read-only open-pose preview…";
     controls(); setBusy(true);
     try {
       const prepared = await api("open-pose-prepare");
+      phase = "previewing"; controls();
       token = prepared.token ?? prepared.review_token;
       if (cancelled) { await cancelOffer(); return; }
       if (prepared.plan.outcome !== "checked") {
@@ -201,7 +203,6 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         return;
       }
       if (!token) throw new Error("The checked preview has no review token. Prepare it again.");
-      phase = "previewing";
       for (let index = 0; index < prepared.model_poses.length; index++) {
         if (cancelled) { await cancelOffer(); return; }
         const step = prepared.plan.steps[index - 1];

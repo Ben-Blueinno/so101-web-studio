@@ -189,3 +189,12 @@ test("verification USB link focuses the heading when the setup action is disable
   assert.equal(f.get("setup-next").disabled, true);
   assert.equal(f.get("setup-title").focused, true);
 });
+
+test('open-pose loading feedback follows the preview into the Stop dock', () => {
+  const f=workspace(), loading=f.get('A-open-pose-loading'), origin=f.get('loading-origin');
+  origin.append(loading); f.ctx.setupMotion={kind:'reach',label:'A'}; f.ui.sync();
+  assert.equal(loading.parentElement,f.get('setup-dock-viewport'));
+  assert.equal(f.get('setup-dock-stop').disabled,false);
+  f.ctx.setupMotion=undefined; f.ui.sync();
+  assert.equal(loading.parentElement,origin);
+});
