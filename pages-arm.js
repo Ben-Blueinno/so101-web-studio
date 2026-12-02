@@ -78,6 +78,22 @@ const hostedArm = (() => {
     return {running: Boolean(active), phase: arm?.moving ? "moving" : active?.phase ?? "idle",
       bench: arm?.bench.status(arm.current), warning: active?.warning, progress: active?.progress, arm: arm?.snapshot(), model_pose, report: openReports[label]};
   }
+  function reviewedPoseDrift(arm, reviewed, actual, phase) {
+    const tolerance = 0.5;
+    const joints = SERIAL_JOINTS.flatMap(joint => {
+      const difference = Math.abs(actual[joint] - reviewed[joint]) * arm.scale(joint);
+      if (difference <= tolerance + 1e-9) return [];
+      return [{joint, reviewed_raw:reviewed[joint], actual_raw:actual[joint],
+        reviewed:arm.units(joint,reviewed[joint]), measured:arm.units(joint,actual[joint]),
+        error:difference, tolerance, unit:joint === "gripper" ? "%" : "°"}];
+    });
+    if (!joints.length) return;
+    const label = {before_holding:"Before holding", preparing_hold:"While preparing hold", holding_countdown:"During holding countdown"}[phase];
+    const details = joints.map(item => `${JOINTS[item.joint]} measured ${item.measured.toFixed(2)}${item.unit} (${item.actual_raw} ticks), reviewed ${item.reviewed.toFixed(2)}${item.unit} (${item.reviewed_raw} ticks), error ${item.error.toFixed(2)}${item.unit}, tolerance ${item.tolerance.toFixed(2)}${item.unit}${item.unit === "%" ? " (percentage points)" : ""}`).join(" · ");
+    const error = new Error(`${label}: the arm moved after the open-pose review. ${details}. Keep the arm supported and preview again. If it keeps drifting, stop and inspect the arm before retrying.`);
+    error.review_drift = {phase, joints};
+    throw error;
+  }
   async function openPoseAction(action, data) {
     const label = data.label, arm = followers.get(label);
     if (!["A", "B"].includes(label) || !arm) throw new Error("Connect this arm by USB before reaching the open pose.");
@@ -149,8 +165,8 @@ const hostedArm = (() => {
     if (bench.status(arm.current).model_match !== "confirmed" && data.model_match_confirmed !== true)
       throw new Error("Confirm that the measured model, jaw and mounting match the physical arm.");
     if (reviewed.plan.steps.length) requireOutput();
-    const requireReviewedPose = () => {
-      if (SERIAL_JOINTS.some(joint => Math.abs(arm.current[joint] - reviewed.plan.start_raw[joint]) * arm.scale(joint) > .5 + 1e-9)) throw new Error("The arm moved after the open-pose review. Preview again.");
+    const requireReviewedPose = (phase = "before_holding") => {
+      reviewedPoseDrift(arm, reviewed.plan.start_raw, arm.current, phase);
       const outside = checkMidpointReference(arm.current, configuration.calibration).unreached;
       if (outside.some(joint => !reviewed.plan.commanded_joints.includes(joint))) throw new Error("An initially aligned joint left the midpoint band. Preview again.");
     };
@@ -199,7 +215,7 @@ const hostedArm = (() => {
       await holdSupportedPose(arm, reviewed.plan.start_raw, identity, guardHolding, holdingEvidence);
       unchanged();
       arm.current = await arm.bus.positions();
-      unchanged(); bench.readSample(arm.current); requireReviewedPose(); guardHolding(arm.current);
+      unchanged(); bench.readSample(arm.current); requireReviewedPose("preparing_hold"); guardHolding(arm.current);
       run.phase = "holding_countdown";
       const deadline = Date.now() + 5000;
       run.warning = {holding: true, delay_ms: 5000, deadline_ms: deadline};
@@ -208,7 +224,7 @@ const hostedArm = (() => {
         await serialDelay(Math.min(500, deadline - Date.now()));
         unchanged();
         arm.current = await arm.bus.positions();
-        unchanged(); bench.readSample(arm.current); requireReviewedPose(); guardHolding(arm.current);
+        unchanged(); bench.readSample(arm.current); requireReviewedPose("holding_countdown"); guardHolding(arm.current);
       }
       run.warning = undefined;
       run.phase = "warning";
@@ -222,6 +238,7 @@ const hostedArm = (() => {
       arm.stopped = true;
       if (["holding", "holding_countdown"].includes(run.phase) && (!run.stopRequested || error.incomplete_scan)) {
         arm.recordMotionFailure(error, {}, {phase:run.phase, ...holdingEvidence});
+        if (error.review_drift) arm.motionFailure.review_drift = error.review_drift;
       }
       const report = {schema_version: 1, operation: "reach_open_pose", outcome: run.stopRequested ? "stopped" : "failed", steps: [], error: String(error.message ?? error), final_pose: null, unrun_count: reviewed.plan.total_count};
       try {
@@ -813,7 +830,10 @@ const hostedArm = (() => {
     if (arm.holding) return arm.snapshot();
     if (!motionRequest.stopRequested) arm.stopped = false;
     const requireReviewedHold = pose => {
-      if (expectedRaw && SERIAL_JOINTS.some(joint => !Number.isInteger(expectedRaw[joint]) || Math.abs(pose[joint] - expectedRaw[joint]) * arm.scale(joint) > .5 + 1e-9)) throw new Error("The supported pose left the reviewed open-pose start before holding torque. Preview again.");
+      if (expectedRaw) {
+        if (SERIAL_JOINTS.some(joint => !Number.isInteger(expectedRaw[joint]))) throw new Error("The reviewed open-pose start is invalid. Preview again.");
+        reviewedPoseDrift(arm, expectedRaw, pose, "preparing_hold");
+      }
     };
     const before = await arm.bus.positions();
     arm.current = before;
