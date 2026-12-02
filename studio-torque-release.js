@@ -1,7 +1,7 @@
 "use strict";
 
 function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy, onArm, onReleaseStart}) {
-  let locked = false, connected = false, active = false, lastVerifiedOff = false;
+  let locked = false, connected = false, active = false, stateNotice = false;
   function controls() {
     for (const button of buttons) button.disabled = locked || !connected || active;
   }
@@ -10,7 +10,7 @@ function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy,
   }
   async function release() {
     if (active || locked || !connected) return;
-    lastVerifiedOff = false;
+    stateNotice = false;
     active = true; controls(); setBusy(true);
     try {
       if (!await confirm(`Support Arm ${label} firmly before continuing. This turns off holding torque on all six motors; the arm may drop. Keep supporting it after release.`, "Release torque")) {
@@ -24,10 +24,11 @@ function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy,
       if (arm.torque_released !== true || arm.torque_state !== "off") {
         throw new Error("The six motor torque-off readings were not verified.");
       }
-      lastVerifiedOff = true;
+      stateNotice = true;
       message(`All six motor holding torques are verified off. Keep Arm ${label} supported.${arm.pose_read_error ? " Pose readback unavailable: " + arm.pose_read_error : ""}`);
     } catch (error) {
       if (error.arm) onArm(error.arm);
+      stateNotice = true;
       message(`Torque release not verified · ${error.message} Keep Arm ${label} supported; torque state may be unknown.`);
     } finally {
       active = false; setBusy(false); controls();
@@ -41,12 +42,21 @@ function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy,
     locked = isLocked; connected = isConnected; controls();
     if (active) return;
     if (!connected) {
-      lastVerifiedOff = false;
+      stateNotice = false;
       for (const status of statuses) status.hidden = true;
-    } else if (lastVerifiedOff && arm && (arm.torque_released !== true || arm.torque_state !== "off")) {
-      lastVerifiedOff = false;
-      if (arm.torque_state === "unknown" || arm.hold_unverified) message(`Torque state is unknown. Keep Arm ${label} supported.`);
-      else for (const status of statuses) status.hidden = true;
+    } else if (stateNotice && arm) {
+      const verifiedOff = arm.torque_released === true && arm.torque_state === "off" && !arm.hold_unverified;
+      const verifiedOn = arm.holding === true && arm.torque_state === "on" && !arm.hold_unverified;
+      if (verifiedOn) {
+        stateNotice = false;
+        for (const status of statuses) status.hidden = true;
+      } else if (verifiedOff) {
+        message(`All six motor holding torques are verified off. Keep Arm ${label} supported.${arm.pose_read_error ? " Pose readback unavailable: " + arm.pose_read_error : ""}`);
+      } else if (arm.torque_state === "on") {
+        message(`All six motor torque registers read on. Position hold is not verified. Keep Arm ${label} supported.`);
+      } else if (!statuses[0]?.textContent?.includes("Torque release not verified")) {
+        message(`Torque state is unknown. Keep Arm ${label} supported.`);
+      }
     }
   }};
 }
