@@ -15,7 +15,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   const clearance = get("open-pose-clearance");
   const mm = metres => Number.isFinite(metres) ? (metres * 1000).toFixed(1) + " mm" : "unavailable";
   const linkName = name => name?.replace(/_so101_v1|_link$/g, "").replace(/_/g, " ");
-  let route, lastPose;
+  let route, lastPose, openPoseRecordText;
   function draw(pose, highlight) {
     lastPose = pose;
     render(pose, highlight);
@@ -52,20 +52,44 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     ].filter(Boolean).join(" · ");
     return link;
   }
+  function modelLimitDiagnostics(prepared) {
+    const reasons = prepared.bench?.reasons ?? [];
+    return Object.entries(SO101_ROUTE_SETTINGS.limits).flatMap(([joint, limits]) => {
+      const reason = joint + " outside registered model limits";
+      const angle = prepared.model_poses?.[0]?.[joint], tracking = prepared.registration?.tracking_rad?.[joint];
+      if (!reasons.includes(reason) || !prepared.plan.reason?.includes(reason) ||
+          !Number.isFinite(angle) || !Number.isFinite(tracking) || tracking < 0) return [];
+      const gripper = joint === "gripper";
+      const uncertainty = gripper ? tracking * 100 / (SO101_ROUTE_SETTINGS.gripperAngles[1] - SO101_ROUTE_SETTINGS.gripperAngles[0])
+        : tracking * 180 / Math.PI;
+      return [{joint, projected_angle:angle, limits:[...limits], uncertainty, unit:gripper ? "%" : "°"}];
+    });
+  }
   function showRecord(prepared, report, bench) {
     const targets = prepared.plan.targets_raw;
     const final = report?.final_pose;
     const failure = report?.final_snapshot?.motion_failure;
     const errorTicks = final && targets && Object.fromEntries(Object.keys(targets).map(joint => [joint, final[joint] - targets[joint]]));
-    get("verification-feedback").textContent = JSON.stringify({
+    openPoseRecordText = JSON.stringify({
+      record_status:`Snapshot from the Reach open pose ${report ? "run and its preview" : "preview"}; not live.` +
+        (connected ? "" : " Historical: disconnected; previous evidence retained."),
       operation:"Reach open pose", outcome:report?.outcome ?? prepared.plan.outcome, model_match:bench?.model_match,
       contract:prepared.contract, nominal_initial_clearance_m:prepared.nominal_initial_clearance_m,
       full_buffer_minimum_m:prepared.minimum_clearance_m, ordinary_minimum_m:prepared.ordinary_minimum_m,
       registration:prepared.registration, start_raw:prepared.plan.start_raw, targets_raw:targets,
+      model_limit_diagnostics:modelLimitDiagnostics(prepared),
       final_raw:final, final_read_at:report?.final_read_at, error_ticks:errorTicks, final_read_error:report?.final_read_error,
       fault_clearance:failure?.measurement_source === "incomplete_scan" ? "Unavailable for the incomplete encoder scan." : undefined,
       motion_failure:failure, error:report?.error,
     }, null, 2);
+    get("verification-feedback").textContent = openPoseRecordText;
+  }
+  function markRecordHistorical(reason) {
+    const feedback = get("verification-feedback");
+    if (!openPoseRecordText || feedback.textContent !== openPoseRecordText) return;
+    const record = JSON.parse(openPoseRecordText);
+    record.record_status = record.record_status.split(" Historical:")[0] + " Historical: " + reason + "; previous evidence retained.";
+    feedback.textContent = openPoseRecordText = JSON.stringify(record, null, 2);
   }
   function show(value) {
     const step = value.warning?.joint ? value.warning : value.progress?.step;
@@ -140,6 +164,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   stop.onclick = () => stopOperation();
   button.onclick = async () => {
     if (active() || locked || !connected) return;
+    markRecordHistorical("a new read was requested");
     operation++;
     onResult(false);
     phase = "preparing"; cancelled = false; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
@@ -153,7 +178,13 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         const closestLink = showClearance({bench:prepared.bench, sample:"Measured start"});
         if (prepared.model_poses?.[0]) draw(prepared.model_poses[0], {closestLink});
         showRecord(prepared, undefined, prepared.bench);
-        status.textContent = "No checked route · " + (prepared.plan.reason ?? "unknown planner outcome");
+        const diagnostics = modelLimitDiagnostics(prepared);
+        const details = diagnostics.map(({joint, projected_angle, limits, uncertainty, unit}) => joint === "gripper"
+          ? `${JOINTS[joint]}: projected model jaw aperture ${projected_angle.toFixed(2)}%, model aperture range ${limits[0].toFixed(2)} to ${limits[1].toFixed(2)}%, with ±${uncertainty.toFixed(2)} percentage points uncertainty applied (values rounded). This is different from the calibration-based controller percent.`
+          : `${JOINTS[joint] ?? joint}: projected starting angle ${projected_angle.toFixed(2)}${unit}, model range ${limits[0].toFixed(2)} to ${limits[1].toFixed(2)}${unit}, with ±${uncertainty.toFixed(2)}${unit} uncertainty applied (values rounded).`).join(" ");
+        status.textContent = "No checked route · " + (prepared.plan.reason ?? "unknown planner outcome") +
+          (details ? " " + details + " Preview is blocked. Check calibration, direction and model mapping against the physical arm." +
+            (prepared.bench?.model_match !== "confirmed" ? " Physical model match is unverified." : "") : "");
         onResult(false);
         return;
       }
@@ -245,6 +276,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   return {
     active, clearClearance,
     sync(isLocked, isConnected) {
+      if (!isConnected && connected) markRecordHistorical("disconnected");
       if (!isConnected && connected && !active()) { status.hidden = true; clearClearance(); route = lastPose = undefined; }
       locked = isLocked; connected = isConnected;
       if (!connected && active()) void stopOperation("Connection changed · stopping the open-pose operation.");

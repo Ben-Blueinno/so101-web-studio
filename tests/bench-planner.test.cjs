@@ -90,6 +90,25 @@ function build(start, target, reg, options) {
   return api.build(cfg, start, target, reg, api.geo, options);
 }
 
+test("reported model-limit refusal retains full-precision projection despite positive nominal clearance", async () => {
+  // Synthetic bounds include the supplied sample; the recorded fixture has narrower limits.
+  const calibration=structuredClone(cfg.calibration);
+  calibration.shoulder_lift.range_min=806;
+  calibration.elbow_flex.range_max=3119;
+  const config={calibration,directions:cfg.directions};
+  const start={shoulder_pan:1873,shoulder_lift:806,elbow_flex:3119,wrist_flex:2376,wrist_roll:2138,gripper:1953};
+  const reg=registration(), mapped=api.geo.rawPose(start,calibration,cfg.directions,reg);
+  const pose=api.geo.pose(mapped.angles_rad,reg);
+  assert.ok(Math.abs(mapped.model_pose.shoulder_lift - (-68.99185543974347)) < 1e-10);
+  assert.ok(Math.abs(pose.nominal_minimum_m - .01840018785401105) < 1e-10);
+  assert.deepEqual(pose.reasons,["shoulder_lift outside registered model limits"]);
+  const plan=await api.build(config,start,goal,reg,api.geo);
+  assert.equal(plan.outcome,"no_checked_route");
+  assert.equal(plan.reason,"shoulder_lift outside registered model limits");
+  assert.equal(plan.search_checks,0);
+  assert.deepEqual(plan.steps,[]);
+});
+
 test("standard home jaw and mounting assumptions preserve pending physical registration", () => {
   const r = registration();
   assert.equal(r.status, "unverified");
