@@ -15,3 +15,9 @@ Do not treat these checks as a reason to widen limits or adjust gains. A fresh v
 ## Saved-rest check
 
 A subsequent read-only attempt to prepare the existing Return to rest operation returned: “Explicitly save this arm’s supported rest before recovery.” Studio did not offer a return route or a movement confirmation. This establishes that the active connected setup has no usable saved rest for that operation; it does not establish that the current pose is a suitable rest. No motor or torque command was issued. The earlier failed range report remains historical and cannot substitute for a verified current rest pose.
+
+## Historical shoulder-pan evidence
+
+The Results export produced `/Users/ben/Downloads/so101-arm-a-verification.json` (SHA-256 `e588759f10005356810f03efa8b664246851c79a4e284b382c7eec412c01c03e`). The Python historical-report validator accepted it. Its recorded start is 23 November 2026, 18:34:03 Hong Kong time, and its arm name is `right arm`. Its calibration differs from the current assigned calibration, so the report does not establish that these angles or its rest are valid for the currently connected arm.
+
+With the historical calibration, shoulder pan was configured P24/I0/D32 and 100% caps. The report records completed positive excursions at raw 2040 and 2062 (approximately 7.52° and 9.45° in that calibration), followed by completed returns to raw 2011 (approximately 4.97°) against a rest target of raw 2010 (approximately 4.88°), with errors within the then-selected 0.5° tolerance. These are discrete historical measured endpoints and returns, not a verified continuous range or current-arm limits. The nominal negative excursion targeted raw 2009 but measured 2010, so it did not establish a negative movement. The overall run failed on shoulder lift and ended with rest unverified. The report cannot authorize replay or establish current tracking, model registration or safety.
