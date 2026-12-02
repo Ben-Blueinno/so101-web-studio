@@ -4,7 +4,7 @@ function fixture(){
  const get=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',setAttribute(){}});return nodes.get(id);};
  const prepared={token:'open-review',plan:{outcome:'checked',steps:[{joint:'elbow_flex',raw_target:2047,target:0}],total_count:1,criteria:{max_step:3,tolerance:.5,hold_ms:500,band_percent:.5},start_raw:{elbow_flex:2030},targets_raw:{elbow_flex:2047}},model_poses:[{elbow_flex:1},{elbow_flex:0}]};
  const result={running:false,arm:{label:'A',pose:{'elbow_flex.pos':0}},model_pose:{elbow_flex:0},report:{outcome:'completed',final_pose:{elbow_flex:2047},steps:[{}],comparison:{matched:true}}};
- const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex',shoulder_lift:'Shoulder lift'},SO101_ROUTE_SETTINGS:{limits:{shoulder_lift:[-59.89,140.1]},gripperAngles:[-.174533,1.74533]},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
+ const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex',shoulder_lift:'Shoulder lift',gripper:'Gripper'},SO101_ROUTE_SETTINGS:{limits:{shoulder_lift:[-59.89,140.1],gripper:[0,100]},gripperAngles:[-.174533,1.74533]},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
  let ui;
  ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);clearances.push(get('open-pose-clearance').textContent);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
@@ -106,6 +106,57 @@ test('missing model-limit details retain the original refusal without inventing 
   assert.equal(f.get('open-pose-status').textContent,'No checked route · shoulder_lift outside registered model limits');
   assert.deepEqual(JSON.parse(f.get('verification-feedback').textContent).model_limit_diagnostics,[]);
   assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare']);
+});
+
+test('gripper model-limit diagnosis distinguishes model jaw aperture from calibration-based controller percent', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'gripper outside registered model limits',steps:[]},
+    model_poses:[{gripper:100.2}],bench:{reasons:['gripper outside registered model limits']},
+    registration:{tracking_rad:{gripper:Math.PI/360}}});
+  await f.get('reach-open-pose').onclick();
+  const status=f.get('open-pose-status').textContent;
+  assert.match(status,/projected model jaw aperture 100\.20%/i);
+  assert.match(status,/model aperture range 0\.00 to 100\.00%/i);
+  assert.match(status,/0\.45 percentage points uncertainty/i);
+  assert.match(status,/different from.*calibration-based controller percent/i);
+  assert.doesNotMatch(status,/projected starting angle/i);
+});
+
+test('a failed new read marks the previous open-pose diagnostic historical without deleting it', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'contact too deep',steps:[]},model_poses:[{}]});
+  await f.get('reach-open-pose').onclick();
+  f.setResponder(action=>{if(action==='open-pose-prepare')throw Error('Encoder read failed');});
+  await f.get('reach-open-pose').onclick();
+  const record=JSON.parse(f.get('verification-feedback').textContent);
+  assert.match(record.record_status,/historical.*new.*read/i);
+  assert.equal(record.outcome,'no_checked_route');
+  assert.match(f.get('open-pose-status').textContent,/Encoder read failed/);
+});
+
+test('disconnect marks only this open-pose record historical, preserving other verification feedback', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'contact too deep',steps:[]},model_poses:[{}]});
+  await f.get('reach-open-pose').onclick();
+  f.ui.sync(false,false);
+  assert.match(JSON.parse(f.get('verification-feedback').textContent).record_status,/historical.*disconnect/i);
+  f.get('verification-feedback').textContent='separately owned verification evidence';
+  f.ui.sync(false,true);f.ui.sync(false,false);
+  assert.equal(f.get('verification-feedback').textContent,'separately owned verification evidence');
+});
+
+test('disconnect during a run retains its eventual failure evidence as historical', async () => {
+  const f=fixture();let finish;
+  f.setResponder(action=>action==='open-pose-run'?new Promise(resolve=>{finish=resolve;}):undefined);
+  const running=f.get('reach-open-pose').onclick();
+  while(!finish)await Promise.resolve();
+  f.ui.sync(false,false);
+  finish({...f.result,report:{outcome:'failed',error:'connection lost',final_pose:null,steps:[]}});
+  await running;
+  const record=JSON.parse(f.get('verification-feedback').textContent);
+  assert.match(record.record_status,/historical.*disconnect/i);
+  assert.equal(record.error,'connection lost');
+  assert.equal(record.outcome,'failed');
 });
 
 test('goal-only model-limit refusal is not described as a starting pose fault', async () => {
