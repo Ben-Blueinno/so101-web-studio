@@ -85,15 +85,19 @@ function createStudioSetupWorkflow() {
         const viewport = owner.kind === "program" ? get("viewer").parentElement : get(owner.label + "-verification-viewer");
         const marker = document.createComment("movement preview");
         viewport.before(marker);
-        let loading, loadingMarker;
+        let loading, loadingMarker, reachStatus, statusMarker;
         if (owner.kind === "reach") {
           loading = get(owner.label + "-open-pose-loading");
           loadingMarker = document.createComment("open-pose loading");
           loading.before(loadingMarker);
           get("setup-dock-viewport").append(loading);
+          reachStatus = get(owner.label + "-open-pose-status");
+          statusMarker = document.createComment("open-pose status");
+          reachStatus.before(statusMarker);
+          get("setup-dock-viewport").append(reachStatus);
         }
         get("setup-dock-viewport").append(viewport);
-        restoreViewport = () => { marker.replaceWith(viewport); loadingMarker?.replaceWith(loading); };
+        restoreViewport = () => { marker.replaceWith(viewport); loadingMarker?.replaceWith(loading); statusMarker?.replaceWith(reachStatus); };
         const names = {reach:"Open-pose route", test:"Joint checks", rest:"Return to rest", program:"Python route"};
         setText(get("setup-dock-title"), names[owner.kind] + (owner.label ? " · Arm " + owner.label : ""));
       }
@@ -102,7 +106,11 @@ function createStudioSetupWorkflow() {
     const message = owner.kind === "program" ? get("step-status").textContent
       : owner.kind === "rest" ? get(owner.label + "-verification-live").textContent
       : get(owner.label + (owner.kind === "reach" ? "-open-pose-status" : "-verification-status")).textContent;
-    setText(get("setup-dock-status"), owner.stopError || message);
+    const dockStatus = get("setup-dock-status");
+    dockStatus.hidden = owner.kind === "reach" && !owner.stopError;
+    if (owner.stopError) dockStatus.setAttribute("role", "status");
+    else dockStatus.removeAttribute("role");
+    setText(dockStatus, owner.stopError || message);
     get("setup-dock-stop").disabled = Boolean(owner.stopPending || owner.stopSent);
   }
   get("setup-dock-stop").onclick = async () => {

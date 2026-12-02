@@ -152,6 +152,10 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     if (!active()) return;
     cancelled = true;
     status.textContent = message ?? (phase === "running" ? "Stop requested · waiting for measured feedback." : "Stopping the open-pose preview…");
+    if (phase === "previewing" && route?.model_poses?.[0]) {
+      const closestLink = showClearance({bench:route.bench, sample:"Measured start before preview (not live)"});
+      draw(route.model_poses[0], {closestLink});
+    }
     controls();
     pendingStop = api("stop").then(async () => {
       stopError = "";
@@ -169,8 +173,9 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     operation++;
     onResult(false);
     phase = "preparing"; cancelled = false; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
-    status.hidden = false; status.textContent = "Reading the arm and planning a read-only open-pose preview…";
+    status.hidden = false; status.textContent = "";
     controls(); setBusy(true);
+    status.textContent = "Reading the arm and planning a read-only open-pose preview…";
     try {
       const prepared = await api("open-pose-prepare");
       phase = "previewing"; controls();
@@ -208,6 +213,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         const step = prepared.plan.steps[index - 1];
         const closestLink = step ? showClearance({step}) : showClearance({bench:prepared.bench, sample:"Measured start"});
         draw(prepared.model_poses[index], {joint:step?.joint, mode:"simulation", closestLink});
+        if (cancelled) { await cancelOffer(); return; }
         status.textContent = `Preview only · ${index}/${prepared.plan.total_count} moves${step ? " · " + JOINTS[step.joint] : " · current pose"}`;
         await new Promise(resolve => setTimeout(resolve, 80));
       }
