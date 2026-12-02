@@ -71,8 +71,9 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     const failure = report?.final_snapshot?.motion_failure;
     const errorTicks = final && targets && Object.fromEntries(Object.keys(targets).map(joint => [joint, final[joint] - targets[joint]]));
     openPoseRecordText = JSON.stringify({
+      record_status:`Snapshot from the Reach open pose ${report ? "run and its preview" : "preview"}; not live.` +
+        (connected ? "" : " Historical: disconnected; previous evidence retained."),
       operation:"Reach open pose", outcome:report?.outcome ?? prepared.plan.outcome, model_match:bench?.model_match,
-      record_status:connected ? undefined : "Historical: disconnected; previous evidence retained.",
       contract:prepared.contract, nominal_initial_clearance_m:prepared.nominal_initial_clearance_m,
       full_buffer_minimum_m:prepared.minimum_clearance_m, ordinary_minimum_m:prepared.ordinary_minimum_m,
       registration:prepared.registration, start_raw:prepared.plan.start_raw, targets_raw:targets,
@@ -87,7 +88,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     const feedback = get("verification-feedback");
     if (!openPoseRecordText || feedback.textContent !== openPoseRecordText) return;
     const record = JSON.parse(openPoseRecordText);
-    record.record_status = "Historical: " + reason + "; previous evidence retained.";
+    record.record_status = record.record_status.split(" Historical:")[0] + " Historical: " + reason + "; previous evidence retained.";
     feedback.textContent = openPoseRecordText = JSON.stringify(record, null, 2);
   }
   function show(value) {

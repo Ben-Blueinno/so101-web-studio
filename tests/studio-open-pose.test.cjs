@@ -74,6 +74,14 @@ test('unchecked route shows backend diagnosis and measured pose without authoriz
   assert.equal(f.confirmations(),0);
   assert.match(f.get('open-pose-status').textContent,/contact too deep/);
   assert.equal(f.frames.at(-1)[0],f.prepared.model_poses[0]);
+  assert.match(JSON.parse(f.get('verification-feedback').textContent).record_status,/snapshot.*preview.*not live/i);
+});
+
+test('completed open-pose report identifies its feedback as a run snapshot, not live',async()=>{
+  const f=fixture();await f.get('reach-open-pose').onclick();
+  const record=JSON.parse(f.get('verification-feedback').textContent);
+  assert.match(record.record_status,/snapshot.*run.*not live/i);
+  assert.equal(record.final_raw.elbow_flex,2047);
 });
 
 test('model-limit refusal identifies the projected starting angle, limits and uncertainty without authorizing movement', async () => {
@@ -130,6 +138,7 @@ test('a failed new read marks the previous open-pose diagnostic historical witho
   await f.get('reach-open-pose').onclick();
   const record=JSON.parse(f.get('verification-feedback').textContent);
   assert.match(record.record_status,/historical.*new.*read/i);
+  assert.match(record.record_status,/snapshot.*preview.*not live/i);
   assert.equal(record.outcome,'no_checked_route');
   assert.match(f.get('open-pose-status').textContent,/Encoder read failed/);
 });
