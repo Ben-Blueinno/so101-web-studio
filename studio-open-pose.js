@@ -52,6 +52,19 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     ].filter(Boolean).join(" · ");
     return link;
   }
+  function modelLimitDiagnostics(prepared) {
+    const reasons = prepared.bench?.reasons ?? [];
+    return Object.entries(SO101_ROUTE_SETTINGS.limits).flatMap(([joint, limits]) => {
+      const reason = joint + " outside registered model limits";
+      const angle = prepared.model_poses?.[0]?.[joint], tracking = prepared.registration?.tracking_rad?.[joint];
+      if (!reasons.includes(reason) || !prepared.plan.reason?.includes(reason) ||
+          !Number.isFinite(angle) || !Number.isFinite(tracking) || tracking < 0) return [];
+      const gripper = joint === "gripper";
+      const uncertainty = gripper ? tracking * 100 / (SO101_ROUTE_SETTINGS.gripperAngles[1] - SO101_ROUTE_SETTINGS.gripperAngles[0])
+        : tracking * 180 / Math.PI;
+      return [{joint, projected_angle:angle, limits:[...limits], uncertainty, unit:gripper ? "%" : "°"}];
+    });
+  }
   function showRecord(prepared, report, bench) {
     const targets = prepared.plan.targets_raw;
     const final = report?.final_pose;
@@ -62,6 +75,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       contract:prepared.contract, nominal_initial_clearance_m:prepared.nominal_initial_clearance_m,
       full_buffer_minimum_m:prepared.minimum_clearance_m, ordinary_minimum_m:prepared.ordinary_minimum_m,
       registration:prepared.registration, start_raw:prepared.plan.start_raw, targets_raw:targets,
+      model_limit_diagnostics:modelLimitDiagnostics(prepared),
       final_raw:final, final_read_at:report?.final_read_at, error_ticks:errorTicks, final_read_error:report?.final_read_error,
       fault_clearance:failure?.measurement_source === "incomplete_scan" ? "Unavailable for the incomplete encoder scan." : undefined,
       motion_failure:failure, error:report?.error,
@@ -153,7 +167,12 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         const closestLink = showClearance({bench:prepared.bench, sample:"Measured start"});
         if (prepared.model_poses?.[0]) draw(prepared.model_poses[0], {closestLink});
         showRecord(prepared, undefined, prepared.bench);
-        status.textContent = "No checked route · " + (prepared.plan.reason ?? "unknown planner outcome");
+        const diagnostics = modelLimitDiagnostics(prepared);
+        const details = diagnostics.map(({joint, projected_angle, limits, uncertainty, unit}) =>
+          `${JOINTS[joint] ?? joint}: projected starting angle ${projected_angle.toFixed(2)}${unit}, model range ${limits[0].toFixed(2)} to ${limits[1].toFixed(2)}${unit}, with ±${uncertainty.toFixed(2)}${unit} uncertainty applied (values rounded).`).join(" ");
+        status.textContent = "No checked route · " + (prepared.plan.reason ?? "unknown planner outcome") +
+          (details ? " " + details + " Preview is blocked. Check calibration, direction and model mapping against the physical arm." +
+            (prepared.bench?.model_match !== "confirmed" ? " Physical model match is unverified." : "") : "");
         onResult(false);
         return;
       }

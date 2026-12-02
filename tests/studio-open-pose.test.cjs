@@ -4,7 +4,7 @@ function fixture(){
  const get=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',setAttribute(){}});return nodes.get(id);};
  const prepared={token:'open-review',plan:{outcome:'checked',steps:[{joint:'elbow_flex',raw_target:2047,target:0}],total_count:1,criteria:{max_step:3,tolerance:.5,hold_ms:500,band_percent:.5},start_raw:{elbow_flex:2030},targets_raw:{elbow_flex:2047}},model_poses:[{elbow_flex:1},{elbow_flex:0}]};
  const result={running:false,arm:{label:'A',pose:{'elbow_flex.pos':0}},model_pose:{elbow_flex:0},report:{outcome:'completed',final_pose:{elbow_flex:2047},steps:[{}],comparison:{matched:true}}};
- const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex'},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
+ const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex',shoulder_lift:'Shoulder lift'},SO101_ROUTE_SETTINGS:{limits:{shoulder_lift:[-59.89,140.1]},gripperAngles:[-.174533,1.74533]},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
  let ui;
  ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);clearances.push(get('open-pose-clearance').textContent);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
@@ -74,6 +74,47 @@ test('unchecked route shows backend diagnosis and measured pose without authoriz
   assert.equal(f.confirmations(),0);
   assert.match(f.get('open-pose-status').textContent,/contact too deep/);
   assert.equal(f.frames.at(-1)[0],f.prepared.model_poses[0]);
+});
+
+test('model-limit refusal identifies the projected starting angle, limits and uncertainty without authorizing movement', async () => {
+  const f = fixture();
+  const angle = -68.99185543974347;
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'shoulder_lift outside registered model limits',steps:[]},
+    model_poses:[{shoulder_lift:angle}], bench:{model_match:'unverified',reasons:['shoulder_lift outside registered model limits']},
+    registration:{tracking_rad:{shoulder_lift:Math.PI/360}}});
+  await f.get('reach-open-pose').onclick();
+  const status=f.get('open-pose-status').textContent;
+  assert.match(status,/No checked route/);
+  assert.match(status,/Shoulder lift/);
+  assert.match(status,/projected starting angle.*-68\.99°/i);
+  assert.match(status,/model range.*-59\.89.*140\.10°/i);
+  assert.match(status,/0\.50° uncertainty/i);
+  assert.match(status,/rounded/i);
+  assert.match(status,/calibration.*direction.*model mapping/i);
+  assert.match(status,/unverified/i);
+  assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare']);
+  assert.equal(f.confirmations(),0);
+  const record=JSON.parse(f.get('verification-feedback').textContent);
+  assert.equal(record.model_limit_diagnostics[0].projected_angle,angle);
+});
+
+test('missing model-limit details retain the original refusal without inventing numbers', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'shoulder_lift outside registered model limits',steps:[]},
+    model_poses:[{shoulder_lift:-68.99}],bench:{reasons:['shoulder_lift outside registered model limits']},registration:{}});
+  await f.get('reach-open-pose').onclick();
+  assert.equal(f.get('open-pose-status').textContent,'No checked route · shoulder_lift outside registered model limits');
+  assert.deepEqual(JSON.parse(f.get('verification-feedback').textContent).model_limit_diagnostics,[]);
+  assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare']);
+});
+
+test('goal-only model-limit refusal is not described as a starting pose fault', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'Goal outside ordinary tabletop envelope: shoulder_lift outside registered model limits',steps:[]},
+    model_poses:[{shoulder_lift:40}],bench:{reasons:[]},registration:{tracking_rad:{shoulder_lift:Math.PI/360}}});
+  await f.get('reach-open-pose').onclick();
+  assert.doesNotMatch(f.get('open-pose-status').textContent,/projected starting angle/i);
+  assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare']);
 });
 
 test('failure disclosure preserves the last measured pose, separate decisive sample, and actual target', async () => {
