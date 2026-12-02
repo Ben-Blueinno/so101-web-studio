@@ -8,7 +8,7 @@ function fixture(){
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
  let ui;
  ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);clearances.push(get('open-pose-clearance').textContent);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
- ui.sync(false,true);return {ui,get,calls,frames,clearances,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(){stopAtFrame=1;}};
+ ui.sync(false,true);return {ui,get,calls,frames,clearances,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(frame=1){stopAtFrame=frame;}};
 }
 test('Reach open pose previews every bounded frame before one confirmation and one run',async()=>{const f=fixture();await f.get('reach-open-pose').onclick();assert.equal(f.confirmations(),1);assert.equal(f.frames[0][0],f.prepared.model_poses[0]);assert.equal(f.frames[1][0],f.prepared.model_poses[1]);assert.deepEqual(f.calls.map(c=>c[0]),['open-pose-prepare','open-pose-previewed','open-pose-run']);assert.equal(f.calls.at(-1)[1].confirmed,true);assert.equal(f.calls.at(-1)[1].token,'open-review');assert.deepEqual(f.busy,[true,false]);assert.equal(f.arms.length,1);assert.match(f.get('open-pose-status').textContent,/reached|verified/i);});
 test('cancelled confirmation invalidates the offer and never runs or saves rest',async()=>{const f=fixture();f.cancelConfirm();await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.equal(f.calls.at(-1)[0],'open-pose-cancel');assert.equal(f.calls.some(c=>c[0]==='save-rest'),false);});
@@ -243,4 +243,71 @@ test('read-only Stop failure survives preview cleanup',async()=>{
  await f.get('open-pose-stop').onclick();resolve(f.prepared);await preview;
  assert.match(f.get('open-pose-status').textContent,/Stop register read failed/);
  assert.match(f.get('open-pose-status').textContent,/preview again/i);
+});
+
+test('preparation shows loading beside an available Stop until a route response arrives', async () => {
+  const f=fixture(); let resolve, finish;
+  f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>resolve=r):action==='open-pose-previewed'?new Promise(r=>finish=r):undefined);
+  assert.equal(f.get('open-pose-loading').hidden,true);
+  const started=f.get('reach-open-pose').onclick();
+  assert.equal(f.get('open-pose-loading').hidden,false);
+  assert.equal(f.get('open-pose-stop').hidden,false);
+  assert.equal(f.get('open-pose-stop').disabled,false);
+  resolve(f.prepared);
+  while(!finish) await Promise.resolve();
+  assert.equal(f.get('open-pose-loading').hidden,true);
+  assert.match(f.get('open-pose-status').textContent,/preview only/i);
+  finish({}); await started;
+  assert.equal(f.get('open-pose-loading').hidden,true);
+});
+
+test('preparation errors, Stop and disconnect clear the loading indicator', async () => {
+  const error=fixture(); error.setResponder(action=>action==='open-pose-prepare'?Promise.reject(Error('Read failed')):undefined);
+  await error.get('reach-open-pose').onclick();
+  assert.equal(error.get('open-pose-loading').hidden,true);
+  assert.match(error.get('open-pose-status').textContent,/Read failed/);
+  for (const disconnect of [false,true]) {
+    const f=fixture(); let resolve;
+    f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>resolve=r):undefined);
+    const started=f.get('reach-open-pose').onclick();
+    assert.equal(f.get('open-pose-loading').hidden,false);
+    if (disconnect) f.ui.sync(false,false); else await f.get('open-pose-stop').onclick();
+    assert.equal(f.get('open-pose-loading').hidden,true);
+    resolve(f.prepared); await started;
+    assert.equal(f.get('open-pose-loading').hidden,true);
+    assert.equal(f.calls.some(([name])=>name==='open-pose-previewed'||name==='open-pose-run'),false);
+  }
+});
+
+
+test('Stop during a preview restores its measured start and removes the checked-edge annotation', async () => {
+  const f=fixture();
+  f.prepared.bench={conservative_clearance_m:.014,closest_link:'gripper_link'};
+  Object.assign(f.prepared.plan.steps[0],{kind:'ordinary',bounds:{minimum_m:.012,closest_link:'gripper_link'}});
+  f.stopPreview(2); await f.get('reach-open-pose').onclick();
+  assert.equal(f.frames.at(-1)[0],f.prepared.model_poses[0]);
+  assert.doesNotMatch(f.get('open-pose-clearance').textContent,/checked ordinary edge/i);
+  assert.match(f.get('open-pose-clearance').textContent,/measured start.*not live/i);
+  assert.match(JSON.parse(f.get('verification-feedback').textContent).record_status,/snapshot.*not live/i);
+});
+
+test('preparation and preflight Stop label any prior viewer image as not live until a new pose arrives', async () => {
+  const f=fixture(); await f.get('reach-open-pose').onclick();
+  let resolve; f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>resolve=r):undefined);
+  const started=f.get('reach-open-pose').onclick();
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+  await f.get('open-pose-stop').onclick();
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+  resolve(f.prepared); await started;
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+  f.setResponder(()=>undefined); await f.get('reach-open-pose').onclick();
+  assert.doesNotMatch(f.get('open-pose-status').textContent,/earlier pose/i);
+});
+
+test('preparation failure retains a not-live warning for any earlier viewer image', async () => {
+  const f=fixture(); await f.get('reach-open-pose').onclick();
+  f.setResponder(action=>action==='open-pose-prepare'?Promise.reject(Error('Encoder read failed')):undefined);
+  await f.get('reach-open-pose').onclick();
+  assert.match(f.get('open-pose-status').textContent,/encoder read failed/i);
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
 });

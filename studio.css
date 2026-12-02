@@ -520,6 +520,8 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 .verification-advanced summary, .verification-results summary { cursor: pointer; font-size: .8rem; color: var(--muted); }
 .verification-advanced .table-scroll { margin-top: .7rem; }
 .verification-main-actions { min-height: 2.7rem; }
+.open-pose-loading { display: inline-flex; align-items: center; gap: .5rem; color: var(--muted); font-size: .9rem; }
+.open-pose-loading .export-spinner { flex: 0 0 20px; }
 .verification-main-actions [hidden] { display: none; }
 @media(max-width: 480px) { .verification-joints > div { grid-template-columns: 1fr; } }
 .verification-main-actions [data-secondary="true"] { background: var(--surface); color: var(--ink); }

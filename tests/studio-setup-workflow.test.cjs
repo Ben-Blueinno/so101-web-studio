@@ -41,6 +41,7 @@ function workspace() {
   for (const label of ["A","B"]) {
     const calibration = element(), verification = element();
     verification.append(get(label+"-verification-viewer")); calibration.append(verification,element(),element());
+    verification.append(get(label+"-open-pose-status"));
     views[label] = {next:"reach"};
     cards.set(label,{profile:element(),calibration,controls:element(),
       invalidateReviewed(){ calls.push(["invalidate",label]); },
@@ -188,4 +189,29 @@ test("verification USB link focuses the heading when the setup action is disable
   f.ui.navigateVerification("B", "connect");
   assert.equal(f.get("setup-next").disabled, true);
   assert.equal(f.get("setup-title").focused, true);
+});
+
+test('open-pose loading feedback follows the preview into the Stop dock', () => {
+  const f=workspace(), loading=f.get('A-open-pose-loading'), origin=f.get('loading-origin');
+  origin.append(loading); f.ctx.setupMotion={kind:'reach',label:'A'}; f.ui.sync();
+  assert.equal(loading.parentElement,f.get('setup-dock-viewport'));
+  assert.equal(f.get('setup-dock-stop').disabled,false);
+  f.ctx.setupMotion=undefined; f.ui.sync();
+  assert.equal(loading.parentElement,origin);
+});
+
+
+test('open-pose live status follows the preview into the dock even when its card is hidden', () => {
+  const f=workspace(), status=f.get('A-open-pose-status'), origin=f.get('hidden-card');
+  origin.hidden=true; status.setAttribute('role','status'); origin.append(status);
+  f.get('loading-origin').append(f.get('A-open-pose-loading'));
+  status.textContent='Reading the arm and planning';
+  f.ctx.setupMotion={kind:'reach',label:'A'}; f.ui.sync();
+  assert.equal(status.parentElement,f.get('setup-dock-viewport'));
+  assert.equal(status.attributes.role,'status');
+  assert.equal(f.get('setup-dock-status').hidden,true);
+  status.textContent='Preview only';
+  assert.equal(status.parentElement.hidden,false);
+  f.ctx.setupMotion=undefined; f.ui.sync();
+  assert.equal(status.parentElement,origin);
 });
