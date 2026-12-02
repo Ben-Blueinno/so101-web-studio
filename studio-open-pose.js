@@ -17,6 +17,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   const mm = metres => Number.isFinite(metres) ? (metres * 1000).toFixed(1) + " mm" : "unavailable";
   const linkName = name => name?.replace(/_so101_v1|_link$/g, "").replace(/_/g, " ");
   let route, lastPose, openPoseRecordText;
+  const withViewerNotice = message => lastPose ? message : message + " Viewer may show an earlier pose; it is not live.";
   function draw(pose, highlight) {
     lastPose = pose;
     render(pose, highlight);
@@ -151,7 +152,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   function stopOperation(message) {
     if (!active()) return;
     cancelled = true;
-    status.textContent = message ?? (phase === "running" ? "Stop requested · waiting for measured feedback." : "Stopping the open-pose preview…");
+    status.textContent = withViewerNotice(message ?? (phase === "running" ? "Stop requested · waiting for measured feedback." : "Stopping the open-pose preview…"));
     if (phase === "previewing" && route?.model_poses?.[0]) {
       const closestLink = showClearance({bench:route.bench, sample:"Measured start before preview (not live)"});
       draw(route.model_poses[0], {closestLink});
@@ -161,7 +162,8 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       stopError = "";
       if (phase !== "running") await cancelOffer();
     }).catch(error => {
-      stopError = status.textContent = "Stop requested · " + error.message;
+      stopError = "Stop requested · " + error.message;
+      status.textContent = withViewerNotice(stopError);
       return false;
     });
     return pendingStop;
@@ -175,7 +177,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     phase = "preparing"; cancelled = false; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
     status.hidden = false; status.textContent = "";
     controls(); setBusy(true);
-    status.textContent = "Reading the arm and planning a read-only open-pose preview…";
+    status.textContent = withViewerNotice("Reading the arm and planning a read-only open-pose preview…");
     try {
       const prepared = await api("open-pose-prepare");
       phase = "previewing"; controls();
@@ -189,9 +191,9 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         const details = diagnostics.map(({joint, projected_angle, limits, uncertainty, unit}) => joint === "gripper"
           ? `${JOINTS[joint]}: projected model jaw aperture ${projected_angle.toFixed(2)}%, model aperture range ${limits[0].toFixed(2)} to ${limits[1].toFixed(2)}%, with ±${uncertainty.toFixed(2)} percentage points uncertainty applied (values rounded). This is different from the calibration-based controller percent.`
           : `${JOINTS[joint] ?? joint}: projected starting angle ${projected_angle.toFixed(2)}${unit}, model range ${limits[0].toFixed(2)} to ${limits[1].toFixed(2)}${unit}, with ±${uncertainty.toFixed(2)}${unit} uncertainty applied (values rounded).`).join(" ");
-        status.textContent = "No checked route · " + (prepared.plan.reason ?? "unknown planner outcome") +
+        status.textContent = withViewerNotice("No checked route · " + (prepared.plan.reason ?? "unknown planner outcome") +
           (details ? " " + details + " Preview is blocked. Check calibration, direction and model mapping against the physical arm." +
-            (prepared.bench?.model_match !== "confirmed" ? " Physical model match is unverified." : "") : "");
+            (prepared.bench?.model_match !== "confirmed" ? " Physical model match is unverified." : "") : ""));
         onResult(false);
         return;
       }
@@ -263,7 +265,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         : `Open-pose movement ${report?.outcome ?? "ended"}${report?.error ? " · " + report.error : " · review the measured feedback before continuing."}`;
     } catch (error) {
       onResult(false);
-      status.textContent = error.message;
+      status.textContent = withViewerNotice(error.message);
       if (cancelled && phase !== "running" && !stopError) stopError = error.message;
       if (phase === "running") {
         showClearance({unavailable:"Final clearance unavailable · viewer may show earlier feedback."});
@@ -274,7 +276,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       clearTimeout(pollTimer);
       await pendingStop;
       if (cancelled && phase !== "running")
-        status.textContent = (stopError ? stopError + " " : "") + "Open-pose preview stopped. Preview again before moving.";
+        status.textContent = withViewerNotice((stopError ? stopError + " " : "") + "Open-pose preview stopped. Preview again before moving.");
       else if (stopError) status.textContent = stopError + " " + status.textContent;
       phase = undefined; token = undefined;
       controls(); setBusy(false);

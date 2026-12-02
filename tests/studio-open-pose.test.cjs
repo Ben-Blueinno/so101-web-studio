@@ -290,3 +290,24 @@ test('Stop during a preview restores its measured start and removes the checked-
   assert.match(f.get('open-pose-clearance').textContent,/measured start.*not live/i);
   assert.match(JSON.parse(f.get('verification-feedback').textContent).record_status,/snapshot.*not live/i);
 });
+
+test('preparation and preflight Stop label any prior viewer image as not live until a new pose arrives', async () => {
+  const f=fixture(); await f.get('reach-open-pose').onclick();
+  let resolve; f.setResponder(action=>action==='open-pose-prepare'?new Promise(r=>resolve=r):undefined);
+  const started=f.get('reach-open-pose').onclick();
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+  await f.get('open-pose-stop').onclick();
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+  resolve(f.prepared); await started;
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+  f.setResponder(()=>undefined); await f.get('reach-open-pose').onclick();
+  assert.doesNotMatch(f.get('open-pose-status').textContent,/earlier pose/i);
+});
+
+test('preparation failure retains a not-live warning for any earlier viewer image', async () => {
+  const f=fixture(); await f.get('reach-open-pose').onclick();
+  f.setResponder(action=>action==='open-pose-prepare'?Promise.reject(Error('Encoder read failed')):undefined);
+  await f.get('reach-open-pose').onclick();
+  assert.match(f.get('open-pose-status').textContent,/encoder read failed/i);
+  assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
+});
