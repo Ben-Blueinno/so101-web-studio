@@ -518,6 +518,24 @@ test('open route preserves decisive reviewed-start drift during holding countdow
  const drift=result.report.final_snapshot.motion_failure.review_drift;assert.equal(drift.phase,'holding_countdown');assert.equal(drift.joints[0].joint,'shoulder_lift');assert.equal(drift.joints[0].actual_raw,p.plan.start_raw.shoulder_lift+8);assert.equal(drift.joints[0].tolerance,0.5);
  assert.ok(!bus.writes.some(([reg,values])=>reg===42&&Object.keys(values).length===1),'no staged targets after drift');
 });
+test('open route preserves 0.5 degree start gate at the five/six tick boundary',async()=>{
+ for(const ticks of [5,6]){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+  bus.goals.shoulder_lift+=ticks;
+  if(ticks===5){const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'completed');}
+  else {await assert.rejects(f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true}),error=>{assert.equal(error.review_drift.joints[0].joint,'shoulder_lift');assert.ok(error.review_drift.joints[0].error>0.5);return true;});assert.equal(bus.writes.length,0);}
+ }
+});
+test('drift during hold preparation reports its phase before any holding goal',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ let torqueReads=0,injected=false;const read=bus.read,positions=bus.positions;
+ bus.read=async(id,reg,width)=>{if(reg===40)torqueReads++;return read(id,reg,width);};
+ bus.positions=async()=>{if(torqueReads>=6&&!injected){bus.goals.shoulder_lift+=8;injected=true;}return positions();};
+ const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});
+ assert.equal(result.report.outcome,'failed');assert.match(result.report.error,/while preparing hold.*shoulder_lift.*reviewed.*tolerance/is);
+ assert.equal(result.report.final_snapshot.motion_failure.review_drift.phase,'preparing_hold');assert.equal(result.report.final_snapshot.motion_failure.review_drift.joints[0].actual_raw,p.plan.start_raw.shoulder_lift+8);
+ assert.equal(bus.writes.length,0);
+});
 test('Stop during pending open preparation cannot create a usable offer',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];const positions=bus.positions;let release;
  bus.positions=()=>new Promise(resolve=>{release=resolve;});const prepare=f.api.request('open-pose-prepare',{label:'A'});
