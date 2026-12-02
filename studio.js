@@ -793,9 +793,9 @@ function acceptArms(arms) {
   for (const label of ["A", "B"]) {
     const indicator = get("usb-status-" + label);
     const arm = arms[label];
-    const text = arm ? (arm.torque_state === "unknown" || arm.hold_unverified ? "Torque unknown · Keep supported"
-      : arm.torque_released === true && arm.torque_state === "off" ? "Torque off"
-      : arm.holding ? (arm.at_rest ? "Holding torque · At rest" : "Holding torque · Away from rest") : "Connected · Torque hold not verified") : "Disconnected";
+    const text = arm ? (arm.torque_state === "unknown" ? "Torque unknown · Keep supported"
+      : arm.torque_released === true && arm.torque_state === "off" && !arm.hold_unverified ? "Torque off"
+      : arm.holding && !arm.hold_unverified ? (arm.at_rest ? "Holding torque · At rest" : "Holding torque · Away from rest") : arm.torque_state === "on" ? "Torque enabled · Hold not verified" : "Torque unknown · Keep supported") : "Disconnected";
     if (indicator.textContent !== text) indicator.textContent = text;
   }
   updateControls();
@@ -926,6 +926,15 @@ function createArmCards(label, data) {
     }, status);
   }
   const armLabel = () => ({label: armId});
+  armAction("read-torque", async () => {
+    try {
+      const arm = await armApi("read-torque");
+      connected(arm);
+      armStatus.textContent = arm.torque_state === "off" ? "All six torque registers read off. Keep the arm supported."
+        : arm.torque_state === "on" ? "All six torque registers read on. Position holding is not verified; keep the arm supported."
+        : "Motor torque states are mixed or unknown. Keep the arm supported.";
+    } catch (error) { if (error.arm) connected(error.arm); throw error; }
+  });
   armAction("read-pose", async () => {
     connected(await armApi("read-pose"));
     resetPreview();
@@ -1252,7 +1261,7 @@ function createArmCards(label, data) {
     initialized = armSnapshots[armId];
     const locked = compiling || simulating || moving || calibrating || actionPending || Boolean(currentStep);
     const anyConnected = Object.keys(armSnapshots).length > 0;
-    for (const id of ["connect-usb", "read-pose", "hold-pose", "disconnect", "save-rest", "return-rest"]) {
+    for (const id of ["connect-usb", "read-pose", "read-torque", "hold-pose", "disconnect", "save-rest", "return-rest"]) {
       get(id).disabled = locked || (id === "connect-usb" ? Boolean(initialized) || !hostedArm.supportsUSB : !initialized);
     }
     for (const id of ["cal-read", "cal-apply", "cal-start", "cal-default", "cal-use", "cal-save", "cal-archive", "profile-save", "profile-remove"]) {

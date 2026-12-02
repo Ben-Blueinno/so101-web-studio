@@ -1067,6 +1067,22 @@ const hostedArm = (() => {
     const arm = data.label ? followers.get(data.label) : follower;
     if (!arm) throw new Error("Select this follower in Setup and choose Connect USB.");
     switch (action) {
+      case "read-torque": {
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(other => other.moving)) throw new Error("Finish or stop the active movement before reading torque.");
+        // This checks the enable registers, not whether the arm can hold its load.
+        arm.holding = false; arm.torqueState = "unknown"; arm.holdUnverified = true; arm.torqueReleased = false;
+        try {
+          const states = [];
+          for (const joint of SERIAL_JOINTS) states.push((await arm.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0]);
+          if (states.every(state => state === 0)) {
+            arm.torqueState = "off"; arm.torqueReleased = true; arm.holdUnverified = false;
+          } else if (states.every(state => state === 1)) arm.torqueState = "on";
+          return arm.snapshot();
+        } catch (error) {
+          error.arm = arm.snapshot();
+          throw error;
+        }
+      }
       case "release-torque": {
         if (data.confirmed !== true) throw new Error("Support the arm and confirm Release torque first.");
         if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(other => other.moving)) throw new Error("Finish or cancel the active movement before releasing torque.");
@@ -1186,7 +1202,7 @@ const hostedArm = (() => {
     const requestedOpenRevision = openRevisions[data.label] ?? 0;
     const requestedSetupRevision = verificationRevisions[data.label] ?? 0;
     if (code) {
-      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
+      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action === "read-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
         if (route.steps.some(step => step.actions || step.follower)) {

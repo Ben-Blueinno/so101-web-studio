@@ -336,10 +336,15 @@ class BrowserFollower {
       }
     });
     await this.bench.checkConfig(identity, true, checkpoint);
-    if (holding) for (const j of SERIAL_JOINTS) {
-      if ((await this.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0] !== 1)
-        throw new Error(j + ": torque hold was lost. Review the arm.");
-      if (checkpoint) await checkpoint();
+    if (holding) {
+      // A partial scan must not leave a previous verified hold displayed.
+      this.holding = false; this.torqueState = "unknown"; this.holdUnverified = true; this.torqueReleased = false;
+      for (const j of SERIAL_JOINTS) {
+        if ((await this.bus.read(SERVO_ID[j], SERIAL_REG.torque, 1))[0] !== 1)
+          throw new Error(j + ": torque hold was lost. Review the arm.");
+        if (checkpoint) await checkpoint();
+      }
+      this.holding = true; this.torqueState = "on"; this.holdUnverified = false;
     }
     this.current = await this.bus.positions();
     if (this.stopped) throw new Error("Movement stopped before the next servo write.");
@@ -352,6 +357,14 @@ class BrowserFollower {
   async holdCurrentPose(identity = this.benchConfig, check = raw => this.bench.checkPose(raw), holdingEvidence) {
     if (this.holding || this.stopped) return;
     await this.benchPrewrite(identity, check);
+    if (this.stopped) throw new Error("Hold stopped.");
+    // Goals must not be changed while torque is already on: that can move the
+    // arm immediately. Require a complete all-off register scan first.
+    this.torqueState = "unknown"; this.holdUnverified = true; this.torqueReleased = false;
+    const torque = [];
+    for (const joint of SERIAL_JOINTS) torque.push((await this.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0]);
+    if (!torque.every(value => value === 0)) throw new Error("Torque is not verified off on all motors. Support the arm and release torque before enabling hold.");
+    this.torqueState = "off"; this.torqueReleased = true; this.holdUnverified = false;
     if (this.stopped) throw new Error("Hold stopped.");
     const hold = {...this.current};
     this.torqueReleased = false;

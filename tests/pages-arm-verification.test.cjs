@@ -22,6 +22,38 @@ async function ready(f,label='A') {
  await f.api.connectUSB(label,'dual'); await f.api.request('hold-pose',{label,confirmed:true}); await f.api.request('save-rest',{label});f.writes.length=0;
  return f.api.request('verification-save',{label,name:'Bench '+label});
 }
+test('read torque reports complete register states without any writes or assuming position hold',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');f.writes.length=0;f.bus.torque=1;
+ const on=await f.api.request('read-torque',{label:'A'});assert.equal(on.torque_state,'on');assert.equal(on.holding,false);assert.equal(on.hold_unverified,true);assert.equal(f.writes.length,0);
+ await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),/hold|unsafe/i);await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/hold|unsafe/i);assert.equal(f.writes.length,0);
+ f.bus.torque=0;const off=await f.api.request('read-torque',{label:'A'});assert.equal(off.torque_state,'off');assert.equal(off.torque_released,true);assert.equal(f.writes.length,0);
+});
+test('read torque leaves state unknown on mixed or missing motor readings',async()=>{
+ const f=fixture();await f.api.connectUSB('A','single');f.writes.length=0;const read=f.bus.read;
+ f.bus.read=async(id,reg,width)=>reg===40?[id===3?0:1]:read(id,reg,width);
+ const mixed=await f.api.request('read-torque',{label:'A'});assert.equal(mixed.torque_state,'unknown');assert.equal(mixed.holding,false);assert.equal(mixed.hold_unverified,true);
+ f.bus.read=async(id,reg,width)=>{if(reg===40&&id===3)throw Error('disconnected');return read(id,reg,width);};
+ await assert.rejects(f.api.request('read-torque',{label:'A'}),error=>{assert.equal(error.arm.torque_state,'unknown');assert.equal(error.arm.holding,false);return true;});assert.equal(f.writes.length,0);
+});
+test('read torque cannot interleave an active joint test',async()=>{
+ const f=fixture(),buses=simulate(f);await ready(f);const p=await f.api.request('verification-prepare',{label:'A'});await f.api.request('verification-previewed',{label:'A',token:p.token});
+ let release;const positions=buses[0].positions;buses[0].positions=()=>new Promise(resolve=>{release=()=>resolve(Object.fromEntries(joints.map(j=>[j,2000])));});
+ const running=f.api.request('verification-run',{label:'A',token:p.token,confirmed:true});for(let i=0;i<100&&!release;i++)await Promise.resolve();
+ assert.equal(typeof release,'function');await assert.rejects(f.api.request('read-torque',{label:'A'}),/busy|active|test/i);await f.api.request('stop');buses[0].positions=positions;release();await running;
+});
+test('failed torque preflight invalidates a previously verified hold',async()=>{
+ const f=fixture();f.ctx.makeFollower=vm.runInContext('(bus,cal)=>new BrowserFollower(bus,"A",cal,{},Object.fromEntries(SERIAL_JOINTS.map(j=>[j,2000])))',f.ctx);
+ const arm=f.ctx.makeFollower(f.bus,f.config.calibration);arm.holding=true;arm.torqueState='on';arm.holdUnverified=false;arm.bench={checkConfig:async()=>{},readSample:()=>{}};
+ f.bus.read=async()=>{throw Error('read failed');};await assert.rejects(arm.benchPrewrite({},()=>{}, {holding:true}),/read failed/);
+ assert.equal(arm.holding,false);assert.equal(arm.torqueState,'unknown');assert.equal(arm.holdUnverified,true);
+});
+test('starting a hold never writes goals with unverified live torque on or mixed',async()=>{
+ for(const mode of ['on','mixed','error']){
+  const f=fixture();await f.api.connectUSB('A','single');f.writes.length=0;const read=f.bus.read;
+  f.bus.read=async(id,reg,width)=>{if(reg!==40)return read(id,reg,width);if(mode==='error'&&id===3)throw Error('torque read failed');return [mode==='on'||id!==3?1:0];};
+  await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),/torque|release|read failed/i);assert.equal(f.writes.length,0,mode);
+ }
+});
 test('requires explicit saved rest and named profile before preparing',async()=>{
  const f=fixture();await f.api.connectUSB('A','single');
  await assert.rejects(f.api.request('verification-prepare',{label:'A'}),/rest|name/i);
@@ -391,6 +423,11 @@ async function openReady(f,label='A') {
  const buses=simulate(f);f.ctx.Date={now:()=>f.ctx.performance.now()};
  await f.api.connectUSB(label,'dual');return buses;
 }
+test('open pose never writes new goals when torque is already on without a verified hold',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
+ const read=bus.read;bus.read=async(id,reg,width)=>reg===40?[1]:read(id,reg,width);bus.writes.length=0;
+ const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'failed');assert.match(result.report.error,/torque.*off/i);assert.equal(bus.writes.length,0);
+});
 test('failed open reach retains stationary drift evidence through abort and final reads',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];
  const prepared=await f.api.request('open-pose-prepare',{label:'A'});
