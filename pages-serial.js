@@ -438,7 +438,9 @@ class BrowserFollower {
   }
 
   async holdAfterFailure(joints, error) {
-    if (!this.holding || !joints.length) return;
+    // `joints` identifies goals already issued; a subsequent torque read
+    // failure must not prevent an attempt to stop those still moving.
+    if (!joints.length) return;
     try {
       // A motor fault must not prevent stopping the other active joints.
       this.current = await this.bus.positions({allowFaults:true});

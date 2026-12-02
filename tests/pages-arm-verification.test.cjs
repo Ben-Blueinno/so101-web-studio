@@ -47,6 +47,21 @@ test('failed torque preflight invalidates a previously verified hold',async()=>{
  f.bus.read=async()=>{throw Error('read failed');};await assert.rejects(arm.benchPrewrite({},()=>{}, {holding:true}),/read failed/);
  assert.equal(arm.holding,false);assert.equal(arm.torqueState,'unknown');assert.equal(arm.holdUnverified,true);
 });
+test('unknown torque still attempts an abort hold for an already issued goal',async()=>{
+ const f=fixture();const make=vm.runInContext('(bus,cal)=>new BrowserFollower(bus,"A",cal,{},Object.fromEntries(SERIAL_JOINTS.map(j=>[j,2000])))',f.ctx);
+ const arm=make(f.bus,f.config.calibration);arm.holding=false;arm.torqueState='unknown';arm.holdUnverified=true;f.writes.length=0;
+ await arm.holdAfterFailure(['elbow_flex','wrist_flex'],Error('torque read failed'));
+ assert.equal(f.writes.length,1);assert.equal(f.writes[0][0],42);assert.deepEqual(Object.keys(f.writes[0][1]).sort(),['elbow_flex','wrist_flex']);assert.equal(arm.torqueState,'unknown');assert.equal(arm.holding,false);
+});
+test('recovery preflight torque failure aborts the prior issued goal and leaves hold unknown',async()=>{
+ const f=fixture(),make=vm.runInContext('(bus,cal)=>new BrowserFollower(bus,"A",cal,{},Object.fromEntries(SERIAL_JOINTS.map(j=>[j,2000])))',f.ctx);
+ const arm=make(f.bus,f.config.calibration),pose=Object.fromEntries(joints.map(j=>[j,2000]));arm.holding=true;arm.torqueState='on';
+ arm.bench={checkConfig:async()=>{},readSample:()=>({}),requireMatch(){},checkExpected(){},checkEdge:()=>({}),status:()=>({}),model:()=>({})};
+ f.bus.torque=1;const read=f.bus.read;f.bus.read=async(id,reg,width)=>{if(reg===40&&id===3)throw Error('lost torque read');return read(id,reg,width);};f.writes.length=0;
+ const recovery_state={watch:{issued:true,joint:'elbow_flex',target:2010,window:{last_read_at:0},observe(){}}};
+ await assert.rejects(arm.moveTogether({wrist_flex:2001},pose,{recovery_state}),/lost torque read/i);
+ assert.equal(f.writes.length,1);assert.equal(f.writes[0][0],42);assert.deepEqual(Object.keys(f.writes[0][1]),['elbow_flex']);assert.equal(arm.torqueState,'unknown');assert.equal(arm.holding,false);
+});
 test('starting a hold never writes goals with unverified live torque on or mixed',async()=>{
  for(const mode of ['on','mixed','error']){
   const f=fixture();await f.api.connectUSB('A','single');f.writes.length=0;const read=f.bus.read;
