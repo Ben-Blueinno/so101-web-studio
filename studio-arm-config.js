@@ -11,7 +11,7 @@ function downloadArmJSON(value, filename) {
 
 function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
-  let draft, measured, dirty = false, savedBenchMap;
+  let draft, measured, dirty = false;
   const copy = value => value ? JSON.parse(JSON.stringify(value)) : undefined;
   const fields = ["p", "i", "d", "power_on_cap", "active_cap"];
   for (const joint of SERIAL_JOINTS) {
@@ -103,8 +103,19 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   });
   action("config-export", async () => {
     const result = await api("export-configurations");
-    const configuration = dirty ? collect() : result.configurations[label] ?? measured;
+    const saved = result.configurations[label];
+    const configuration = dirty ? collect() : saved ?? measured;
     if (!configuration) throw new Error("Read and save motor tuning before exporting this arm.");
+    if (dirty && saved?.bench_map) {
+      const settings = await api("settings"), map = saved.bench_map, profile = settings.profiles?.[label];
+      configuration.directions ??= copy(saved.directions);
+      const matching = profile?.id === map.profile_id && map.arm === label && SERIAL_JOINTS.every(j =>
+        ["id","drive_mode","homing_offset","range_min","range_max"].every(k => configuration.calibration[j][k] === map.identity.calibration[j][k]) &&
+        configuration.directions?.[j] === map.identity.directions[j] &&
+        (profile[j] ?? "") === map.identity.direction_configured?.[j]);
+      if (!matching) throw new Error("The saved tabletop estimate does not match this configuration or profile. Review it before exporting.");
+      configuration.bench_map = copy(map);
+    }
     downloadArmJSON({schema_version: 1, arms: {[label]: validateArmConfig(configuration)}}, `so101-arm-${label.toLowerCase()}-config.json`);
     status.textContent = "Configuration exported · hardware unchanged.";
   });
@@ -119,12 +130,13 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
       const bundle = JSON.parse(await file.text());
       const configurations = validateArmBundle(bundle);
       if (!configurations[label] || Object.keys(configurations).length !== 1) throw new Error(`Choose a configuration for arm ${label} only.`);
-      let replace = false;
-      if (configurations[label].bench_map && savedBenchMap) {
+      let replace = false, expected_bench_map;
+      if (configurations[label].bench_map) expected_bench_map = (await api("settings")).bench_maps?.[label] ?? null;
+      if (expected_bench_map) {
         if (!await confirmAction(`Replace Arm ${label}’s saved tabletop estimate with the imported unverified estimate?`, "Replace estimate")) return;
         replace = true;
       }
-      const result = await api("config-import", {bundle, replace});
+      const result = await api("config-import", {bundle, replace, expected_bench_map});
       dirty = false;
       draft = copy(configurations[label]);
       onSettings(result);
@@ -135,7 +147,6 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   };
   return {
     update(settings) {
-      if (settings.bench_maps) savedBenchMap = settings.bench_maps[label];
       if (settings.imported_configurations?.includes(label)) {
         dirty = false;
         draft = copy(settings.configurations[label]);

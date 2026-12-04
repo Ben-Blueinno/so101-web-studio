@@ -1113,6 +1113,7 @@ const hostedArm = (() => {
           if (configuration.bench_map) {
             if (configuration.bench_map.arm !== label || JSON.stringify(configuration.bench_map.identity.calibration) !== JSON.stringify(configuration.calibration) || (configuration.directions && JSON.stringify(configuration.bench_map.identity.directions) !== JSON.stringify(configuration.directions))) throw new Error("Imported estimate does not match the arm configuration.");
             if (next.bench_maps?.[label] && data.replace !== true) throw new Error("Confirm replacement of the existing tabletop estimate.");
+            if (next.bench_maps?.[label] && JSON.stringify(next.bench_maps[label]) !== JSON.stringify(data.expected_bench_map ?? null)) throw new Error("The saved tabletop estimate changed. Review replacement again.");
             next.bench_maps ??= {}; next.bench_maps[label] = detached(configuration.bench_map);
           }
           next.configurations[label] = {...configuration}; delete next.configurations[label].bench_map;

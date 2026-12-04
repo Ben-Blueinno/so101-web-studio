@@ -103,3 +103,14 @@ test('capture explains when calibration cannot map the model midpoint',async()=>
  const f=fixture(true);f.cal.elbow_flex.range_min=2200;f.setPose(Object.fromEntries(joints.map(j=>[j,2500])));await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
  await assert.rejects(request(f),/calibration.*2047|2047.*calibration/i);assert.equal(f.writes.length,0);
 });
+test('confirmed import refuses to replace an estimate changed during confirmation',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);const record=(await f.api.request('bench-map-save',{label:'A',reviewed:true})).record;await f.api.request('disconnect',{label:'A'});
+ const config={schema_version:1,robot_model:'so101_follower',calibration:record.identity.calibration,motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}])),bench_map:record};
+ f.onLock(key=>{const state=JSON.parse(f.storage.get(key));state.bench_maps.A.captured_at='2020-01-01T00:00:00.000Z';f.storage.set(key,JSON.stringify(state))});
+ await assert.rejects(f.api.request('config-import',{bundle:{schema_version:1,arms:{A:config}},replace:true,expected_bench_map:record}),/changed/i);
+});
+test('import can replace the exact estimate that was reviewed',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);const record=(await f.api.request('bench-map-save',{label:'A',reviewed:true})).record;await f.api.request('disconnect',{label:'A'});
+ const config={schema_version:1,robot_model:'so101_follower',calibration:record.identity.calibration,motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}])),bench_map:record};
+ const result=await f.api.request('config-import',{bundle:{schema_version:1,arms:{A:config}},replace:true,expected_bench_map:record});assert.equal(result.bench_maps.A.status,'estimate_unverified');assert.equal(f.writes.length,0);
+});
