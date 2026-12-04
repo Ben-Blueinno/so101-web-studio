@@ -74,3 +74,14 @@ test('a competing profile update under the storage lock cannot be overwritten',a
 test('saving requires document locks and does not write to storage without them',async()=>{
  const f=await connected();for(let i=0;i<3;i++)await request(f,i);const before=[...f.storage.values()][0];f.disableLocks();await assert.rejects(f.api.request('bench-map-save',{label:'A',reviewed:true}),/coordination/i);assert.equal([...f.storage.values()][0],before);
 });
+test('explicit direction profile changes make a saved estimate stale without claiming physical verification',async()=>{
+ const f=fixture(true);await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
+ const saved=await f.api.request('bench-map-save',{label:'A',reviewed:true});assert.ok(Object.values(saved.record.identity.direction_verified).every(v=>v===false));await f.api.request('disconnect',{label:'A'});
+ await f.api.request('profile-save',{label:'A',values:{id:'arm-a',shoulder_pan:'1'}});await f.api.connectUSB('A','single');const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.stale,true);
+});
+test('changing the arm profile id makes its saved estimate stale',async()=>{
+ const f=fixture(true);await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
+ await f.api.request('bench-map-save',{label:'A',reviewed:true});await f.api.request('disconnect',{label:'A'});await f.api.request('profile-save',{label:'A',values:{id:'arm-b'}});await f.api.connectUSB('A','single');const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.stale,true);assert.equal(status.review_required,true);
+});

@@ -448,6 +448,7 @@ const hostedArm = (() => {
   async function benchIdentity(label, arm, mountLabel) {
     return {calibration:detached(arm.calibration), directions:detached(arm.directions),
       direction_verified:Object.fromEntries(SERIAL_JOINTS.map(j => [j, false])),
+      direction_configured:Object.fromEntries(SERIAL_JOINTS.map(j => [j, stored.profiles[label][j] ?? ""])),
       model_fingerprint:await arm.bench.geometry.fingerprint(), marker:detached(BENCH_MAP_MARKER),
       registration:detached(arm.bench.registration), mount_label:mountLabel};
   }
