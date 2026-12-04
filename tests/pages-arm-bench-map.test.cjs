@@ -215,3 +215,22 @@ test('saving an estimate leaves recorded blocked and checked planner outcomes un
  assert.deepEqual(after,before);
  assert.equal(f.writes.length,0);
 });
+
+test('explicit omission exports a usable Python program while preserving valid other-arm evidence',async()=>{
+ const first=await savedRealMap(),config=(await first.api.request('export-configurations')).configurations.A,state=JSON.parse([...first.storage.values()][0]);
+ state.configurations={A:config,B:structuredClone(config)};delete state.configurations.A.bench_map;state.profiles.B={...state.profiles.A,id:'other'};state.bench_maps.B=structuredClone(state.bench_maps.A);state.bench_maps.B.arm='B';state.bench_maps.B.profile_id='arm-b';
+ const f=fixture(true,JSON.stringify(state));let stale;try{await f.api.request('export-lerobot',{mode:'dual',source:'pass'})}catch(e){stale=e}assert.equal(stale.code,'STALE_BENCH_MAPS');assert.deepEqual(Object.keys(stale.bench_maps),['B']);
+ const output=JSON.parse((await f.api.request('export-lerobot',{mode:'dual',source:'pass',omit_bench_maps:stale.bench_maps})).code);assert.equal(output.A.bench_map.arm,'A');assert.equal(output.B.bench_map,undefined);assert.equal(JSON.parse([...f.storage.values()][0]).bench_maps.B.arm,'B');assert.equal(f.writes.length,0);
+});
+test('omission refuses a map changed while awaiting storage coordination',async()=>{
+ const f=await savedRealMap();await f.api.request('disconnect',{label:'A'});await f.api.request('profile-save',{label:'A',values:{id:'changed'}});let stale;try{await f.api.request('export-configurations',{label:'A'})}catch(e){stale=e}assert.equal(stale.code,'STALE_BENCH_MAPS');
+ f.onLock(key=>{const setup=JSON.parse(f.storage.get(key));setup.bench_maps.A.captured_at='2020-01-01T00:00:00.000Z';f.storage.set(key,JSON.stringify(setup))});
+ await assert.rejects(f.api.request('export-configurations',{label:'A',omit_bench_maps:stale.bench_maps}),/changed/i);
+});
+test('export review uses the real controller to omit only stale evidence after confirmation',async()=>{
+ const first=await savedRealMap(),config=(await first.api.request('export-configurations')).configurations.A,state=JSON.parse([...first.storage.values()][0]);
+ state.configurations={A:config,B:structuredClone(config)};delete state.configurations.A.bench_map;delete state.configurations.B.bench_map;state.profiles.B={...state.profiles.A,id:'different'};state.bench_maps.B=structuredClone(state.bench_maps.A);state.bench_maps.B.arm='B';state.bench_maps.B.profile_id='arm-b';
+ const f=fixture(true,JSON.stringify(state)),helper=fs.readFileSync(__dirname+'/../studio-arm-config.js','utf8');vm.runInContext(helper.slice(0,helper.indexOf('function createArmTuningUI('))+'\nthis.exportReview=exportWithBenchReview;',f.ctx);let prompts=0;
+ const accepted=await f.ctx.exportReview((a,d)=>f.api.request(a,d),'export-lerobot',{mode:'dual',source:'pass'},async()=>{prompts++;return true});const out=JSON.parse(accepted.code);assert.equal(prompts,1);assert.equal(out.A.bench_map.arm,'A');assert.equal(out.B.bench_map,undefined);
+ const before=[...f.storage.values()][0],cancelled=await f.ctx.exportReview((a,d)=>f.api.request(a,d),'export-configurations',{mode:'dual'},async()=>false);assert.equal(cancelled,null);assert.equal([...f.storage.values()][0],before);assert.equal(f.writes.length,0);
+});

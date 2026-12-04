@@ -701,7 +701,9 @@ function downloadPython(source, filename) {
 }
 hook("program-download", async () => {
   const filename = get("program-name").value.replace(/[^\w-]/g, "-") || "my-route";
-  const {configurations} = await api("export-configurations", {mode: activeMode});
+  const result = await exportWithBenchReview(api, "export-configurations", {mode: activeMode}, confirmAction);
+  if (!result) return;
+  const {configurations} = result;
   downloadPython(armConfigSource(code.value, configurations), filename);
 });
 const exportDialog = get("export-dialog");
@@ -721,7 +723,9 @@ get("generate-function").onclick = async () => {
   get("copy-function").disabled = get("download-function").disabled = true;
   exportDialog.showModal();
   try {
-    const {code: generated} = await api("export-lerobot", {source, label: "A", mode: activeMode});
+    const result = await exportWithBenchReview(api, "export-lerobot", {source, label: "A", mode: activeMode}, confirmAction);
+    if (!result) { if (isCurrent()) exportDialog.close(); return; }
+    const {code: generated} = result;
     if (!isCurrent()) return;
     exportCode.value = generated;
     exportFrame.hidden = false;

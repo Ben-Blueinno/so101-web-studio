@@ -7,15 +7,15 @@ const config = () => ({schema_version:1,robot_model:'so101_follower',calibration
 function fixture() {
  const nodes=new Map(),fields=new Map(),calls=[];
  const node=()=>{let value='';return {textContent:'',get value(){return value;},set value(v){value=String(v);},validity:{valid:true},append(){},setAttribute(k,v){if(k==='aria-label')fields.set(v,this);}};};
- let actual=config(),saved=config(),benchMap,profile={id:'arm-a',...Object.fromEntries(joints.map(j=>[j,'1']))};saved.directions=Object.fromEntries(joints.map(j=>[j,1]));
+ let actual=config(),saved=config(),benchMap,staleExport,profile={id:'arm-a',...Object.fromEntries(joints.map(j=>[j,'1']))};saved.directions=Object.fromEntries(joints.map(j=>[j,1]));
  const context=vm.createContext({SERIAL_JOINTS:joints,SERVO_ID:Object.fromEntries(joints.map((j,i)=>[j,i+1])),JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},confirmAction:async()=>true,validateBenchMap:r=>r});
  vm.runInContext(fs.readFileSync(__dirname+'/../arm-config.js','utf8')+'\n'+fs.readFileSync(__dirname+'/../studio-arm-config.js','utf8')+'\nthis.createUI=createArmTuningUI;',context);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  let ui;
- const api=async(action,data)=>{calls.push([action,data]);if(action==='config-apply')actual=JSON.parse(JSON.stringify(data.configuration));if(action==='config-save')saved=JSON.parse(JSON.stringify(data.configuration));return {configuration:actual,configurations:{A:{...saved,...(benchMap?{bench_map:benchMap}:{})}},measured_configs:{A:actual},profiles:{A:profile},bench_maps:{...(benchMap?{A:benchMap}:{})}};};
+ const api=async(action,data)=>{calls.push([action,data]);if(action==='export-configurations' && staleExport && !data?.omit_bench_maps)throw staleExport;if(action==='config-apply')actual=JSON.parse(JSON.stringify(data.configuration));if(action==='config-save')saved=JSON.parse(JSON.stringify(data.configuration));return {configuration:actual,configurations:{A:{...saved,...(benchMap?{bench_map:benchMap}:{})}},measured_configs:{A:actual},profiles:{A:profile},bench_maps:{...(benchMap?{A:benchMap}:{})}};};
  ui=context.createUI({label:'A',get,api,onSettings:r=>ui.update(r),setBusy(){}});
  ui.update({configurations:{A:saved},measured_configs:{A:actual}});
- return {ui,get,fields,calls,context,setBenchMap:v=>benchMap=v};
+ return {ui,get,fields,calls,context,setBenchMap:v=>benchMap=v,setStaleExport:v=>staleExport=v};
 }
 test('edited values remain after apply and are saved as the applied draft',async()=>{
  const f=fixture();const input=f.fields.get('Arm A elbow_flex i');input.value='1';input.oninput();
@@ -72,4 +72,18 @@ test('confirmed replacement passes the reviewed existing estimate to the control
 
 test('settings export requests only the selected arm',async()=>{
  const f=fixture();f.context.downloadArmJSON=()=>{};await f.get('config-export').onclick();const [,data]=f.calls.find(([a])=>a==='export-configurations');assert.equal(data.label,'A');
+});
+
+test('settings export can explicitly omit a stale tabletop estimate',async()=>{
+ const f=fixture(),error=Object.assign(new Error('stale'),{code:'STALE_BENCH_MAPS',bench_maps:{A:{id:'stale'}}});f.setStaleExport(error);let exported,prompt;f.context.downloadArmJSON=value=>exported=value;f.context.confirmAction=async message=>{prompt=message;return true};await f.get('config-export').onclick();
+ assert.match(prompt,/without/i);assert.equal(exported.arms.A.bench_map,undefined);const attempts=f.calls.filter(([a])=>a==='export-configurations');assert.equal(attempts.length,2);assert.equal(attempts[1][1].omit_bench_maps.A.id,'stale');
+});
+test('cancelling stale estimate omission does not export',async()=>{
+ const f=fixture(),error=Object.assign(new Error('stale'),{code:'STALE_BENCH_MAPS',bench_maps:{A:{id:'stale'}}});f.setStaleExport(error);let exported=false,prompts=0;f.context.downloadArmJSON=()=>exported=true;f.context.confirmAction=async()=>{prompts++;return false};await f.get('config-export').onclick();
+ assert.equal(prompts,1);assert.equal(exported,false);assert.equal(f.calls.filter(([a])=>a==='export-configurations').length,1);
+});
+test('omitted stale evidence is not reattached from an edited tuning draft',async()=>{
+ const f=fixture(),draft=config();draft.bench_map={status:'estimate_unverified',id:'old'};f.ui.update({configurations:{A:draft}});const field=f.fields.get('Arm A elbow_flex p');field.value='24';field.oninput();
+ f.setStaleExport(Object.assign(new Error('stale'),{code:'STALE_BENCH_MAPS',bench_maps:{A:{id:'old'}}}));let exported;f.context.downloadArmJSON=value=>exported=value;f.context.confirmAction=async()=>true;await f.get('config-export').onclick();
+ assert.equal(exported.arms.A.bench_map,undefined);assert.equal(exported.arms.A.motors.elbow_flex.p,24);
 });

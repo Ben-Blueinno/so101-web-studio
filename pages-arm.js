@@ -1002,39 +1002,60 @@ const hostedArm = (() => {
     if (failed) throw failed.reason;
   }
 
-  async function exportConfigurations(mode, selectedLabel) {
+  async function exportConfigurations(mode, selectedLabel, omitBenchMaps) {
     if (selectedLabel !== undefined && !["A", "B"].includes(selectedLabel)) throw new Error("Choose an arm to export.");
     const labels = ["A", "B"].filter(label => selectedLabel ? label === selectedLabel : label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual")));
     if (labels.includes("B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm mode is Coming soon in this release.");
-    const results = await Promise.all(labels.map(async label => {
-      const config = stored.configurations[label] ?? measuredConfigs[label];
-      if (!config) {
-        if (stored.bench_maps?.[label]) throw new Error(`Arm ${label}: the saved tabletop estimate has no matching configuration. Review or recapture it before exporting.`);
-        return null;
+    if (omitBenchMaps !== undefined && (!omitBenchMaps || typeof omitBenchMaps !== "object" || Array.isArray(omitBenchMaps) || Object.keys(omitBenchMaps).some(label => !labels.includes(label)))) throw new Error("Invalid tabletop export review.");
+    const run = async () => {
+      const stale = {};
+      const results = await Promise.all(labels.map(async label => {
+        const config = stored.configurations[label] ?? measuredConfigs[label], rawMap = stored.bench_maps?.[label] ?? config?.bench_map;
+        const arm = followers.get(label), result = config ? validateArmConfig({...config, bench_map:undefined}) : null;
+        if (result && arm && JSON.stringify(result.calibration) === JSON.stringify(arm.calibration)) {
+          result.directions ??= {...arm.directions};
+          const rest = stored.rests[restKey(arm)];
+          if (rest && !result.rest_raw) result.rest_raw = {...rest};
+        }
+        if (rawMap) {
+          let map, matches = false;
+          try {
+            map = await checkedBenchRecord(rawMap);
+            const profile = stored.profiles[label];
+            matches = Boolean(result && map.arm === label && profile?.id === map.profile_id && SERIAL_JOINTS.every(j => {
+              const configured = profile[j] ?? "", direction = configured === "-1" ? -1 : 1;
+              return ["", "1", "-1"].includes(configured) && map.identity.direction_configured?.[j] === configured &&
+                map.identity.directions[j] === direction && (result.directions === undefined || result.directions[j] === direction) &&
+                ["id", "drive_mode", "homing_offset", "range_min", "range_max"].every(k => result.calibration[j][k] === map.identity.calibration[j][k]) &&
+                (!arm || (arm.directions[j] === direction && ["id", "drive_mode", "homing_offset", "range_min", "range_max"].every(k => arm.calibration[j][k] === map.identity.calibration[j][k])));
+            }));
+          } catch { /* Invalid or obsolete evidence is never included in export. */ }
+          if (matches) result.bench_map = map;
+          else if (omitBenchMaps && Object.hasOwn(omitBenchMaps,label) && JSON.stringify(omitBenchMaps[label]) === JSON.stringify(rawMap)) {
+            // The user reviewed this exact stale record; preserve it in storage.
+          } else stale[label] = detached(rawMap);
+        }
+        if (!result) return null;
+        if (stored.verifications[label]) result.verification = validateVerificationMetadata(stored.verifications[label]);
+        return [label, result];
+      }));
+      if (Object.keys(stale).length) {
+        const error = new Error(`The saved tabletop estimate does not match the current configuration or profile for Arm ${Object.keys(stale).join(" and Arm ")}. Review it before exporting.`);
+        error.code = "STALE_BENCH_MAPS"; error.bench_maps = stale; throw error;
       }
-      const arm = followers.get(label);
-      const result = validateArmConfig(config);
-      if (arm && JSON.stringify(result.calibration) === JSON.stringify(arm.calibration)) {
-        result.directions ??= {...arm.directions};
-        const rest = stored.rests[restKey(arm)];
-        if (rest && !result.rest_raw) result.rest_raw = {...rest};
+      return Object.fromEntries(results.filter(Boolean));
+    };
+    if (omitBenchMaps === undefined) return run();
+    if (!navigator.locks) throw new Error("Browser storage coordination is unavailable. Reopen Studio before exporting without the stale estimate.");
+    return navigator.locks.request(storageKey, async () => {
+      const latest = readSetup();
+      for (const label of labels) {
+        for (const key of ["profiles", "configurations", "bench_maps"]) {
+          if (JSON.stringify(latest[key]?.[label] ?? null) !== JSON.stringify(stored[key]?.[label] ?? null)) throw new Error("The arm setup or saved tabletop estimate changed. Review the export again.");
+        }
       }
-      if (stored.bench_maps?.[label]) {
-        const map = await checkedBenchRecord(stored.bench_maps[label]), profile = stored.profiles[label];
-        const matches = map.arm === label && profile?.id === map.profile_id && SERIAL_JOINTS.every(j => {
-          const configured = profile[j] ?? "", direction = configured === "-1" ? -1 : 1;
-          return ["", "1", "-1"].includes(configured) && map.identity.direction_configured?.[j] === configured &&
-            map.identity.directions[j] === direction && (result.directions === undefined || result.directions[j] === direction) &&
-            ["id", "drive_mode", "homing_offset", "range_min", "range_max"].every(k => result.calibration[j][k] === map.identity.calibration[j][k]) &&
-            (!arm || (arm.directions[j] === direction && ["id", "drive_mode", "homing_offset", "range_min", "range_max"].every(k => arm.calibration[j][k] === map.identity.calibration[j][k])));
-        });
-        if (!matches) throw new Error(`Arm ${label}: the saved tabletop estimate does not match the current configuration or profile. Review or recapture it before exporting.`);
-        result.bench_map = map;
-      }
-      if (stored.verifications[label]) result.verification = validateVerificationMetadata(stored.verifications[label]);
-      return [label, result];
-    }));
-    return Object.fromEntries(results.filter(Boolean));
+      return run();
+    });
   }
 
   async function holdSupportedPose(arm, expectedRaw, identity, guard, holdingEvidence) {
@@ -1087,8 +1108,8 @@ const hostedArm = (() => {
     }
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
-    if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, await exportConfigurations(data.mode))};
-    if (action === "export-configurations") return {configurations: await exportConfigurations(data.mode, data.label)};
+    if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, await exportConfigurations(data.mode, undefined, data.omit_bench_maps))};
+    if (action === "export-configurations") return {configurations: await exportConfigurations(data.mode, data.label, data.omit_bench_maps)};
     if (["config-read", "config-apply"].includes(action)) {
       if (replay || calibrationSession) throw new Error("Finish the active route or calibration first.");
       const arm = followers.get(data.label);

@@ -9,6 +9,16 @@ function downloadArmJSON(value, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function exportWithBenchReview(api, action, data, confirm) {
+  try { return await api(action, data); }
+  catch (error) {
+    if (error.code !== "STALE_BENCH_MAPS" || !error.bench_maps || !Object.keys(error.bench_maps).length) throw error;
+    const labels = Object.keys(error.bench_maps).sort();
+    if (!await confirm(`The saved tabletop estimate for Arm ${labels.join(" and Arm ")} does not match the current setup. Export without ${labels.length === 1 ? "this estimate" : "these estimates"}? The saved data stays in this browser.`, "Export without estimate")) return null;
+    return api(action, {...data, omit_bench_maps:error.bench_maps});
+  }
+}
+
 function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
   let draft, measured, dirty = false;
@@ -102,10 +112,12 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
     status.textContent = "Written and read back · EEPROM locked. Save also keeps an exportable browser copy.";
   });
   action("config-export", async () => {
-    const result = await api("export-configurations", {label});
+    const result = await exportWithBenchReview(api, "export-configurations", {label}, confirmAction);
+    if (!result) return;
     const saved = result.configurations[label];
     const configuration = dirty ? collect() : saved ?? measured;
     if (!configuration) throw new Error("Read and save motor tuning before exporting this arm.");
+    if (dirty) delete configuration.bench_map;
     if (dirty && saved?.bench_map) {
       const settings = await api("settings"), map = saved.bench_map, profile = settings.profiles?.[label];
       configuration.directions ??= copy(saved.directions);
