@@ -1,6 +1,6 @@
 "use strict";
 
-function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy, onArm, onReleaseStart}) {
+function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy, onArm, onReleaseStart, onError}) {
   let locked = false, connected = false, active = false, stateNotice = false;
   function controls() {
     for (const button of buttons) button.disabled = locked || !connected || active;
@@ -30,6 +30,7 @@ function createTorqueReleaseUI({label, buttons, statuses, api, confirm, setBusy,
       if (error.arm) onArm(error.arm);
       stateNotice = true;
       message(`Torque release not verified · ${error.message} Keep Arm ${label} supported; torque state may be unknown.`);
+      onError?.(statuses[0].textContent);
     } finally {
       active = false; setBusy(false); controls();
     }

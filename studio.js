@@ -21,7 +21,19 @@ let routeStopped = false;
 let pythonEditor;
 const errorNotice = get("studio-error-notice");
 const errorMessage = get("studio-error-message");
+let errorNoticeDialog;
 function showStudioError(message) {
+  const modal = document.querySelector("dialog:modal");
+  if (modal) {
+    modal.append(errorNotice);
+    if (errorNoticeDialog !== modal) {
+      errorNoticeDialog = modal;
+      modal.addEventListener("close", () => {
+        if (errorNotice.parentElement === modal) document.body.append(errorNotice);
+        if (errorNoticeDialog === modal) errorNoticeDialog = undefined;
+      }, {once:true});
+    }
+  } else if (errorNotice.parentElement !== document.body) document.body.append(errorNotice);
   errorNotice.hidden = false;
   errorMessage.textContent = message;
 }
@@ -47,12 +59,17 @@ async function api(action, data = {}) {
   return result;
 }
 
+function isCancelledUsbChoice(id, error) {
+  return (id === "connect-usb" || id === "cal-start" || id === "cal-apply") &&
+    (error.name === "NotFoundError" || error.message === "No USB port was selected.");
+}
 function hook(id, fn, status = programStatus) {
   get(id).onclick = async () => {
     try {
       return await fn();
     } catch (error) {
       status.textContent = error.message;
+      showStudioError(error.message);
       return false;
     }
   };
@@ -515,6 +532,7 @@ hook("deploy", async () => {
     deploymentStatus.textContent = "Route ready. Servo speed can differ from the preview.";
   } catch (error) {
     deploymentIssue = error.message + " Simulate the route again before preparing deployment.";
+    if (!owner.stopped) showStudioError(deploymentIssue);
     resetPreview(false);
   } finally {
     setupMotion = undefined;
@@ -564,6 +582,7 @@ hook("move", async () => {
     showStep({});
     resetPreview();
     stepStatus.textContent = error.message;
+    if (!routeStopped) showStudioError(error.message);
   } finally {
     feedback.hidden = true;
     setupMotion = undefined;
@@ -746,7 +765,7 @@ get("generate-function").onclick = async () => {
     exportEditor?.refresh();
     get("copy-function").disabled = get("download-function").disabled = false;
   } catch (error) {
-    if (isCurrent()) exportStatus.textContent = error.message;
+    if (isCurrent()) { exportStatus.textContent = error.message; showStudioError(error.message); }
   } finally {
     if (isCurrent()) exportLoading.hidden = true;
   }
@@ -802,6 +821,7 @@ get("program-file").onchange = async event => {
     openCode(executable, file.name.replace(/\.(py|json)$/i, ""));
   } catch (error) {
     programStatus.textContent = error.message;
+    showStudioError(error.message);
   }
 };
 
@@ -918,7 +938,7 @@ const armCards = new Map();
 function createArmCards(label, data) {
   const armId = label;
   const get = id => document.getElementById(armId + "-" + id);
-  let initialized, settings = data;
+  let initialized, settings = data, lastCalibrationError = false;
   const armStatus = get("arm-status"), calStatusMessage = get("cal-status-message");
   const settingsStatus = get("settings-status"), calibrationLibrary = get("cal-library");
   const armApi = (action, data = {}) => api(action, {...data, label: armId});
@@ -926,7 +946,11 @@ function createArmCards(label, data) {
   const armName = () => activeMode === "dual" ? (armId === "A" ? "Right arm · A" : "Left arm · B") : "Arm A";
   function hook(id, fn, status = armStatus) {
     get(id).onclick = async () => {
-      try { return await fn(); } catch (error) { status.textContent = error.message; return false; }
+      try { return await fn(); } catch (error) {
+        status.textContent = error.message;
+        if (!isCancelledUsbChoice(id, error)) showStudioError(`Arm ${label} · ${error.message}`);
+        return false;
+      }
     };
   }
   function connected(arm) {
@@ -1032,6 +1056,7 @@ function createArmCards(label, data) {
   }, calStatusMessage);
   armAction("cal-start", async () => {
     if (!await confirmAction(`Calibrate ${armName()}? Support this arm. Calibration releases torque and requires moving its joints by hand. Match the midpoint reference after torque is off.`, "Start calibration", {kind: "midpoint"})) return;
+    lastCalibrationError = false;
     await armApi("cal-start", {...armLabel(), confirmed: true});
     calibrating = true;
     updateControls();
@@ -1050,6 +1075,8 @@ function createArmCards(label, data) {
     try {
       const {phase, message, sample, file} = await armApi("cal-status");
       calStatusMessage.textContent = message;
+      if (phase === "error" && !lastCalibrationError) showStudioError(`Arm ${label} · ${message}`);
+      lastCalibrationError = phase === "error";
       calibrationPoseGuide.show(["midpoint", "range"].includes(phase) ? phase : null);
       get("arm-sample").textContent = sample;
       calibrating = !["done", "error", "idle"].includes(phase);
@@ -1065,6 +1092,8 @@ function createArmCards(label, data) {
       }
     } catch (error) {
       calStatusMessage.textContent = error.message;
+      if (!lastCalibrationError) showStudioError(`Arm ${label} · ${error.message}`);
+      lastCalibrationError = true;
     }
     if (calibrating) setTimeout(pollCalibration, 400);
   }
@@ -1164,13 +1193,15 @@ function createArmCards(label, data) {
     const file = event.target.files[0];
     event.target.value = "";
     if (!file) return;
-    if (file.size > 16384) {
-      calFilesStatus.textContent = "Calibration file is too large.";
-      return;
+    try {
+      if (file.size > 16384) throw new Error("Calibration file is too large.");
+      get("cal-text").value = await file.text();
+      get("cal-name").value = file.name.replace(/\.json$/i, "");
+      calFilesStatus.textContent = "Save calibration to create a managed copy.";
+    } catch (error) {
+      calFilesStatus.textContent = error.message;
+      showStudioError(`Arm ${label} · ${error.message}`);
     }
-    get("cal-text").value = await file.text();
-    get("cal-name").value = file.name.replace(/\.json$/i, "");
-    calFilesStatus.textContent = "Save calibration to create a managed copy.";
   };
   hook("cal-new", () => {
     get("cal-text").value = "";
@@ -1220,6 +1251,7 @@ function createArmCards(label, data) {
 
   get("verification-title").textContent = `Arm ${label} · Setup and test`;
   const verificationUI = createArmVerificationUI({label, get, api: armApi,
+    onError(message) { showStudioError(`Arm ${label} · ${message}`); },
     onChange: () => setupWorkflow?.sync(),
     setBusy(value, action) {
       if (value && ["verification-preview","verification-run"].includes(action)) setupMotion = {label, kind:"test"};
@@ -1281,11 +1313,13 @@ function createArmCards(label, data) {
     statuses: [get("torque-release-status"), get("verification-release-status")],
     api: armApi, confirm: confirmAction,
     setBusy(value) { actionPending = value; updateControls(); },
+    onError(message) { showStudioError(`Arm ${label} · ${message}`); },
     onArm: connected,
     onReleaseStart() { verificationUI.invalidatePreparedMovements(); resetPreview(false); },
   });
   verificationUI.refresh().catch(error => { get("verification-status").textContent = error.message; });
   const tuningUI = createArmTuningUI({label: armId, get, api: armApi, onSettings: showSettings,
+    onError(message) { showStudioError(`Arm ${label} · ${message}`); },
     setBusy(value) { actionPending = value; updateControls(); }});
   for (const trigger of document.querySelectorAll('[id^="' + armId + '-"][data-studio-menu]')) {
     attachStudioDropdown(trigger, document.getElementById(trigger.getAttribute("aria-controls")));

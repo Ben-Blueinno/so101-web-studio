@@ -1,6 +1,6 @@
 "use strict";
 
-function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, onRunStart = () => {}, onResult = () => {}, confirm = confirmAction}) {
+function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, onRunStart = () => {}, onResult = () => {}, onError, confirm = confirmAction}) {
   const button = get("reach-open-pose"), stop = get("open-pose-stop"), status = get("open-pose-status"), loading = get("open-pose-loading");
   button.setAttribute("aria-label", `Reach open pose on arm ${label}`);
   stop.setAttribute("aria-label", `Stop reaching open pose on arm ${label}`);
@@ -164,6 +164,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     }).catch(error => {
       stopError = "Stop requested · " + error.message;
       status.textContent = withViewerNotice(stopError);
+      onError?.(status.textContent);
       return false;
     });
     return pendingStop;
@@ -194,6 +195,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
         status.textContent = withViewerNotice("No checked route · " + (prepared.plan.reason ?? "unknown planner outcome") +
           (details ? " " + details + " Preview is blocked. Check calibration, direction and model mapping against the physical arm." +
             (prepared.bench?.model_match !== "confirmed" ? " Physical model match is unverified." : "") : ""));
+        onError?.(status.textContent);
         onResult(false);
         return;
       }
@@ -263,9 +265,11 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       status.textContent = report?.outcome === "completed"
         ? "Open pose reached and verified."
         : `Open-pose movement ${report?.outcome ?? "ended"}${report?.error ? " · " + report.error : " · review the measured feedback before continuing."}`;
+      if (report?.outcome === "failed") onError?.(status.textContent);
     } catch (error) {
       onResult(false);
       status.textContent = withViewerNotice(error.message);
+      if (!cancelled) onError?.(status.textContent);
       if (cancelled && phase !== "running" && !stopError) stopError = error.message;
       if (phase === "running") {
         showClearance({unavailable:"Final clearance unavailable · viewer may show earlier feedback."});

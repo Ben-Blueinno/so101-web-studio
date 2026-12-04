@@ -1,15 +1,16 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 function fixture(){
- const nodes=new Map(),calls=[],frames=[],clearances=[],busy=[],arms=[],timers=new Map();let next=0,confirm=true,confirmations=0,review,runStarts=0,stopAtFrame=0, responder;
+ const nodes=new Map(),calls=[],frames=[],clearances=[],busy=[],arms=[],errors=[],timers=new Map();let next=0,confirm=true,confirmations=0,review,runStarts=0,stopAtFrame=0, responder;
  const get=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',setAttribute(){}});return nodes.get(id);};
  const prepared={token:'open-review',plan:{outcome:'checked',steps:[{joint:'elbow_flex',raw_target:2047,target:0}],total_count:1,criteria:{max_step:3,tolerance:.5,hold_ms:500,band_percent:.5},start_raw:{elbow_flex:2030},targets_raw:{elbow_flex:2047}},model_poses:[{elbow_flex:1},{elbow_flex:0}]};
  const result={running:false,arm:{label:'A',pose:{'elbow_flex.pos':0}},model_pose:{elbow_flex:0},report:{outcome:'completed',final_pose:{elbow_flex:2047},steps:[{}],comparison:{matched:true}}};
  const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex',shoulder_lift:'Shoulder lift',gripper:'Gripper'},SO101_ROUTE_SETTINGS:{limits:{shoulder_lift:[-59.89,140.1],gripper:[0,100]},gripperAngles:[-.174533,1.74533]},setTimeout(fn,ms){if(ms===80){fn();return 0;}timers.set(++next,{fn,ms});return next;},clearTimeout(id){timers.delete(id);}});
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
  let ui;
- ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);clearances.push(get('open-pose-clearance').textContent);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
- ui.sync(false,true);return {ui,get,calls,frames,clearances,busy,arms,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(frame=1){stopAtFrame=frame;}};
+ ui=ctx.create({label:'A',get,api:async(action,data)=>{calls.push([action,data]);if(responder){const response=responder(action,data);if(response!==undefined)return response;}if(action==='open-pose-prepare')return prepared;if(action==='open-pose-run'||action==='open-pose-status')return result;return {};},setBusy(value){busy.push(value);},render(pose,highlight){frames.push([pose,highlight]);clearances.push(get('open-pose-clearance').textContent);if(stopAtFrame&&frames.length===stopAtFrame)void get('open-pose-stop').onclick();},onArm:arm=>arms.push(arm),onError:message=>errors.push(message),onRunStart(){runStarts++;},confirm:async(message,title,guide)=>{review={message,title,guide,lastFrame:frames.at(-1)};confirmations++;return confirm;}});
+ ui.sync(false,true);return {ui,get,calls,frames,clearances,busy,arms,errors,prepared,result,cancelConfirm(){confirm=false;},confirmations:()=>confirmations,review:()=>review,runStarts:()=>runStarts,setResponder(fn){responder=fn;},async timer(ms){const entry=[...timers].find(([,timer])=>timer.ms===ms);assert.ok(entry);timers.delete(entry[0]);await entry[1].fn();},stopPreview(frame=1){stopAtFrame=frame;}};
 }
+test('open pose operation failure notifies and cancellation does not',async()=>{const f=fixture();f.prepared.model_poses=[];await f.get('reach-open-pose').onclick();assert.match(f.errors[0],/preview is incomplete/i);const g=fixture();g.cancelConfirm();await g.get('reach-open-pose').onclick();assert.deepEqual(g.errors,[]);});
 test('Reach open pose previews every bounded frame before one confirmation and one run',async()=>{const f=fixture();await f.get('reach-open-pose').onclick();assert.equal(f.confirmations(),1);assert.equal(f.frames[0][0],f.prepared.model_poses[0]);assert.equal(f.frames[1][0],f.prepared.model_poses[1]);assert.deepEqual(f.calls.map(c=>c[0]),['open-pose-prepare','open-pose-previewed','open-pose-run']);assert.equal(f.calls.at(-1)[1].confirmed,true);assert.equal(f.calls.at(-1)[1].token,'open-review');assert.deepEqual(f.busy,[true,false]);assert.equal(f.arms.length,1);assert.match(f.get('open-pose-status').textContent,/reached|verified/i);});
 test('cancelled confirmation invalidates the offer and never runs or saves rest',async()=>{const f=fixture();f.cancelConfirm();await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.equal(f.calls.at(-1)[0],'open-pose-cancel');assert.equal(f.calls.some(c=>c[0]==='save-rest'),false);});
 test('Stop during preview prevents preview authorization and every motor command',async()=>{const f=fixture();f.stopPreview();await f.get('reach-open-pose').onclick();assert.equal(f.calls.some(c=>c[0]==='open-pose-previewed'),false);assert.equal(f.calls.some(c=>c[0]==='open-pose-run'),false);assert.equal(f.confirmations(),0);assert.ok(f.calls.some(c=>c[0]==='stop'));assert.match(f.get('open-pose-status').textContent,/preview again/i);});
@@ -30,6 +31,7 @@ test('failed reach displays the stationary motor diagnosis and keeps final measu
  const f=fixture();f.result.report={outcome:'failed',error:'A stationary joint left the saved rest tolerance during movement: Wrist flex measured 1.00° (2058 ticks), expected 0.00° (2047 ticks), error 1.00°, tolerance 0.50°.'};
  await f.get('reach-open-pose').onclick();
  assert.match(f.get('open-pose-status').textContent,/failed.*Wrist flex.*measured.*expected.*error.*tolerance/s);
+ assert.equal(f.errors.length,1);assert.match(f.errors[0],/failed.*Wrist flex/s);
  assert.equal(f.frames.at(-1)[0],f.result.model_pose);assert.equal(f.arms.at(-1),f.result.arm);
  assert.equal(f.calls.filter(([action])=>action==='open-pose-run').length,1);
 });
@@ -73,6 +75,7 @@ test('unchecked route shows backend diagnosis and measured pose without authoriz
   assert.deepEqual(f.calls.map(([name])=>name),['open-pose-prepare']);
   assert.equal(f.confirmations(),0);
   assert.match(f.get('open-pose-status').textContent,/contact too deep/);
+  assert.equal(f.errors.length,1);assert.match(f.errors[0],/No checked route.*contact too deep/);
   assert.equal(f.frames.at(-1)[0],f.prepared.model_poses[0]);
   assert.match(JSON.parse(f.get('verification-feedback').textContent).record_status,/snapshot.*preview.*not live/i);
 });

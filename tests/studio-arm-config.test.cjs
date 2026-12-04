@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const joints = ['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 const config = () => ({schema_version:1,robot_model:'so101_follower',calibration:Object.fromEntries(joints.map((j,i)=>[j,{id:i+1,drive_mode:0,homing_offset:0,range_min:100,range_max:4000}])),motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}]))});
 function fixture() {
- const nodes=new Map(),fields=new Map(),calls=[];
+ const nodes=new Map(),fields=new Map(),calls=[],errors=[];
  const node=()=>{let value='';return {textContent:'',get value(){return value;},set value(v){value=String(v);},validity:{valid:true},append(){},setAttribute(k,v){if(k==='aria-label')fields.set(v,this);}};};
  let actual=config(),saved=config(),benchMap,staleExport,profile={id:'arm-a',...Object.fromEntries(joints.map(j=>[j,'1']))};saved.directions=Object.fromEntries(joints.map(j=>[j,1]));
  const context=vm.createContext({SERIAL_JOINTS:joints,SERVO_ID:Object.fromEntries(joints.map((j,i)=>[j,i+1])),JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},confirmAction:async()=>true,validateBenchMap:r=>r});
@@ -13,10 +13,11 @@ function fixture() {
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  let ui;
  const api=async(action,data)=>{calls.push([action,data]);if(action==='export-configurations' && staleExport && !data?.omit_bench_maps)throw staleExport;if(action==='config-apply')actual=JSON.parse(JSON.stringify(data.configuration));if(action==='config-save')saved=JSON.parse(JSON.stringify(data.configuration));return {configuration:actual,configurations:{A:{...saved,...(benchMap?{bench_map:benchMap}:{})}},measured_configs:{A:actual},profiles:{A:profile},bench_maps:{...(benchMap?{A:benchMap}:{})}};};
- ui=context.createUI({label:'A',get,api,onSettings:r=>ui.update(r),setBusy(){}});
+ ui=context.createUI({label:'A',get,api,onSettings:r=>ui.update(r),setBusy(){},onError:message=>errors.push(message)});
  ui.update({configurations:{A:saved},measured_configs:{A:actual}});
- return {ui,get,fields,calls,context,setBenchMap:v=>benchMap=v,setStaleExport:v=>staleExport=v};
+ return {ui,get,fields,calls,context,errors,setBenchMap:v=>benchMap=v,setStaleExport:v=>staleExport=v};
 }
+test('invalid tuning and configuration imports notify with their inline errors',async()=>{const f=fixture(),input=f.fields.get('Arm A elbow_flex p');input.value='';await f.get('tuning-save').onclick();assert.match(f.errors.at(-1),/valid/i);assert.equal(f.errors.at(-1),f.get('tuning-status').textContent);await f.get('config-file').onchange({target:{files:[{size:16100001}],value:'input'}});assert.match(f.errors.at(-1),/too large/i);});
 test('edited values remain after apply and are saved as the applied draft',async()=>{
  const f=fixture();const input=f.fields.get('Arm A elbow_flex i');input.value='1';input.oninput();
  await f.get('tuning-apply').onclick();assert.equal(Number(input.value),1);

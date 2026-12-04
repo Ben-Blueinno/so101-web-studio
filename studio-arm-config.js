@@ -19,7 +19,7 @@ async function exportWithBenchReview(api, action, data, confirm) {
   }
 }
 
-function createArmTuningUI({label, get, api, onSettings, setBusy}) {
+function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
   let draft, measured, dirty = false;
   const copy = value => value ? JSON.parse(JSON.stringify(value)) : undefined;
@@ -74,7 +74,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   function action(id, fn) {
     get(id).onclick = async () => {
       setBusy(true);
-      try { await fn(); } catch (error) { status.textContent = error.message; }
+      try { await fn(); } catch (error) { status.textContent = error.message; onError?.(error.message); }
       finally { setBusy(false); }
     };
   }
@@ -154,7 +154,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
       onSettings(result);
       populate();
       status.textContent = "Imported to this browser · hardware unchanged. Compare with USB before applying.";
-    } catch (error) { status.textContent = error.message; }
+    } catch (error) { status.textContent = error.message; onError?.(error.message); }
     finally { setBusy(false); }
   };
   return {
