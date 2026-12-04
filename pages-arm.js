@@ -476,14 +476,14 @@ const hostedArm = (() => {
     if (raw) {
       try {
         record = await checkedBenchRecord(raw);
-        if (arm && record.arm === label && record.profile_id === stored.profiles[label].id) {
+        if (arm && arm.bus.port?.connected !== false && followers.get(label) === arm && record.arm === label && record.profile_id === stored.profiles[label].id) {
           const identity = await benchIdentity(label, arm, record.identity.mount_label);
-          stale = JSON.stringify(identity) !== JSON.stringify(record.identity);
+          stale = arm.bus.port?.connected === false || followers.get(label) !== arm || JSON.stringify(identity) !== JSON.stringify(record.identity);
         }
       } catch { record = null; }
     }
     return detached({draft:benchDrafts[label] ?? null, record, stale,
-      review_required:Boolean(record && (!arm || benchReviewed[label] !== arm))});
+      review_required:Boolean(record && (!arm || arm.bus.port?.connected === false || followers.get(label) !== arm || benchReviewed[label] !== arm))});
   }
   function discardBench(label) {
     delete benchDrafts[label];
@@ -505,8 +505,10 @@ const hostedArm = (() => {
     }
     if (!arm) throw new Error("Connect this arm by USB first.");
     if (action === "bench-map-review") {
+      if (arm.bus.port?.connected === false) throw new Error("The arm is disconnected. Reconnect before reviewing the estimate.");
       if (data.confirmed !== true) throw new Error("Confirm that the mount and work surface are unchanged.");
       const status = await benchStatus(label);
+      if (arm.bus.port?.connected === false || followers.get(label) !== arm || intent.stop !== stopRevision) throw new Error("The arm disconnected or review was stopped.");
       if (!status.record || status.stale) throw new Error("The saved estimate is missing or stale. Capture again.");
       benchReviewed[label] = arm;
       return benchStatus(label);
@@ -582,6 +584,7 @@ const hostedArm = (() => {
         captured_at:new Date().toISOString(),identity:draft.identity,contacts:draft.contacts,plane,
         ...(draft.check ? {check:{...draft.check,distance_m:checkBenchMapPoint(plane,draft.check.point_m)}} : {})});
       const checkSave = (next, saved = old) => {
+        if (arm.bus.port?.connected === false) throw new Error("The arm disconnected. Reconnect and review the estimate before saving.");
         if (JSON.stringify(next.profiles[label]) !== profile || followers.get(label) !== arm || JSON.stringify(arm.calibration) !== calibration || JSON.stringify(arm.directions) !== directions || JSON.stringify(next.bench_maps?.[label] ?? null) !== saved || benchDrafts[label]?.revision !== revision || intent.stop !== stopRevision) throw new Error("The arm setup or saved estimate changed. Review again.");
       };
       const committed = await save(next => {
@@ -1002,14 +1005,28 @@ const hostedArm = (() => {
   async function exportConfigurations(mode) {
     const results = await Promise.all(["A", "B"].filter(label => label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual"))).map(async label => {
       const config = stored.configurations[label] ?? measuredConfigs[label];
-      if (!config) return null;
+      if (!config) {
+        if (stored.bench_maps?.[label]) throw new Error(`Arm ${label}: the saved tabletop estimate has no matching configuration. Review or recapture it before exporting.`);
+        return null;
+      }
       const arm = followers.get(label);
       const result = validateArmConfig(config);
-      if (stored.bench_maps?.[label]) result.bench_map = await checkedBenchRecord(stored.bench_maps[label]);
       if (arm && JSON.stringify(result.calibration) === JSON.stringify(arm.calibration)) {
         result.directions ??= {...arm.directions};
         const rest = stored.rests[restKey(arm)];
         if (rest && !result.rest_raw) result.rest_raw = {...rest};
+      }
+      if (stored.bench_maps?.[label]) {
+        const map = await checkedBenchRecord(stored.bench_maps[label]), profile = stored.profiles[label];
+        const matches = map.arm === label && profile?.id === map.profile_id && SERIAL_JOINTS.every(j => {
+          const configured = profile[j] ?? "", direction = configured === "-1" ? -1 : 1;
+          return ["", "1", "-1"].includes(configured) && map.identity.direction_configured?.[j] === configured &&
+            map.identity.directions[j] === direction && (result.directions === undefined || result.directions[j] === direction) &&
+            ["id", "drive_mode", "homing_offset", "range_min", "range_max"].every(k => result.calibration[j][k] === map.identity.calibration[j][k]) &&
+            (!arm || (arm.directions[j] === direction && ["id", "drive_mode", "homing_offset", "range_min", "range_max"].every(k => arm.calibration[j][k] === map.identity.calibration[j][k])));
+        });
+        if (!matches) throw new Error(`Arm ${label}: the saved tabletop estimate does not match the current configuration or profile. Review or recapture it before exporting.`);
+        result.bench_map = map;
       }
       if (stored.verifications[label]) result.verification = validateVerificationMetadata(stored.verifications[label]);
       return [label, result];
@@ -1118,7 +1135,12 @@ const hostedArm = (() => {
           }
           next.configurations[label] = {...configuration}; delete next.configurations[label].bench_map;
           if (configuration.verification) next.verifications[label] = detached(configuration.verification);
-          if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) next.profiles[label][joint] = String(sign);
+          if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) {
+            const map = configuration.bench_map, configured = map?.identity.direction_configured?.[joint];
+            const preservesMap = map?.profile_id === next.profiles[label].id && ["", "1", "-1"].includes(configured) &&
+              (configured === "-1" ? -1 : 1) === sign;
+            next.profiles[label][joint] = preservesMap ? configured : String(sign);
+          }
           if (configuration.rest_raw) {
             const key = JSON.stringify([label, next.profiles[label].id, configuration.calibration]);
             next.rests[key] = {...configuration.rest_raw};

@@ -9,7 +9,7 @@ function fixture(real=false){
  const bus={async calibration(){return structuredClone(cal)},async positions(){reads.push('pose');return {...pose}},async read(id,reg){reads.push([id,reg]);if(reg===56){if(onPositionRead)onPositionRead(); const n=pose[joints[id-1]]; return Number.isInteger(n)?[n&255,n>>8,0,0,0,0,0,0,0,0,0,0,0,0,0]:[];}if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];return [torque]},async write(...args){writes.push(args)},async close(){}};
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
  bus.port=port;
- const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port},locks:{request:async(k,fn)=>{if(lockHook)lockHook(k);return fn()}}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>{if(failStorage)throw Error('quota');storage.set(k,v)}},performance:{now:()=>now},setTimeout:(fn,ms)=>{now+=ms;fn()},crypto:{randomUUID:()=> 'id'}});
+ const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port},locks:{request:async(k,fn)=>{if(lockHook)lockHook(k);return fn()}}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>{if(failStorage)throw Error('quota');storage.set(k,v)}},hostedPython:{exportFunction:async(_source,configurations)=>JSON.stringify(configurations)},performance:{now:()=>now},setTimeout:(fn,ms)=>{now+=ms;fn()},crypto:{randomUUID:()=> 'id'}});
  require('./bench-usb-harness.cjs').loadBench(ctx,{matched:true});
  if (real) vm.runInContext(fs.readFileSync(__dirname+'/../bench-map.js','utf8'),ctx);
  else Object.assign(ctx,{BENCH_MAP_MARKER:{id:'gripper-fixed-v1',link:'gripper_link',local_xyz_m:[-.0104,-.000217934,-.104650294]},benchMapPoint:(g,r)=>[r.shoulder_pan/10000,r.shoulder_lift/10000,r.elbow_flex/10000],fitBenchMap:()=>({normal:[0,0,1],offset_m:0}),checkBenchMapPoint:()=>0,validateBenchMap:r=>structuredClone(r)});
@@ -113,4 +113,34 @@ test('import can replace the exact estimate that was reviewed',async()=>{
  const f=await connected();for(let i=0;i<3;i++)await request(f,i);const record=(await f.api.request('bench-map-save',{label:'A',reviewed:true})).record;await f.api.request('disconnect',{label:'A'});
  const config={schema_version:1,robot_model:'so101_follower',calibration:record.identity.calibration,motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}])),bench_map:record};
  const result=await f.api.request('config-import',{bundle:{schema_version:1,arms:{A:config}},replace:true,expected_bench_map:record});assert.equal(result.bench_maps.A.status,'estimate_unverified');assert.equal(f.writes.length,0);
+});
+
+async function savedRealMap(){
+ const f=fixture(true);await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
+ await f.api.request('bench-map-save',{label:'A',reviewed:true});return f;
+}
+for(const action of ['export-configurations','export-lerobot'])test(`${action} rejects a tabletop estimate after saved calibration changes`,async()=>{
+ const f=await savedRealMap(),config=(await f.api.request('export-configurations')).configurations.A;await f.api.request('disconnect',{label:'A'});config.calibration.elbow_flex.homing_offset=1;await f.api.request('config-save',{label:'A',configuration:config});
+ await assert.rejects(f.api.request(action,{source:'pass'}),/tabletop.*(configuration|calibration|changed)/i);assert.equal(f.writes.length,0);
+});
+for(const action of ['export-configurations','export-lerobot'])test(`${action} rejects a tabletop estimate after directions change`,async()=>{
+ const f=await savedRealMap();await f.api.request('disconnect',{label:'A'});await f.api.request('profile-save',{label:'A',values:{id:'arm-a',shoulder_pan:'-1'}});
+ await assert.rejects(f.api.request(action,{source:'pass'}),/tabletop.*(configuration|direction|changed)/i);assert.equal(f.writes.length,0);
+});
+test('matching tabletop estimate round trips through JSON and Python configuration export',async()=>{
+ const f=await savedRealMap(),config=(await f.api.request('export-configurations')).configurations.A;
+ const python=JSON.parse((await f.api.request('export-lerobot',{source:'pass'})).code);assert.equal(python.A.bench_map.profile_id,'arm-a');
+ await f.api.request('disconnect',{label:'A'});const result=await f.api.request('config-import',{bundle:{schema_version:1,arms:{A:config}},replace:true,expected_bench_map:config.bench_map});assert.equal(result.bench_maps.A.status,'estimate_unverified');await f.api.connectUSB('A','single');const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.stale,false);assert.equal(status.review_required,true);assert.equal(f.writes.length,0);
+});
+test('unplug while waiting for the storage lock prevents saving a draft',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);const before=[...f.storage.values()][0];f.onLock(()=>{f.port.connected=false});
+ await assert.rejects(f.api.request('bench-map-save',{label:'A',reviewed:true}),/disconnect/i);assert.equal([...f.storage.values()][0],before);assert.notEqual((await f.api.request('bench-map-status',{label:'A'})).draft,null);
+});
+test('unplug after the storage update starts but before commit prevents saving',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);const before=[...f.storage.values()][0];f.onLock(()=>queueMicrotask(()=>{f.port.connected=false}));
+ await assert.rejects(f.api.request('bench-map-save',{label:'A',reviewed:true}),/disconnect/i);assert.equal([...f.storage.values()][0],before);
+});
+test('review cannot confirm a physically disconnected port',async()=>{
+ const f=await savedRealMap();f.port.connected=false;await assert.rejects(f.api.request('bench-map-review',{label:'A',confirmed:true}),/disconnect/i);const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.stale,true);assert.equal(status.review_required,true);
 });
