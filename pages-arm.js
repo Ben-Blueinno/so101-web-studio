@@ -207,9 +207,47 @@ const hostedArm = (() => {
         unchanged();
         allTorqueOn &&= enabled === 1;
       }
+      if (wasHolding && allTorqueOn) {
+        // Torque-on alone does not establish that the old goals match the
+        // reviewed pose. Never rewrite goals while reusing a live hold.
+        arm.torqueState = "on";
+        const goals = {};
+        for (const joint of SERIAL_JOINTS) {
+          let bytes;
+          try { bytes = await arm.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2); }
+          catch (cause) { throw new Error(`Cannot read ${JOINTS[joint]} holding goal. Support the arm, release torque, verify all six motors off, then preview again.`, {cause}); }
+          unchanged();
+          if (!bytes || bytes.length !== 2 || [...bytes].some(value => !Number.isInteger(value) || value < 0 || value > 255))
+            throw new Error(`Cannot read ${JOINTS[joint]} holding goal. Support the arm, release torque, verify all six motors off, then preview again.`);
+          goals[joint] = word(bytes);
+        }
+        arm.current = await arm.bus.positions();
+        unchanged(); arm.validatePositions(arm.current); bench.readSample(arm.current);
+        requireReviewedPose("preparing_hold");
+        const mismatch = SERIAL_JOINTS.find(joint =>
+          Math.abs(goals[joint] - arm.current[joint]) * arm.scale(joint) > .5 + 1e-9 ||
+          Math.abs(goals[joint] - reviewed.plan.start_raw[joint]) * arm.scale(joint) > .5 + 1e-9);
+        if (mismatch) {
+          const unit = mismatch === "gripper" ? "%" : "°";
+          const currentError = Math.abs(goals[mismatch] - arm.current[mismatch]) * arm.scale(mismatch);
+          const reviewError = Math.abs(goals[mismatch] - reviewed.plan.start_raw[mismatch]) * arm.scale(mismatch);
+          throw new Error(`${JOINTS[mismatch]} holding goal ${arm.units(mismatch, goals[mismatch]).toFixed(2)}${unit} (${goals[mismatch]} ticks) differs from current ${arm.units(mismatch, arm.current[mismatch]).toFixed(2)}${unit} (${arm.current[mismatch]} ticks) or reviewed ${arm.units(mismatch, reviewed.plan.start_raw[mismatch]).toFixed(2)}${unit} (${reviewed.plan.start_raw[mismatch]} ticks); errors ${currentError.toFixed(2)}${unit} current, ${reviewError.toFixed(2)}${unit} reviewed, allowed 0.50${unit}. Support the arm, release torque, verify all six motors off, then preview again.`);
+        }
+        // The existing hold may have changed during the position/goal scan.
+        // Recheck all six enables before treating it as reusable.
+        arm.torqueState = "unknown";
+        for (const joint of SERIAL_JOINTS) {
+          let bytes;
+          try { bytes = await arm.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1); }
+          catch (cause) { throw new Error(`Cannot verify ${JOINTS[joint]} torque. Support the arm, release torque, verify all six motors off, then preview again.`, {cause}); }
+          unchanged();
+          if (!bytes || bytes.length !== 1 || bytes[0] !== 1)
+            throw new Error(`${JOINTS[joint]} torque hold is not verified. Support the arm, release torque, verify all six motors off, then preview again.`);
+        }
+        arm.torqueState = "on";
+        arm.holding = true;
+      }
       arm.holdUnverified = false;
-      arm.holding = wasHolding && allTorqueOn;
-      if (arm.holding) arm.torqueState = "on";
       const first = validated.steps[0];
       const guardHolding = raw => bench.checkEdge(raw,{[first.joint]:first.raw_target},first);
       await holdSupportedPose(arm, reviewed.plan.start_raw, identity, guardHolding, holdingEvidence);
