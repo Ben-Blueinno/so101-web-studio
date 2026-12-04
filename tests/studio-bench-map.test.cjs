@@ -104,3 +104,15 @@ test('cancel remains available during capture and discards a late result', async
   assert.ok(calls.includes('bench-map-cancel'));
   assert.equal(previews.at(-1),null);
 });
+
+test('arm A and B drafts are independent and requests identify the owning arm', async () => {
+  const a=fixture('A'), b=fixture('B');
+  a.ui.sync(false,true,{}); b.ui.sync(false,true,{}); await a.ui.open(); await b.ui.open();
+  a.get('bench-confirm').checked=true; await a.get('bench-capture-0').click();
+  assert.equal(a.get('bench-point-0').textContent,'Captured');
+  assert.equal(b.get('bench-point-0').textContent,'Not captured');
+  assert.equal(a.calls.at(-1)[1].label,'A');
+  b.get('bench-confirm').checked=true; await b.get('bench-capture-1').click();
+  assert.equal(b.calls.at(-1)[1].label,'B');
+  assert.equal(a.get('bench-point-1').textContent,'Not captured');
+});

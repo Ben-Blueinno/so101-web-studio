@@ -2,7 +2,7 @@
 
 // This controller only calls bench-map actions. The estimate is never sent to motion APIs.
 function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
-  let connected = false, locked = false, pending = false, opened = false, failed = false, generation = 0;
+  let connected = false, locked = false, pending = false, capturePending = false, opened = false, failed = false, generation = 0;
   let state = {draft:null, record:null, stale:false, review_required:false}, settingsKey;
   const node = name => get("bench-" + name);
   const draft = () => state.draft;
@@ -27,7 +27,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
     try { if (contacts.length === 3 && contacts.every(Boolean)) plane = fitBenchMap(contacts.map(c => c.point_m)); }
     catch (error) { node("status").textContent = error.message; }
     node("save").disabled = locked || pending || !connected || !plane;
-    node("cancel").disabled = (locked && !pending) || !connected;
+    node("cancel").disabled = (!capturePending && (locked || pending)) || !connected;
     node("review").hidden = !state.record || !state.review_required || state.stale;
     node("review").disabled = locked || pending || !connected;
     node("confirm").disabled = locked || pending || !connected;
@@ -42,7 +42,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
   }
   async function run(action, data = {}) {
     const revision = generation;
-    pending = true; onChange?.(true); paint();
+    pending = true; capturePending = action === "capture"; onChange?.(true); paint();
     try {
       const result = await api("bench-map-" + action, {label, ...data});
       if (revision !== generation || !connected) return;
@@ -58,7 +58,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
         viewer(null);
       }
     } finally {
-      if (revision === generation) { pending = false; onChange?.(false); paint(); }
+      if (revision === generation) { pending = capturePending = false; onChange?.(false); paint(); }
     }
   }
   for (let i = 0; i < 4; i++) {
@@ -77,7 +77,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
   };
   node("cancel").onclick = async () => {
     generation++;
-    pending = true; onChange?.(true); paint();
+    pending = true; capturePending = false; onChange?.(true); paint();
     try {
       state = await api("bench-map-cancel", {label});
       node("status").textContent = "Draft cancelled. The saved estimate is unchanged.";
@@ -97,7 +97,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
       connected = isConnected;
       if (wasConnected && !connected) {
         generation++; state = {draft:null,record:null,stale:false,review_required:false}; opened = false; viewer(null);
-        if (pending) { pending = false; onChange?.(false); }
+        if (pending) { pending = capturePending = false; onChange?.(false); }
       }
       const key = JSON.stringify([settings?.profiles?.[label], settings?.configurations?.[label], settings?.bench_maps?.[label]]);
       const changed = settingsKey !== undefined && settingsKey !== key;
