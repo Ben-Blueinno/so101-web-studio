@@ -15,7 +15,7 @@ function fixture(real=false){
  else Object.assign(ctx,{BENCH_MAP_MARKER:{id:'gripper-fixed-v1',link:'gripper_link',local_xyz_m:[-.0104,-.000217934,-.104650294]},benchMapPoint:(g,r)=>[r.shoulder_pan/10000,r.shoulder_lift/10000,r.elbow_flex/10000],fitBenchMap:()=>({normal:[0,0,1],offset_m:0}),checkBenchMapPoint:()=>0,validateBenchMap:r=>structuredClone(r)});
  for(const f of ['pages-serial.js','arm-config.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+f,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
- return {api:ctx.arm,reads,writes,storage,port,setTorque:x=>torque=x,setPose:x=>pose=x,fail:()=>failStorage=true,onPositionRead:fn=>onPositionRead=fn,onLock:fn=>lockHook=fn,disableLocks:()=>delete ctx.navigator.locks};
+ return {api:ctx.arm,reads,writes,storage,port,cal,setTorque:x=>torque=x,setPose:x=>pose=x,fail:()=>failStorage=true,onPositionRead:fn=>onPositionRead=fn,onLock:fn=>lockHook=fn,disableLocks:()=>delete ctx.navigator.locks};
 }
 async function connected(){const f=fixture();await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');f.reads.length=0;return f}
 const request=(f,index=0)=>f.api.request('bench-map-capture',{label:'A',index,contact_confirmed:true,mount_label:'desk'});
@@ -97,4 +97,9 @@ test('import rejects inconsistent jaw openings even when individual samples are 
  const src=fs.readFileSync(__dirname+'/../bench-map.js','utf8'),ctx=vm.createContext({...require('./bench-usb-harness.cjs').pure});vm.runInContext(src+'\nthis.mapPoint=benchMapPoint;',ctx);const p=require('./bench-usb-harness.cjs').pure;
  const point=c.bench_map.contacts[1];for(const scan of point.scans)scan.raw.gripper=2021;point.raw_median.gripper=2021;point.point_m=ctx.mapPoint(p.createBenchGeometry(p.SO101_MODEL,p.SO101_ROUTE_SETTINGS),point.raw_median,{calibration:c.bench_map.identity.calibration,directions:c.bench_map.identity.directions},c.bench_map.identity.registration);
  await assert.rejects(f.api.request('config-import',{bundle:{schema_version:1,arms:{A:c}},replace:true}),/jaw/i);
+});
+
+test('capture explains when calibration cannot map the model midpoint',async()=>{
+ const f=fixture(true);f.cal.elbow_flex.range_min=2200;f.setPose(Object.fromEntries(joints.map(j=>[j,2500])));await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ await assert.rejects(request(f),/calibration.*2047|2047.*calibration/i);assert.equal(f.writes.length,0);
 });

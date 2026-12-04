@@ -516,6 +516,7 @@ const hostedArm = (() => {
       if (![0,1,2,3].includes(data.index)) throw new Error("Choose a contact point.");
       if (typeof data.mount_label !== "string" || !data.mount_label.trim()) throw new Error("Name the mount and work surface.");
       if (!stored.profiles[label].id?.trim()) throw new Error("Name this arm profile in Setup before mapping the tabletop.");
+      if (SERIAL_JOINTS.some(j => arm.calibration[j].range_min > 2047 || arm.calibration[j].range_max < 2047)) throw new Error("Tabletop mapping requires a compatible calibration range containing encoder midpoint 2047 on every joint.");
       if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(other => other.moving)) throw new Error("Finish the active operation first.");
       const profile = JSON.stringify(stored.profiles[label]), calibration = JSON.stringify(arm.calibration), directions = JSON.stringify(arm.directions);
       const revision = benchRevisions[label] ?? 0;
