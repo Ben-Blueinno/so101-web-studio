@@ -1235,6 +1235,24 @@ function createArmCards(label, data) {
     navigate(target) {
       setupWorkflow.navigateVerification(label, target);
     }});
+  let benchViewer, benchVisible = false;
+  const benchMap = createBenchMapUI({label, get, api:armApi,
+    viewer(estimate) {
+      if (!benchVisible) return;
+      try {
+        benchViewer ||= createViewer(get("bench-viewer"), SO101_MODEL, null);
+        benchViewer.scene([{label, pose:armSnapshots[label]?.model_pose ?? {}}]);
+        benchViewer.benchEstimate(estimate);
+      } catch (error) { get("bench-status").textContent = error.message; }
+    },
+    onChange(value) { actionPending = value; updateControls(); },
+    onSkip() { document.getElementById("setup-next").click(); },
+  });
+  benchMap.visible = visible => {
+    if (visible === benchVisible) return;
+    benchVisible = visible;
+    if (visible) benchMap.open(); else benchViewer?.benchEstimate(null);
+  };
   const torqueReleaseUI = createTorqueReleaseUI({label,
     buttons: [get("release-torque"), get("verification-release-torque")],
     statuses: [get("torque-release-status"), get("verification-release-status")],
@@ -1267,6 +1285,7 @@ function createArmCards(label, data) {
     for (const id of ["cal-read", "cal-apply", "cal-start", "cal-default", "cal-use", "cal-save", "cal-archive", "profile-save", "profile-remove"]) {
       get(id).disabled = locked || anyConnected || (id === "cal-apply" && !assignedCalibration());
     }
+    benchMap.sync(locked, Boolean(initialized), settings);
     tuningUI.sync(locked, Boolean(initialized));
     verificationUI.sync(locked, Boolean(initialized));
     torqueReleaseUI.sync(locked, Boolean(initialized), initialized);
@@ -1281,7 +1300,7 @@ function createArmCards(label, data) {
     get("servo-settings").textContent = initialized ? "Read from motors" : "Not checked";
     showArmSetup();
   }
-  return {sync, verification:verificationUI, invalidateReviewed: () => verificationUI.invalidatePreparedMovements(), setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),
+  return {sync, benchMap, verification:verificationUI, invalidateReviewed: () => verificationUI.invalidatePreparedMovements(), setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),
     calibration: document.getElementById("arm-calibration-" + armId),
     profile: document.getElementById("arm-settings-" + armId)};
 }

@@ -583,3 +583,13 @@ body.setup-moving main { padding-bottom:calc(30dvh + 5rem); }
   .setup-stages button { justify-content:center; font-size:.9rem; }
   #setup-dock { left:8px; right:8px; bottom:max(4px, env(safe-area-inset-bottom)); width:auto; }
 }
+
+.bench-map { margin-block: 1rem; }
+.bench-map p { max-width: 75ch; }
+.bench-map label { display: block; margin-block: .75rem; }
+.bench-map .bench-confirm { display: flex; gap: .5rem; align-items: flex-start; }
+.bench-map .bench-confirm input { flex: 0 0 auto; margin-top: .25rem; }
+.bench-viewer { display: block; width: 100%; max-width: 640px; height: auto; aspect-ratio: 8 / 5; border-radius: .5rem; }
+.bench-points { padding-left: 1.5rem; }
+.bench-points li { margin-block: .7rem; }
+.bench-points .actions { margin-top: .35rem; flex-wrap: wrap; }

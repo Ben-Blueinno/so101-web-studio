@@ -159,6 +159,11 @@ function createViewer(canvas, model, resetButton = get("camera")) {
   // Each SO-101 servo is mounted on the parent link of the joint it drives.
   const motorLinks = Object.fromEntries(model.joints.map(([joint, parent]) => [joint, parent]));
   let view = singleView, yaw = view.yaw, pitch = 0.47, pointer, instances = [{}];
+  let estimate, patch;
+  const dotMesh = upload([0,0,.006, -.006,0,0, 0,-.006,0, 0,0,.006, 0,-.006,0, .006,0,0,
+    0,0,.006, .006,0,0, 0,.006,0, 0,0,.006, 0,.006,0, -.006,0,0,
+    0,0,-.006, 0,-.006,0, -.006,0,0, 0,0,-.006, .006,0,0, 0,-.006,0,
+    0,0,-.006, 0,.006,0, .006,0,0, 0,0,-.006, -.006,0,0, 0,.006,0]);
   function part([buffer, length], matrix, tint) {
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.vertexAttribPointer(positions, 3, gl.FLOAT, false, 24, 0);
@@ -174,6 +179,9 @@ function createViewer(canvas, model, resetButton = get("camera")) {
         ? GRIP_MIN + (pose[name] ?? GRIP_HOME) / 100 * (GRIP_MAX - GRIP_MIN)
         : (HOME[name] ?? 0) + (pose[name] ?? 0) * DEGREES;
       frames[child] = multiply(multiply(frames[parent], transform(xyz, rpy)), rotate(axis, angle));
+    }
+    if (estimate?.marker && frames[estimate.marker.link]) {
+      part(dotMesh, multiply(frames[estimate.marker.link], transform(estimate.marker.local_xyz_m, [0,0,0])), [.25,1,.45]);
     }
     for (const [link, visuals] of Object.entries(model.links)) {
       for (const [mesh, xyz, rpy, material] of visuals) {
@@ -193,6 +201,15 @@ function createViewer(canvas, model, resetButton = get("camera")) {
     const matrix = cameraMatrix(yaw, pitch, canvas.width / canvas.height, view);
     gl.uniformMatrix4fv(camera, false, matrix);
     part(view === dualView ? wideBench : bench, tabletop, [0.13,0.21,0.22]);
+    if (estimate) {
+      gl.disable(gl.DEPTH_TEST);
+      const mount = view === dualView && estimate.label ? mounts[estimate.label] : root;
+      if (patch) part(patch, mount, [.65,.30,.90]);
+      const colors = [[1,.35,.25], [.25,.8,1], [1,.8,.2], [.9,.45,.9]];
+      for (const [i, point] of [...(estimate.points || []), ...(estimate.check ? [estimate.check] : [])].entries())
+        if (point) part(dotMesh, multiply(mount, transform(point, [0,0,0])), colors[i]);
+      gl.enable(gl.DEPTH_TEST);
+    }
     for (const {label, pose = {}, motor, badge} of instances) {
       const mount = view === dualView ? xleRobotMounts[label] : undefined;
       drawArm(pose, motor, mount ? mounts[label] : root, mount?.tint ?? xleRobotMounts.A.tint);
@@ -222,6 +239,12 @@ function createViewer(canvas, model, resetButton = get("camera")) {
       view = nextView;
       resetView();
     }
+  };
+  render.benchEstimate = next => {
+    if (patch) { gl.deleteBuffer(patch[0]); patch = undefined; }
+    estimate = next;
+    if (next?.plane && next.points?.length === 3) patch = upload(next.points.flat());
+    drawFrame();
   };
   function orbit(dx, dy) {
     yaw -= dx;
