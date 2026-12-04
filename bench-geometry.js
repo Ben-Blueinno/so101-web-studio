@@ -122,6 +122,24 @@ function createBenchGeometry(model, routeSettings) {
     return world;
   }
 
+  function linkPoint(angles, link, xyz) {
+    if (typeof link !== "string" || !Object.hasOwn(model.links, link) ||
+        !Array.isArray(xyz) || xyz.length !== 3 || !xyz.every(Number.isFinite)) throw new Error("Invalid link or local point.");
+    for (const {name} of joints) if (!Number.isFinite(angles?.[name])) throw new Error(name + ": missing model angle.");
+    // Refuse the named marker if a model revision no longer contains the feature.
+    if (link === "gripper_link" && xyz.every((v, i) => v === [-.0104, -.000217934, -.104650294][i])) {
+      const visual = model.links[link].find(v => v[0] === "wrist_roll_follower_so101_v1.stl");
+      const matrix = visual && transform(visual[1], visual[2]);
+      if (!matrix || !decode(visual[0]).some(p => [0, 1, 2].every(i => Math.abs(pointAt(matrix, p, i) - xyz[i]) < 1e-9))) {
+        throw new Error("Fixed gripper marker is absent from this model.");
+      }
+    }
+    const frame = frames(angles)[link];
+    if (!frame) throw new Error("Unknown link frame.");
+    const matrix = [...frame];
+    return [0, 1, 2].map(i => pointAt(matrix, xyz, i));
+  }
+
   function allowance(value, label) {
     if (!Number.isFinite(value) || value < 0) throw new Error(label + ": missing or invalid uncertainty.");
     return value;
@@ -259,7 +277,7 @@ function createBenchGeometry(model, routeSettings) {
     return digest ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(geometrySource))
       .then(bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
   }
-  return Object.freeze({bench_z_m, fingerprint,
+  return Object.freeze({bench_z_m, fingerprint, linkPoint,
     rawPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings),
     diagnosticPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings, true),
     observeRecovery: (start, joint, end, profile, envelope, actual) => evaluate(start, profile, joint, end, envelope, true, actual),
