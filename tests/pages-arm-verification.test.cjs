@@ -606,6 +606,34 @@ test('cancelled open preparation preserves an existing program deployment previe
  const next=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:next.token});await f.api.request('open-pose-run',{label:'A',token:next.token,confirmed:true});
  await assert.rejects(f.api.request('deploy',{preview_id:again.preview_id}),/preview/i);
 });
+test('existing hold rejects stale or unreadable goal registers before any route write',async()=>{
+ for(const mode of ['stale','short','error']){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});const read=bus.read;
+  bus.read=async(id,reg,width)=>{if(reg===42&&id===2){if(mode==='error')throw Error('USB lost');if(mode==='short')return [0];const v=p.plan.start_raw.shoulder_lift+9;return [v&255,v>>8];}return read(id,reg,width);};
+  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'failed',mode);assert.match(result.report.error,/support.*release.*preview/i,mode);assert.equal(bus.writes.length,0,mode);assert.equal(result.arm.holding,false,mode);assert.equal(result.arm.hold_unverified,true,mode);
+ }
+});
+test('existing hold goal check preserves five/six tick tolerance boundary',async()=>{
+ for(const ticks of [5,6]){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});let injected=false;const read=bus.read;
+  bus.read=async(id,reg,width)=>{if(reg===42&&id===2&&!injected){injected=true;const v=p.plan.start_raw.shoulder_lift+ticks;return [v&255,v>>8];}return read(id,reg,width);};
+  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});
+  if(ticks===5)assert.equal(result.report.outcome,'completed');else {assert.equal(result.report.outcome,'failed');assert.match(result.report.error,/shoulder_lift.*ticks.*current.*reviewed.*0.50/i);assert.equal(bus.writes.length,0);}
+ }
+});
+test('existing hold with goals matching current reviewed pose allows route',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+ const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});let goalReads=0;const read=bus.read;bus.read=async(id,reg,width)=>{if(reg===42)goalReads++;return read(id,reg,width);};
+ const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'completed');assert.ok(goalReads>=6);
+});
+test('Stop during existing hold goal scan sends no targets',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+ const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});const read=bus.read;
+ bus.read=async(id,reg,width)=>{if(reg===42&&id===3)await f.api.request('stop');return read(id,reg,width);};
+ const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'stopped');assert.equal(bus.writes.length,0);
+});
 test('a previously cached hold is rechecked and restored after actual servo torque resets off',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
