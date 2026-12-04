@@ -85,3 +85,16 @@ test('changing the arm profile id makes its saved estimate stale',async()=>{
  for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
  await f.api.request('bench-map-save',{label:'A',reviewed:true});await f.api.request('disconnect',{label:'A'});await f.api.request('profile-save',{label:'A',values:{id:'arm-b'}});await f.api.connectUSB('A','single');const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.stale,true);assert.equal(status.review_required,true);
 });
+test('a different jaw opening is rejected across contacts and the optional check',async()=>{
+ const f=await connected();await request(f,0);f.setPose(Object.fromEntries(joints.map(j=>[j,j==='gripper'?2021:2000])));
+ await assert.rejects(request(f,1),/jaw/i);await assert.rejects(request(f,3),/jaw/i);const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.draft.contacts[1],null);assert.equal(status.draft.check,null);assert.equal(f.writes.length,0);
+});
+test('import rejects inconsistent jaw openings even when individual samples are stable',async()=>{
+ const f=fixture(true);await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
+ await f.api.request('bench-map-save',{label:'A',reviewed:true});const c=(await f.api.request('export-configurations')).configurations.A;await f.api.request('disconnect',{label:'A'});
+ // Recompute the tampered point so this exercises jaw consistency rather than FK mismatch.
+ const src=fs.readFileSync(__dirname+'/../bench-map.js','utf8'),ctx=vm.createContext({...require('./bench-usb-harness.cjs').pure});vm.runInContext(src+'\nthis.mapPoint=benchMapPoint;',ctx);const p=require('./bench-usb-harness.cjs').pure;
+ const point=c.bench_map.contacts[1];for(const scan of point.scans)scan.raw.gripper=2021;point.raw_median.gripper=2021;point.point_m=ctx.mapPoint(p.createBenchGeometry(p.SO101_MODEL,p.SO101_ROUTE_SETTINGS),point.raw_median,{calibration:c.bench_map.identity.calibration,directions:c.bench_map.identity.directions},c.bench_map.identity.registration);
+ await assert.rejects(f.api.request('config-import',{bundle:{schema_version:1,arms:{A:c}},replace:true}),/jaw/i);
+});

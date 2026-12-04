@@ -452,10 +452,17 @@ const hostedArm = (() => {
       model_fingerprint:await arm.bench.geometry.fingerprint(), marker:detached(BENCH_MAP_MARKER),
       registration:detached(arm.bench.registration), mount_label:mountLabel};
   }
+  function checkBenchJaw(contacts, calibration) {
+    const jaws = contacts.filter(Boolean).map(contact => contact.raw_median.gripper);
+    const scale = 100 / (calibration.gripper.range_max - calibration.gripper.range_min);
+    if (jaws.length > 1 && (Math.max(...jaws) - Math.min(...jaws)) * scale > .5 + 1e-9)
+      throw new Error("Keep the same jaw opening for every tabletop touch; recapture the points.");
+  }
   async function checkedBenchRecord(raw) {
     const record = validateBenchMap(raw), geometry = getStudioBenchGeometry();
     if (await geometry.fingerprint() !== record.identity.model_fingerprint) throw new Error("The tabletop estimate uses a different model. Capture again.");
     const config = {calibration:record.identity.calibration,directions:record.identity.directions};
+    checkBenchJaw([...record.contacts, record.check], config.calibration);
     for (const contact of [...record.contacts, ...(record.check ? [record.check] : [])]) {
       const point = benchMapPoint(geometry, contact.raw_median, config, record.identity.registration);
       if (point.some((v,i) => !Number.isFinite(v) || Math.abs(v - contact.point_m[i]) > 1e-9)) throw new Error("Tabletop point coordinates do not match the captured raw pose.");
@@ -555,6 +562,7 @@ const hostedArm = (() => {
       const next = previous ? detached(previous) : {identity,contacts:[null,null,null],check:null,revision};
       const contact = {raw_median,scans,point_m};
       if (data.index === 3) next.check = contact; else next.contacts[data.index] = contact;
+      checkBenchJaw([...next.contacts,next.check], arm.calibration);
       const status = await benchStatus(label); unchanged();
       next.revision = benchRevisions[label] = revision + 1;
       benchDrafts[label] = next;
