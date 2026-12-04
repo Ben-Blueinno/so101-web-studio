@@ -233,6 +233,18 @@ const hostedArm = (() => {
           const reviewError = Math.abs(goals[mismatch] - reviewed.plan.start_raw[mismatch]) * arm.scale(mismatch);
           throw new Error(`${JOINTS[mismatch]} holding goal ${arm.units(mismatch, goals[mismatch]).toFixed(2)}${unit} (${goals[mismatch]} ticks) differs from current ${arm.units(mismatch, arm.current[mismatch]).toFixed(2)}${unit} (${arm.current[mismatch]} ticks) or reviewed ${arm.units(mismatch, reviewed.plan.start_raw[mismatch]).toFixed(2)}${unit} (${reviewed.plan.start_raw[mismatch]} ticks); errors ${currentError.toFixed(2)}${unit} current, ${reviewError.toFixed(2)}${unit} reviewed, allowed 0.50${unit}. Support the arm, release torque, verify all six motors off, then preview again.`);
         }
+        // The existing hold may have changed during the position/goal scan.
+        // Recheck all six enables before treating it as reusable.
+        arm.torqueState = "unknown";
+        for (const joint of SERIAL_JOINTS) {
+          let bytes;
+          try { bytes = await arm.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1); }
+          catch (cause) { throw new Error(`Cannot verify ${JOINTS[joint]} torque. Support the arm, release torque, verify all six motors off, then preview again.`, {cause}); }
+          unchanged();
+          if (!bytes || bytes.length !== 1 || bytes[0] !== 1)
+            throw new Error(`${JOINTS[joint]} torque hold is not verified. Support the arm, release torque, verify all six motors off, then preview again.`);
+        }
+        arm.torqueState = "on";
         arm.holding = true;
       }
       arm.holdUnverified = false;

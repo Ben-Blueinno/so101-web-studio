@@ -628,6 +628,20 @@ test('existing hold with goals matching current reviewed pose allows route',asyn
  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});let goalReads=0;const read=bus.read;bus.read=async(id,reg,width)=>{if(reg===42)goalReads++;return read(id,reg,width);};
  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'completed');assert.ok(goalReads>=6);
 });
+test('existing hold rejects lost or unreadable torque on its final scan without writes',async()=>{
+ for(const mode of ['off','short','error']){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});let torqueReads=0;const read=bus.read;
+  bus.read=async(id,reg,width)=>{if(reg===40&&++torqueReads>6&&id===3){if(mode==='error')throw Error('USB lost');return mode==='short'?[]:[0];}return read(id,reg,width);};
+  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'failed',mode);assert.equal(result.arm.torque_state,'unknown',mode);assert.equal(result.arm.hold_unverified,true,mode);assert.equal(bus.writes.length,0,mode);assert.match(result.report.error,/torque|hold/i,mode);
+ }
+});
+test('Stop during final hold torque scan sends no targets',async()=>{
+ const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
+ const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});let torqueReads=0;const read=bus.read;
+ bus.read=async(id,reg,width)=>{if(reg===40&&++torqueReads>6&&id===3)await f.api.request('stop');return read(id,reg,width);};
+ const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'stopped');assert.equal(result.arm.torque_state,'unknown');assert.equal(result.arm.hold_unverified,true);assert.equal(bus.writes.length,0);
+});
 test('Stop during existing hold goal scan sends no targets',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];await f.api.request('hold-pose',{label:'A',confirmed:true});bus.writes.length=0;
  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});const read=bus.read;
