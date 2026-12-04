@@ -8,7 +8,7 @@ function fixture() {
  const nodes=new Map(),fields=new Map(),calls=[];
  const node=()=>{let value='';return {textContent:'',get value(){return value;},set value(v){value=String(v);},validity:{valid:true},append(){},setAttribute(k,v){if(k==='aria-label')fields.set(v,this);}};};
  let actual=config(),saved=config();
- const context=vm.createContext({SERIAL_JOINTS:joints,SERVO_ID:Object.fromEntries(joints.map((j,i)=>[j,i+1])),JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},confirmAction:async()=>true});
+ const context=vm.createContext({SERIAL_JOINTS:joints,SERVO_ID:Object.fromEntries(joints.map((j,i)=>[j,i+1])),JOINTS:Object.fromEntries(joints.map(j=>[j,j])),document:{createElement:node},confirmAction:async()=>true,validateBenchMap:r=>r});
  vm.runInContext(fs.readFileSync(__dirname+'/../arm-config.js','utf8')+'\n'+fs.readFileSync(__dirname+'/../studio-arm-config.js','utf8')+'\nthis.createUI=createArmTuningUI;',context);
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  let ui;
@@ -37,4 +37,13 @@ test('configuration import accepts bounded verification evidence beyond legacy 5
  const f=fixture(),c=config();c.verification={name:'Bench A',report:JSON.parse(fs.readFileSync(__dirname+'/fixtures/verification-report.json','utf8'))};
  await f.get('config-file').onchange({target:{files:[{size:100000,async text(){return JSON.stringify({schema_version:1,arms:{A:c}});}}],value:'input'}});
  assert.ok(f.calls.some(([action])=>action==='config-import'));
+});
+
+test('replacing a saved bench estimate requires confirmation',async()=>{
+ const f=fixture(),c=config();c.bench_map={status:'estimate_unverified'};let confirmed=0;f.context.confirmAction=async()=>{confirmed++;return false};
+ // The controller reports an existing estimate through settings.
+ const original=f.calls;
+ f.ui.update({configurations:{A:config()},bench_maps:{A:{status:'estimate_unverified'}}});
+ await f.get('config-file').onchange({target:{files:[{size:100,async text(){return JSON.stringify({schema_version:1,arms:{A:c}})}}],value:'input'}});
+ assert.equal(confirmed,1);assert.equal(original.some(([a])=>a==='config-import'),false);
 });

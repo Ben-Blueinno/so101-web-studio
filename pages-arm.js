@@ -19,6 +19,7 @@ const hostedArm = (() => {
     const setup = previous ? JSON.parse(previous) : emptySetup();
     setup.configurations ??= {};
     setup.verifications ??= {};
+    setup.bench_maps ??= {};
     return setup;
   }
   let stored = emptySetup();
@@ -26,6 +27,7 @@ const hostedArm = (() => {
   catch { /* A new profile can still be used for this session. */ }
 
   const measuredConfigs = {};
+  const benchDrafts = {}, benchRevisions = {}, benchReviewed = {};
 
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   const followers = new Map();
@@ -424,22 +426,161 @@ const hostedArm = (() => {
   }
   let calibrationStatus = {phase: "idle", message: "", sample: ""}, calibrationRead;
 
-  async function save(update, requireLock = false) {
+  async function save(update, requireLock = false, beforeCommit) {
     // Every setup writer edits the latest document under the same origin lock.
     const commit = async () => {
       const setup = readSetup();
       const result = await update(setup);
+      if (beforeCommit) beforeCommit(setup);
       localStorage.setItem(storageKey, JSON.stringify(setup));
       return result;
     };
     if (navigator.locks) return navigator.locks.request(storageKey, commit);
-    if (requireLock) throw new Error("Browser storage coordination is unavailable. Reopen Studio in desktop Chrome or Edge to save the first open rest.");
+    if (requireLock) throw new Error("Browser storage coordination is unavailable. Reopen Studio in desktop Chrome or Edge before saving.");
     return commit();
   }
 
   function settings() {
     return detached({profiles: stored.profiles, ports: [], files: Object.keys(stored.files).sort(),
-            configurations: stored.configurations, measured_configs: measuredConfigs});
+            configurations: stored.configurations, measured_configs: measuredConfigs, bench_maps: stored.bench_maps ?? {}});
+  }
+
+  async function benchIdentity(label, arm, mountLabel) {
+    return {calibration:detached(arm.calibration), directions:detached(arm.directions),
+      direction_verified:Object.fromEntries(SERIAL_JOINTS.map(j => [j, false])),
+      model_fingerprint:await arm.bench.geometry.fingerprint(), marker:detached(BENCH_MAP_MARKER),
+      registration:detached(arm.bench.registration), mount_label:mountLabel};
+  }
+  async function checkedBenchRecord(raw) {
+    const record = validateBenchMap(raw), geometry = getStudioBenchGeometry();
+    if (await geometry.fingerprint() !== record.identity.model_fingerprint) throw new Error("The tabletop estimate uses a different model. Capture again.");
+    const config = {calibration:record.identity.calibration,directions:record.identity.directions};
+    for (const contact of [...record.contacts, ...(record.check ? [record.check] : [])]) {
+      const point = benchMapPoint(geometry, contact.raw_median, config, record.identity.registration);
+      if (point.some((v,i) => !Number.isFinite(v) || Math.abs(v - contact.point_m[i]) > 1e-9)) throw new Error("Tabletop point coordinates do not match the captured raw pose.");
+    }
+    return record;
+  }
+  async function benchStatus(label) {
+    if (!["A", "B"].includes(label)) throw new Error("Choose an arm.");
+    const arm = followers.get(label), raw = stored.bench_maps?.[label];
+    let record = null, stale = Boolean(raw);
+    if (raw) {
+      try {
+        record = await checkedBenchRecord(raw);
+        if (arm && record.arm === label && record.profile_id === stored.profiles[label].id) {
+          const identity = await benchIdentity(label, arm, record.identity.mount_label);
+          stale = JSON.stringify(identity) !== JSON.stringify(record.identity);
+        }
+      } catch { record = null; }
+    }
+    return detached({draft:benchDrafts[label] ?? null, record, stale,
+      review_required:Boolean(record && (!arm || benchReviewed[label] !== arm))});
+  }
+  function discardBench(label) {
+    delete benchDrafts[label];
+    benchRevisions[label] = (benchRevisions[label] ?? 0) + 1;
+  }
+  async function benchAction(action, data, intent) {
+    const label = data.label, arm = followers.get(label);
+    if (!["A", "B"].includes(label)) throw new Error("Choose an arm.");
+    if (action === "bench-map-status") return benchStatus(label);
+    if (action === "bench-map-cancel") { discardBench(label); return benchStatus(label); }
+    if (action === "bench-map-retake") {
+      if (![0,1,2,3].includes(data.index)) throw new Error("Choose a contact point.");
+      const draft = benchDrafts[label];
+      if (draft) {
+        if (data.index === 3) draft.check = null; else draft.contacts[data.index] = null;
+        draft.revision = benchRevisions[label] = (benchRevisions[label] ?? 0) + 1;
+      }
+      return benchStatus(label);
+    }
+    if (!arm) throw new Error("Connect this arm by USB first.");
+    if (action === "bench-map-review") {
+      if (data.confirmed !== true) throw new Error("Confirm that the mount and work surface are unchanged.");
+      const status = await benchStatus(label);
+      if (!status.record || status.stale) throw new Error("The saved estimate is missing or stale. Capture again.");
+      benchReviewed[label] = arm;
+      return benchStatus(label);
+    }
+    if (action === "bench-map-capture") {
+      if (data.contact_confirmed !== true) throw new Error("Confirm contact with the marked point first.");
+      if (![0,1,2,3].includes(data.index)) throw new Error("Choose a contact point.");
+      if (typeof data.mount_label !== "string" || !data.mount_label.trim()) throw new Error("Name the mount and work surface.");
+      if (!stored.profiles[label].id?.trim()) throw new Error("Name this arm profile in Setup before mapping the tabletop.");
+      if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(other => other.moving)) throw new Error("Finish the active operation first.");
+      const profile = JSON.stringify(stored.profiles[label]), calibration = JSON.stringify(arm.calibration), directions = JSON.stringify(arm.directions);
+      const revision = benchRevisions[label] ?? 0;
+      const unchanged = () => {
+        if (intent.stop !== stopRevision || intent.arm !== arm || followers.get(label) !== arm || arm.bus.port?.connected === false || revision !== (benchRevisions[label] ?? 0)) throw new Error("Capture stopped, disconnected or cancelled.");
+        if (profile !== JSON.stringify(stored.profiles[label]) || calibration !== JSON.stringify(arm.calibration) || directions !== JSON.stringify(arm.directions)) throw new Error("Arm setup changed. Capture again.");
+      };
+      unchanged();
+      const identity = await benchIdentity(label, arm, data.mount_label.trim()); unchanged();
+      const previous = benchDrafts[label];
+      if (previous && JSON.stringify(previous.identity) !== JSON.stringify(identity)) throw new Error("Arm setup or mount changed. Cancel the draft and capture again.");
+      const liveCalibration = await arm.bus.calibration(unchanged); unchanged();
+      if (JSON.stringify(liveCalibration) !== calibration) throw new Error("Hardware calibration changed. Reconnect and capture again.");
+      const torqueOff = async () => {
+        for (const joint of SERIAL_JOINTS) {
+          const value = await arm.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1); unchanged();
+          if (!value || value.length !== 1 || value[0] !== 0) throw new Error("All six motor torques must be freshly verified off.");
+        }
+      };
+      await torqueOff(); unchanged();
+      const scans = [];
+      for (let i = 0; i < 3; i++) {
+        if (i) { await serialDelay(500); unchanged(); }
+        const raw = {};
+        for (const joint of SERIAL_JOINTS) {
+          const packet = await arm.bus.read(SERVO_ID[joint], SERIAL_REG.position, 15); unchanged();
+          if (!packet || packet.length !== 15 || packet[9] !== 0) throw new Error("A complete valid position scan is required.");
+          raw[joint] = word(packet);
+        }
+        arm.validatePositions(raw);
+        const at_ms = performance.now();
+        if (!Number.isFinite(at_ms) || (scans.length && at_ms < scans.at(-1).at_ms)) throw new Error("Invalid scan timing.");
+        scans.push({at_ms,raw:detached(raw)});
+      }
+      if (scans[2].at_ms - scans[0].at_ms < 1000) throw new Error("Position scans must span at least one second.");
+      await torqueOff(); unchanged();
+      for (const j of SERIAL_JOINTS) {
+        const values = scans.map(scan => scan.raw[j]);
+        if ((Math.max(...values) - Math.min(...values)) * arm.scale(j) > .5 + 1e-9) throw new Error("The supported pose moved during capture. Try again.");
+      }
+      const raw_median = Object.fromEntries(SERIAL_JOINTS.map(j => [j, scans.map(scan => scan.raw[j]).sort((a,b) => a-b)[1]]));
+      const point_m = benchMapPoint(arm.bench.geometry, raw_median, {calibration:arm.calibration,directions:arm.directions}, arm.bench.registration);
+      unchanged();
+      const next = previous ? detached(previous) : {identity,contacts:[null,null,null],check:null,revision};
+      const contact = {raw_median,scans,point_m};
+      if (data.index === 3) next.check = contact; else next.contacts[data.index] = contact;
+      const status = await benchStatus(label); unchanged();
+      next.revision = benchRevisions[label] = revision + 1;
+      benchDrafts[label] = next;
+      return {...status, draft:detached(next)};
+    }
+    if (action === "bench-map-save") {
+      if (data.reviewed !== true) throw new Error("Review the estimate before saving.");
+      const draft = benchDrafts[label];
+      if (!draft || draft.contacts.some(c => !c)) throw new Error("Capture all three contacts first.");
+      const profile = JSON.stringify(stored.profiles[label]), calibration = JSON.stringify(arm.calibration), directions = JSON.stringify(arm.directions);
+      const old = JSON.stringify(stored.bench_maps?.[label] ?? null), revision = draft.revision;
+      const identity = await benchIdentity(label,arm,draft.identity.mount_label);
+      if (JSON.stringify(identity) !== JSON.stringify(draft.identity)) throw new Error("The arm setup changed. Capture again.");
+      const plane = fitBenchMap(draft.contacts.map(c => c.point_m));
+      const record = validateBenchMap({schema_version:1,status:"estimate_unverified",arm:label,profile_id:stored.profiles[label].id,
+        captured_at:new Date().toISOString(),identity:draft.identity,contacts:draft.contacts,plane,
+        ...(draft.check ? {check:{...draft.check,distance_m:checkBenchMapPoint(plane,draft.check.point_m)}} : {})});
+      const checkSave = (next, saved = old) => {
+        if (JSON.stringify(next.profiles[label]) !== profile || followers.get(label) !== arm || JSON.stringify(arm.calibration) !== calibration || JSON.stringify(arm.directions) !== directions || JSON.stringify(next.bench_maps?.[label] ?? null) !== saved || benchDrafts[label]?.revision !== revision || intent.stop !== stopRevision) throw new Error("The arm setup or saved estimate changed. Review again.");
+      };
+      const committed = await save(next => {
+        checkSave(next); next.bench_maps ??= {}; next.bench_maps[label] = detached(record); return detached(next.bench_maps[label]);
+      }, true, next => checkSave(next, JSON.stringify(record)));
+      stored.bench_maps ??= {}; stored.bench_maps[label] = committed; benchReviewed[label] = arm; discardBench(label);
+      return benchStatus(label);
+    }
+    throw new Error("Unknown bench mapping action.");
   }
 
   async function bridge(action, data = {}) {
@@ -848,20 +989,22 @@ const hostedArm = (() => {
     if (failed) throw failed.reason;
   }
 
-  function exportConfigurations(mode) {
-    return Object.fromEntries(["A", "B"].filter(label => label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual"))).flatMap(label => {
+  async function exportConfigurations(mode) {
+    const results = await Promise.all(["A", "B"].filter(label => label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual"))).map(async label => {
       const config = stored.configurations[label] ?? measuredConfigs[label];
-      if (!config) return [];
+      if (!config) return null;
       const arm = followers.get(label);
       const result = validateArmConfig(config);
+      if (stored.bench_maps?.[label]) result.bench_map = await checkedBenchRecord(stored.bench_maps[label]);
       if (arm && JSON.stringify(result.calibration) === JSON.stringify(arm.calibration)) {
         result.directions ??= {...arm.directions};
         const rest = stored.rests[restKey(arm)];
         if (rest && !result.rest_raw) result.rest_raw = {...rest};
       }
       if (stored.verifications[label]) result.verification = validateVerificationMetadata(stored.verifications[label]);
-      return [[label, result]];
+      return [label, result];
     }));
+    return Object.fromEntries(results.filter(Boolean));
   }
 
   async function holdSupportedPose(arm, expectedRaw, identity, guard, holdingEvidence) {
@@ -893,6 +1036,7 @@ const hostedArm = (() => {
     if (data.label && data.label !== "A" && !STUDIO_RELEASE.modes.includes("dual")) {
       throw new Error("Two-arm mode is Coming soon in this release.");
     }
+    if (action.startsWith("bench-map-")) return benchAction(action, data, data.bench_intent);
     if (action.startsWith("verification-")) return verificationAction(action, data);
     if (action.startsWith("open-pose-")) return openPoseAction(action, data);
     if (action === "midpoint-reference") {
@@ -913,8 +1057,8 @@ const hostedArm = (() => {
     }
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
-    if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, exportConfigurations(data.mode))};
-    if (action === "export-configurations") return {configurations: exportConfigurations(data.mode)};
+    if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, await exportConfigurations(data.mode))};
+    if (action === "export-configurations") return {configurations: await exportConfigurations(data.mode)};
     if (["config-read", "config-apply"].includes(action)) {
       if (replay || calibrationSession) throw new Error("Finish the active route or calibration first.");
       const arm = followers.get(data.label);
@@ -936,6 +1080,7 @@ const hostedArm = (() => {
     if (action === "config-save") {
       const label = data.label;
       const configuration = validateArmConfig(data.configuration);
+      delete configuration.bench_map;
       await save(setup => {
         const profile = setup.profiles[label];
         if (SERIAL_JOINTS.every(joint => ["1", "-1"].includes(profile[joint]))) {
@@ -951,10 +1096,16 @@ const hostedArm = (() => {
     if (action === "config-import") {
       if (followers.size) throw new Error("Support and disconnect the arms before importing configuration. Import changes browser directions and rest metadata only.");
       const configurations = validateArmBundle(data.bundle);
+      for (const configuration of Object.values(configurations)) if (configuration.bench_map) configuration.bench_map = await checkedBenchRecord(configuration.bench_map);
       if (Object.hasOwn(configurations, "B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm configuration is Coming soon in this release.");
       const setup = await save(next => {
-        Object.assign(next.configurations, configurations);
         for (const [label, configuration] of Object.entries(configurations)) {
+          if (configuration.bench_map) {
+            if (configuration.bench_map.arm !== label || JSON.stringify(configuration.bench_map.identity.calibration) !== JSON.stringify(configuration.calibration) || (configuration.directions && JSON.stringify(configuration.bench_map.identity.directions) !== JSON.stringify(configuration.directions))) throw new Error("Imported estimate does not match the arm configuration.");
+            if (next.bench_maps?.[label] && data.replace !== true) throw new Error("Confirm replacement of the existing tabletop estimate.");
+            next.bench_maps ??= {}; next.bench_maps[label] = detached(configuration.bench_map);
+          }
+          next.configurations[label] = {...configuration}; delete next.configurations[label].bench_map;
           if (configuration.verification) next.verifications[label] = detached(configuration.verification);
           if (configuration.directions) for (const [joint, sign] of Object.entries(configuration.directions)) next.profiles[label][joint] = String(sign);
           if (configuration.rest_raw) {
@@ -963,10 +1114,11 @@ const hostedArm = (() => {
           }
         }
         return next;
-      });
+      }, Object.values(configurations).some(configuration => Boolean(configuration.bench_map)));
       for (const label of Object.keys(configurations)) {
         stored.profiles[label] = setup.profiles[label];
         stored.configurations[label] = setup.configurations[label];
+        if (configurations[label].bench_map) { stored.bench_maps ??= {}; stored.bench_maps[label] = setup.bench_maps[label]; delete benchReviewed[label]; }
         if (configurations[label].verification) stored.verifications[label] = setup.verifications[label];
         if (configurations[label].rest_raw) {
           const key = JSON.stringify([label, setup.profiles[label].id, configurations[label].calibration]);
@@ -1176,6 +1328,7 @@ const hostedArm = (() => {
         return holdSupportedPose(arm, undefined, arm.benchConfig, raw=>arm.bench.checkPose(raw));
       }
       case "disconnect":
+        discardBench(arm.label); delete benchReviewed[arm.label];
         try { await arm.close(); }
         finally {
           followers.delete(arm.label);
@@ -1257,10 +1410,11 @@ const hostedArm = (() => {
 
   async function request(action, data = {}) {
     const requestedStopRevision = stopRevision;
+    const requestedBenchArm = followers.get(data.label);
     const requestedOpenRevision = openRevisions[data.label] ?? 0;
     const requestedSetupRevision = verificationRevisions[data.label] ?? 0;
     if (code) {
-      if (action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action === "read-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
+      if (action.startsWith("bench-map-") || action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action === "read-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
         if (route.steps.some(step => step.actions || step.follower)) {
@@ -1270,6 +1424,8 @@ const hostedArm = (() => {
       if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source)};
       return bridge(action, data);
     }
+    if (action === "bench-map-status") return benchStatus(data.label);
+    if (action === "bench-map-cancel") return benchAction(action, data, {});
     if (action === "verification-status") return verificationStatus(data.label);
     if (action === "open-pose-status") return openPoseStatus(data.label);
     if (action === "open-pose-cancel") {
@@ -1339,7 +1495,8 @@ const hostedArm = (() => {
       if (action === "release-torque" && (requestedStopRevision !== stopRevision || requestedSetupRevision !== (verificationRevisions[data.label] ?? 0))) throw new Error("Release torque was stopped or setup changed. Support the arm and review release again.");
       if (["deploy","move","prepare-rest","verification-prepare","compile"].includes(action) && requestedStopRevision !== stopRevision)
         throw new Error("Operation stopped while waiting for USB.");
-      const operation = dispatch(action, action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
+      if (action.startsWith("bench-map-") && (requestedStopRevision !== stopRevision || requestedBenchArm !== followers.get(data.label))) throw new Error("Capture stopped or the arm changed while waiting for USB.");
+      const operation = dispatch(action, action.startsWith("bench-map-") ? {...data, bench_intent:{stop:requestedStopRevision,arm:requestedBenchArm}} : action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
       return await operation;

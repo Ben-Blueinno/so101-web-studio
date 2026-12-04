@@ -11,7 +11,7 @@ function downloadArmJSON(value, filename) {
 
 function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
-  let draft, measured, dirty = false;
+  let draft, measured, dirty = false, savedBenchMap;
   const copy = value => value ? JSON.parse(JSON.stringify(value)) : undefined;
   const fields = ["p", "i", "d", "power_on_cap", "active_cap"];
   for (const joint of SERIAL_JOINTS) {
@@ -119,7 +119,12 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
       const bundle = JSON.parse(await file.text());
       const configurations = validateArmBundle(bundle);
       if (!configurations[label] || Object.keys(configurations).length !== 1) throw new Error(`Choose a configuration for arm ${label} only.`);
-      const result = await api("config-import", {bundle});
+      let replace = false;
+      if (configurations[label].bench_map && savedBenchMap) {
+        if (!await confirmAction(`Replace Arm ${label}’s saved tabletop estimate with the imported unverified estimate?`, "Replace estimate")) return;
+        replace = true;
+      }
+      const result = await api("config-import", {bundle, replace});
       dirty = false;
       draft = copy(configurations[label]);
       onSettings(result);
@@ -130,6 +135,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   };
   return {
     update(settings) {
+      if (settings.bench_maps) savedBenchMap = settings.bench_maps[label];
       if (settings.imported_configurations?.includes(label)) {
         dirty = false;
         draft = copy(settings.configurations[label]);

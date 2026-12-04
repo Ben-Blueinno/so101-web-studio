@@ -1,0 +1,76 @@
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
+function fixture(real=false){
+ const cal=Object.fromEntries(joints.map((j,i)=>[j,{id:i+1,drive_mode:0,homing_offset:0,range_min:j==='gripper'?0:100,range_max:4000}]));
+ const writes=[],reads=[],storage=new Map(); let now=0, torque=0, pose=Object.fromEntries(joints.map(j=>[j,2000])), failStorage=false, onPositionRead, lockHook;
+ const bus={async calibration(){return structuredClone(cal)},async positions(){reads.push('pose');return {...pose}},async read(id,reg){reads.push([id,reg]);if(reg===56){if(onPositionRead)onPositionRead(); const n=pose[joints[id-1]]; return Number.isInteger(n)?[n&255,n>>8,0,0,0,0,0,0,0,0,0,0,0,0,0]:[];}if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];return [torque]},async write(...args){writes.push(args)},async close(){}};
+ const port={connected:true,getInfo:()=>({usbVendorId:1})};
+ bus.port=port;
+ const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port},locks:{request:async(k,fn)=>{if(lockHook)lockHook(k);return fn()}}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>{if(failStorage)throw Error('quota');storage.set(k,v)}},performance:{now:()=>now},setTimeout:(fn,ms)=>{now+=ms;fn()},crypto:{randomUUID:()=> 'id'}});
+ require('./bench-usb-harness.cjs').loadBench(ctx,{matched:true});
+ if (real) vm.runInContext(fs.readFileSync(__dirname+'/../bench-map.js','utf8'),ctx);
+ else Object.assign(ctx,{BENCH_MAP_MARKER:{id:'gripper-fixed-v1',link:'gripper_link',local_xyz_m:[-.0104,-.000217934,-.104650294]},benchMapPoint:(g,r)=>[r.shoulder_pan/10000,r.shoulder_lift/10000,r.elbow_flex/10000],fitBenchMap:()=>({normal:[0,0,1],offset_m:0}),checkBenchMapPoint:()=>0,validateBenchMap:r=>structuredClone(r)});
+ for(const f of ['pages-serial.js','arm-config.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+f,'utf8'),ctx);
+ ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
+ return {api:ctx.arm,reads,writes,storage,port,setTorque:x=>torque=x,setPose:x=>pose=x,fail:()=>failStorage=true,onPositionRead:fn=>onPositionRead=fn,onLock:fn=>lockHook=fn,disableLocks:()=>delete ctx.navigator.locks};
+}
+async function connected(){const f=fixture();await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');f.reads.length=0;return f}
+const request=(f,index=0)=>f.api.request('bench-map-capture',{label:'A',index,contact_confirmed:true,mount_label:'desk'});
+test('capture performs fresh torque checks and three complete scans without writes',async()=>{
+ const f=await connected(),r=await request(f);assert.equal(f.reads.filter(x=>Array.isArray(x)&&x[1]===40).length,12);assert.equal(f.reads.filter(x=>Array.isArray(x)&&x[1]===56).length,18);assert.equal(f.writes.length,0);assert.equal(r.draft.contacts[0].scans.length,3);assert.ok(r.draft.contacts[0].scans[2].at_ms-r.draft.contacts[0].scans[0].at_ms>=1000);
+});
+test('capture rejects torque on, missing confirmation and incomplete positions',async()=>{
+ const f=await connected();await assert.rejects(f.api.request('bench-map-capture',{label:'A',index:0}),/confirm/i);f.setTorque(1);await assert.rejects(request(f),/torque/i);f.setTorque(0);f.setPose({});await assert.rejects(request(f),/complete|invalid/i);assert.equal(f.writes.length,0);
+});
+test('cancel and retake only affect the selected transient draft',async()=>{
+ const f=await connected();await request(f);let r=await f.api.request('bench-map-retake',{label:'A',index:0});assert.equal(r.draft.contacts[0],null);await request(f);r=await f.api.request('bench-map-cancel',{label:'A'});assert.equal(r.draft,null);assert.equal(f.writes.length,0);
+});
+test('save requires review and a storage failure preserves the saved estimate',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);await assert.rejects(f.api.request('bench-map-save',{label:'A'}),/review/i);let saved=await f.api.request('bench-map-save',{label:'A',reviewed:true});assert.equal(saved.record.status,'estimate_unverified');const previous=JSON.stringify(saved.record);for(let i=0;i<3;i++)await request(f,i);f.fail();await assert.rejects(f.api.request('bench-map-save',{label:'A',reviewed:true}),/quota/i);saved=await f.api.request('bench-map-status',{label:'A'});assert.equal(JSON.stringify(saved.record),previous);assert.equal(f.writes.length,0);
+});
+test('imported estimate requires replacement confirmation',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);const saved=await f.api.request('bench-map-save',{label:'A',reviewed:true});await f.api.request('disconnect',{label:'A'});
+ const config={schema_version:1,robot_model:'so101_follower',calibration:saved.record.identity.calibration,motors:Object.fromEntries(joints.map(j=>[j,{p:16,i:0,d:32,power_on_cap:1000,active_cap:1000}])),bench_map:saved.record};
+ await assert.rejects(f.api.request('config-import',{bundle:{schema_version:1,arms:{A:config}}}),/replace/i);
+});
+
+test('Stop during an individual servo read prevents further reads and acceptance',async()=>{
+ const f=await connected();f.onPositionRead(()=>f.api.request('stop'));await assert.rejects(request(f),/stopped/i);assert.equal(f.reads.filter(x=>Array.isArray(x)&&x[1]===56).length,1);assert.equal((await f.api.request('bench-map-status',{label:'A'})).draft,null);assert.equal(f.writes.length,0);
+});
+
+test('accepts exactly half a gripper percentage point and rejects the next tick',async()=>{
+ const f=await connected();let reads=0;f.onPositionRead(()=>{if(++reads===7)f.setPose(Object.fromEntries(joints.map(j=>[j,j==='gripper'?2020:2000])))});let result=await request(f);assert.equal(result.draft.contacts[0].raw_median.gripper,2020);reads=0;f.setPose(Object.fromEntries(joints.map(j=>[j,2000])));f.onPositionRead(()=>{if(++reads===7)f.setPose(Object.fromEntries(joints.map(j=>[j,j==='gripper'?2021:2000])))});await assert.rejects(request(f,1),/moved/i);assert.equal((await f.api.request('bench-map-status',{label:'A'})).draft.contacts[1],null);assert.equal(f.writes.length,0);
+});
+test('rejects a torque change after the final scan',async()=>{
+ const f=await connected();let reads=0;f.onPositionRead(()=>{if(++reads===18)f.setTorque(1)});await assert.rejects(request(f),/torque/i);assert.equal((await f.api.request('bench-map-status',{label:'A'})).draft,null);
+});
+test('cancel during a servo read interrupts capture and discards draft',async()=>{
+ const f=await connected();f.onPositionRead(()=>f.api.request('bench-map-cancel',{label:'A'}));await assert.rejects(request(f),/cancel/i);assert.equal((await f.api.request('bench-map-status',{label:'A'})).draft,null);
+});
+test('disconnect while reading invalidates sample even if USB read succeeds',async()=>{
+ const f=await connected();f.onPositionRead(()=>f.port.connected=false);await assert.rejects(request(f),/disconnect/i);assert.equal((await f.api.request('bench-map-status',{label:'A'})).draft,null);
+});
+
+test('real geometry capture saves, validates and exports an unverified estimate',async()=>{
+ const f=fixture(true);await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
+ const result=await f.api.request('bench-map-save',{label:'A',reviewed:true});assert.equal(result.record.status,'estimate_unverified');assert.equal(result.stale,false);assert.equal(result.review_required,false);assert.equal(result.record.contacts.length,3);assert.equal((await f.api.request('export-configurations')).configurations.A.bench_map.arm,'A');assert.equal(f.writes.length,0);
+});
+test('import rejects contact coordinates that do not match the stored raw scans',async()=>{
+ const f=fixture(true);await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');
+ for(const [index,pan] of [1200,2000,2800].entries()){f.setPose(Object.fromEntries(joints.map(j=>[j,j==='shoulder_pan'?pan:2000])));await request(f,index)}
+ await f.api.request('bench-map-save',{label:'A',reviewed:true});const c=(await f.api.request('export-configurations')).configurations.A;await f.api.request('disconnect',{label:'A'});c.bench_map.contacts[0].point_m[0]+=.1;
+ await assert.rejects(f.api.request('config-import',{bundle:{schema_version:1,arms:{A:c}},replace:true}),/point|coordinates/i);
+});
+
+test('a competing profile update under the storage lock cannot be overwritten',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);
+ f.onLock(key=>{const setup=JSON.parse(f.storage.get(key));setup.profiles.A.id='another-arm';f.storage.set(key,JSON.stringify(setup))});
+ await assert.rejects(f.api.request('bench-map-save',{label:'A',reviewed:true}),/changed/i);const stored=JSON.parse([...f.storage.values()][0]);assert.equal(stored.profiles.A.id,'another-arm');assert.equal(stored.bench_maps?.A,undefined);assert.notEqual((await f.api.request('bench-map-status',{label:'A'})).draft,null);
+});
+test('saving requires document locks and does not write to storage without them',async()=>{
+ const f=await connected();for(let i=0;i<3;i++)await request(f,i);const before=[...f.storage.values()][0];f.disableLocks();await assert.rejects(f.api.request('bench-map-save',{label:'A',reviewed:true}),/coordination/i);assert.equal([...f.storage.values()][0],before);
+});
