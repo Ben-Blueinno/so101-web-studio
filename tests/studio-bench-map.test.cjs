@@ -21,7 +21,7 @@ function fixture(label = 'A') {
     }
     if (action === 'bench-map-retake') { state.draft.contacts[data.index] = null; state.draft.plane = null; }
     if (action === 'bench-map-cancel') state.draft = {contacts:[null,null,null],check:null};
-    if (action === 'bench-map-save') state.record = {...state.draft};
+    if (action === 'bench-map-save') { state.record = {...state.draft}; state.draft = null; }
     if (action === 'bench-map-review') state.review_required = false;
     return structuredClone(state);
   };
@@ -115,4 +115,74 @@ test('arm A and B drafts are independent and requests identify the owning arm', 
   b.get('bench-confirm').checked=true; await b.get('bench-capture-1').click();
   assert.equal(b.calls.at(-1)[1].label,'B');
   assert.equal(a.get('bench-point-1').textContent,'Not captured');
+});
+
+function viewerFixture() {
+  const draws=[]; let matrix, color, created=0, deleted=0;
+  const gl={VERTEX_SHADER:1,FRAGMENT_SHADER:2,COMPILE_STATUS:3,LINK_STATUS:4,DEPTH_TEST:5,ARRAY_BUFFER:6,STATIC_DRAW:7,FLOAT:8,TRIANGLES:9,COLOR_BUFFER_BIT:16,DEPTH_BUFFER_BIT:32,
+    createShader:()=>({}),shaderSource(){},compileShader(){},getShaderParameter:()=>true,createProgram:()=>({}),attachShader(){},linkProgram(){},getProgramParameter:()=>true,useProgram(){},enable(){},disable(){},getAttribLocation:()=>0,getUniformLocation:(_p,name)=>name,enableVertexAttribArray(){},createBuffer:()=>({id:++created}),bindBuffer(){},bufferData(){},deleteBuffer(){deleted++;},vertexAttribPointer(){},uniformMatrix4fv(name,_transpose,value){if(name==='world') matrix=Array.from(value);},uniform3fv(_name,value){color=Array.from(value);},drawArrays(){draws.push({matrix,color});},viewport(){},clearColor(){},clear(){}};
+  const canvas={width:640,height:400,getContext:()=>gl,addEventListener(){}};
+  const ctx=vm.createContext({atob, getStudioBenchGeometry:()=>({bench_z_m:0})});
+  for(const file of ['so101-route-settings.js','so101-tabletop-model.js','so101-viewer.js']) vm.runInContext(fs.readFileSync(__dirname+'/../'+file,'utf8'),ctx);
+  const model=vm.runInContext('SO101_MODEL',ctx), settings=vm.runInContext('SO101_ROUTE_SETTINGS',ctx);
+  const render=ctx.createViewer(canvas,model,null);
+  return {draws,render,model,settings,counts:()=>({created,deleted})};
+}
+
+// Apply axis rotations directly to a point; this is independent of the viewer's matrix code.
+function expectedMarker(model,settings,pose,xyz,mount) {
+  const rotateVector=(v,axis,angle)=>{
+    const c=Math.cos(angle),s=Math.sin(angle),dot=v.reduce((sum,x,i)=>sum+x*axis[i],0);
+    const cross=[axis[1]*v[2]-axis[2]*v[1],axis[2]*v[0]-axis[0]*v[2],axis[0]*v[1]-axis[1]*v[0]];
+    return v.map((x,i)=>x*c+cross[i]*s+axis[i]*dot*(1-c));
+  };
+  let p=[...xyz], link='gripper_link';
+  while(link!=='base_link') {
+    const [name,parent,,origin,rpy,axis]=model.joints.find(j=>j[2]===link);
+    const angle=name==='gripper' ? settings.gripperAngles[0]+pose[name]/100*(settings.gripperAngles[1]-settings.gripperAngles[0])
+      : (settings.home[name]??0)+(pose[name]??0)*Math.PI/180;
+    p=rotateVector(p,axis,angle);
+    p=rotateVector(p,[1,0,0],rpy[0]);p=rotateVector(p,[0,1,0],rpy[1]);p=rotateVector(p,[0,0,1],rpy[2]);
+    p=p.map((x,i)=>x+origin[i]); link=parent;
+  }
+  return p.map((x,i)=>x+mount[i]);
+}
+
+for(const label of ['A','B']) test(`dual preview draws the fixed marker on Arm ${label} only at its modeled link point`,()=>{
+  const f=viewerFixture(), marker={link:'gripper_link',local_xyz_m:[-.0104,-.000217934,-.104650294]};
+  const poses={A:{shoulder_pan:15,shoulder_lift:25,elbow_flex:-10,wrist_flex:20,wrist_roll:12,gripper:35},B:{shoulder_pan:-20,shoulder_lift:-15,elbow_flex:30,wrist_flex:-5,wrist_roll:-17,gripper:60}};
+  f.render.scene([{label:'A',pose:poses.A},{label:'B',pose:poses.B}]);f.draws.length=0;
+  f.render.benchEstimate({label,marker,points:[],plane:null});
+  const marks=f.draws.filter(d=>d.color?.join(',')==='0.25,1,0.45');
+  assert.equal(marks.length,1,'one marker belongs to the selected arm');
+  const expected=expectedMarker(f.model,f.settings,poses[label],marker.local_xyz_m,label==='A'?[-.135,-.133,0]:[-.135,.133,0]);
+  for(let i=0;i<3;i++) assert.ok(Math.abs(marks[0].matrix[12+i]-expected[i])<1e-9);
+});
+
+for (const flag of ['stale','review_required']) test(`fresh capture remains visible when the saved estimate is ${flag}`,async()=>{
+  const f=fixture('A'); f.state.record={contacts:[{point_m:[1,1,1]}]}; f.state[flag]=true;
+  f.ui.sync(false,true,{}); await f.ui.open(); assert.equal(f.previews.at(-1),null);
+  f.get('bench-confirm').checked=true; await f.get('bench-capture-0').click();
+  assert.equal(f.previews.at(-1).label,'A');
+  assert.deepEqual(Array.from(f.previews.at(-1).points[0]),[0,0,0]);
+});
+
+
+test('saved contacts remain visible after save and cannot be retaken as a draft',async()=>{
+  const f=fixture(); f.ui.sync(false,true,{}); await f.ui.open();
+  for(let i=0;i<3;i++){f.get('bench-confirm').checked=true; await f.get('bench-capture-'+i).click();}
+  f.get('bench-save-confirm').checked=true; await f.get('bench-save').click();
+  for(let i=0;i<3;i++) {assert.equal(f.get('bench-point-'+i).textContent,'Captured'); assert.equal(f.get('bench-retake-'+i).disabled,true);}
+  f.ui.sync(false,false,{});f.state.review_required=true;f.ui.sync(false,true,{});await f.ui.open();
+  assert.equal(f.get('bench-point-0').textContent,'Captured');
+  assert.equal(f.previews.at(-1),null);
+});
+
+test('redrawing an unchanged estimate reuses its triangle buffer',()=>{
+  const f=viewerFixture(), estimate={label:'A',points:[[0,0,0],[.1,0,0],[0,.1,0]],plane:{normal:[0,0,1],offset_m:0}};
+  f.render.scene([{label:'A',pose:{}}]); f.render.benchEstimate(estimate);
+  const before=f.counts(); f.render.benchEstimate(structuredClone(estimate));
+  assert.deepEqual(f.counts(),before);
+  f.render.benchEstimate({...estimate,points:[[0,0,0],[.2,0,0],[0,.1,0]]});
+  assert.equal(f.counts().created,before.created+1);assert.equal(f.counts().deleted,before.deleted+1);
 });

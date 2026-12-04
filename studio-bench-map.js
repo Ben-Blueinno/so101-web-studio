@@ -2,39 +2,42 @@
 
 // This controller only calls bench-map actions. The estimate is never sent to motion APIs.
 function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
-  let connected = false, locked = false, pending = false, capturePending = false, opened = false, failed = false, generation = 0;
+  let connected = false, locked = false, pending = false, capturePending = false, opened = false, failed = false, draftTrusted = false, generation = 0;
   let state = {draft:null, record:null, stale:false, review_required:false}, settingsKey;
   const node = name => get("bench-" + name);
   const draft = () => state.draft;
   function preview() {
-    if (!opened || !connected || failed || state.stale || state.review_required) return viewer(null);
-    const source = draft() || state.record;
-    if (!source) return viewer({points:[], plane:null, marker:BENCH_MAP_MARKER});
+    if (!opened || !connected || failed) return viewer(null);
+    const currentDraft = draftTrusted ? draft() : null;
+    if (!currentDraft && (state.stale || state.review_required)) return viewer(null);
+    const source = currentDraft || state.record;
+    if (!source) return viewer({label, points:[], plane:null, marker:BENCH_MAP_MARKER});
     const points = (source.contacts || []).map(contact => contact?.point_m ?? null);
     let plane = null;
     try { if (points.length === 3 && points.every(Boolean)) plane = fitBenchMap(points); } catch (_) { /* explain below */ }
-    viewer({points, plane, marker:BENCH_MAP_MARKER, check:source.check?.point_m});
+    viewer({label, points, plane, marker:BENCH_MAP_MARKER, check:source.check?.point_m});
   }
   function paint() {
-    const contacts = draft()?.contacts || [];
+    const draftContacts = (draftTrusted && draft()?.contacts) || [];
+    const contacts = draftTrusted ? draftContacts : (state.record?.contacts || []);
     for (let i = 0; i < 4; i++) {
-      const contact = i === 3 ? draft()?.check : contacts[i];
+      const contact = i === 3 ? (draftTrusted ? draft()?.check : state.record?.check) : contacts[i];
       node("point-" + i).textContent = contact ? "Captured" : "Not captured";
-      node("capture-" + i).disabled = locked || pending || !connected || (i === 3 && (contacts.length !== 3 || !contacts.every(Boolean)));
-      node("retake-" + i).disabled = locked || pending || !connected || !contact;
+      node("capture-" + i).disabled = locked || pending || !connected || (i === 3 && (draftContacts.length !== 3 || !draftContacts.every(Boolean)));
+      node("retake-" + i).disabled = locked || pending || !connected || !draftTrusted || !contact;
     }
     let plane;
     try { if (contacts.length === 3 && contacts.every(Boolean)) plane = fitBenchMap(contacts.map(c => c.point_m)); }
     catch (error) { node("status").textContent = error.message; }
-    node("save").disabled = locked || pending || !connected || !plane;
+    node("save").disabled = locked || pending || !connected || !draftTrusted || !plane;
     node("cancel").disabled = (!capturePending && (locked || pending)) || !connected;
     node("review").hidden = !state.record || !state.review_required || state.stale;
     node("review").disabled = locked || pending || !connected;
     node("confirm").disabled = locked || pending || !connected;
     node("save-confirm").disabled = node("review-confirm").disabled = locked || pending || !connected;
     node("skip").disabled = locked || pending || !connected;
-    node("mount").disabled = locked || pending || !connected || Boolean(contacts.some(Boolean));
-    const check = draft()?.check || (!draft() && state.record?.check);
+    node("mount").disabled = locked || pending || !connected || Boolean(draftContacts.some(Boolean));
+    const check = (draftTrusted && draft()?.check) || (!draftTrusted && !state.stale && !state.review_required && state.record?.check);
     const distance = check && plane ? checkBenchMapPoint(plane, check.point_m) : check?.distance_m;
     node("check-result").textContent = Number.isFinite(distance)
       ? `Optional check: ${(distance * 1000).toFixed(1)} mm signed model-relative distance. Model alignment is unverified.` : "";
@@ -47,11 +50,14 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
       const result = await api("bench-map-" + action, {label, ...data});
       if (revision !== generation || !connected) return;
       state = result; failed = false;
-      node("status").textContent = state.stale ? "Saved estimate is stale. Capture a new map."
+      if (action === "capture") draftTrusted = true;
+      if (action === "save") draftTrusted = false;
+      node("status").textContent = action === "capture" ? "Contact captured. Keep the arm supported."
+        : state.stale ? "Saved estimate is stale. Capture a new map."
         : state.review_required ? "Review the saved estimate after reconnecting, or capture a new map."
         : action === "save" ? "Estimated bench saved for preview only. Model alignment is unverified."
         : action === "cancel" ? "Draft cancelled. The saved estimate is unchanged."
-        : action === "capture" ? "Contact captured. Keep the arm supported." : "Estimated bench — model alignment unverified.";
+        : "Estimated bench — model alignment unverified.";
     } catch (error) {
       if (revision === generation) {
         failed = true; node("status").textContent = error.message;
@@ -76,7 +82,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
     await run("save", {reviewed:true});
   };
   node("cancel").onclick = async () => {
-    generation++;
+    generation++; draftTrusted = false;
     pending = true; capturePending = false; onChange?.(true); paint();
     try {
       state = await api("bench-map-cancel", {label});
@@ -96,12 +102,13 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
       const wasConnected = connected;
       connected = isConnected;
       if (wasConnected && !connected) {
-        generation++; state = {draft:null,record:null,stale:false,review_required:false}; opened = false; viewer(null);
+        generation++; draftTrusted = false; state = {draft:null,record:null,stale:false,review_required:false}; opened = false; viewer(null);
         if (pending) { pending = capturePending = false; onChange?.(false); }
       }
       const key = JSON.stringify([settings?.profiles?.[label], settings?.configurations?.[label], settings?.bench_maps?.[label]]);
       const changed = settingsKey !== undefined && settingsKey !== key;
       settingsKey = key;
+      if (changed) draftTrusted = false;
       if (changed && opened && connected && !pending) { failed = true; viewer(null); run("status"); }
       paint();
     },
