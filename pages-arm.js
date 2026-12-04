@@ -1002,8 +1002,11 @@ const hostedArm = (() => {
     if (failed) throw failed.reason;
   }
 
-  async function exportConfigurations(mode) {
-    const results = await Promise.all(["A", "B"].filter(label => label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual"))).map(async label => {
+  async function exportConfigurations(mode, selectedLabel) {
+    if (selectedLabel !== undefined && !["A", "B"].includes(selectedLabel)) throw new Error("Choose an arm to export.");
+    const labels = ["A", "B"].filter(label => selectedLabel ? label === selectedLabel : label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual")));
+    if (labels.includes("B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm mode is Coming soon in this release.");
+    const results = await Promise.all(labels.map(async label => {
       const config = stored.configurations[label] ?? measuredConfigs[label];
       if (!config) {
         if (stored.bench_maps?.[label]) throw new Error(`Arm ${label}: the saved tabletop estimate has no matching configuration. Review or recapture it before exporting.`);
@@ -1085,7 +1088,7 @@ const hostedArm = (() => {
     if (action === "settings") return settings();
     if (action === "compile") return compile(data);
     if (action === "export-lerobot") return {code: await hostedPython.exportFunction(data.source, await exportConfigurations(data.mode))};
-    if (action === "export-configurations") return {configurations: await exportConfigurations(data.mode)};
+    if (action === "export-configurations") return {configurations: await exportConfigurations(data.mode, data.label)};
     if (["config-read", "config-apply"].includes(action)) {
       if (replay || calibrationSession) throw new Error("Finish the active route or calibration first.");
       const arm = followers.get(data.label);
@@ -1130,7 +1133,10 @@ const hostedArm = (() => {
           if (configuration.bench_map) {
             if (configuration.bench_map.arm !== label || JSON.stringify(configuration.bench_map.identity.calibration) !== JSON.stringify(configuration.calibration) || (configuration.directions && JSON.stringify(configuration.bench_map.identity.directions) !== JSON.stringify(configuration.directions))) throw new Error("Imported estimate does not match the arm configuration.");
             if (next.bench_maps?.[label] && data.replace !== true) throw new Error("Confirm replacement of the existing tabletop estimate.");
-            if (next.bench_maps?.[label] && JSON.stringify(next.bench_maps[label]) !== JSON.stringify(data.expected_bench_map ?? null)) throw new Error("The saved tabletop estimate changed. Review replacement again.");
+            const previous = next.bench_maps?.[label] ?? null;
+            const expected = Object.hasOwn(data.expected_bench_maps ?? {}, label) ? data.expected_bench_maps[label] :
+              Object.keys(configurations).length === 1 ? data.expected_bench_map : undefined;
+            if ((previous || expected !== undefined) && JSON.stringify(previous) !== JSON.stringify(expected ?? null)) throw new Error("The saved tabletop estimate changed. Review replacement again.");
             next.bench_maps ??= {}; next.bench_maps[label] = detached(configuration.bench_map);
           }
           next.configurations[label] = {...configuration}; delete next.configurations[label].bench_map;

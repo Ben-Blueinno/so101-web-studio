@@ -3,10 +3,11 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
-function fixture(real=false){
+function fixture(real=false,initial){
  const cal=Object.fromEntries(joints.map((j,i)=>[j,{id:i+1,drive_mode:0,homing_offset:0,range_min:j==='gripper'?0:100,range_max:4000}]));
  const writes=[],reads=[],storage=new Map(); let now=0, torque=0, pose=Object.fromEntries(joints.map(j=>[j,2000])), failStorage=false, onPositionRead, lockHook;
  const bus={async calibration(){return structuredClone(cal)},async positions(){reads.push('pose');return {...pose}},async read(id,reg){reads.push([id,reg]);if(reg===56){if(onPositionRead)onPositionRead(); const n=pose[joints[id-1]]; return Number.isInteger(n)?[n&255,n>>8,0,0,0,0,0,0,0,0,0,0,0,0,0]:[];}if(reg===21)return [16,32,0];if(reg===16||reg===48)return [232,3];if(reg===55)return [1];return [torque]},async write(...args){writes.push(args)},async close(){}};
+ if(initial)storage.set('so101-web-studio:usb-setup:v1',initial);
  const port={connected:true,getInfo:()=>({usbVendorId:1})};
  bus.port=port;
  const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j])),LIMITS:Object.fromEntries(joints.map(j=>[j,j==='gripper'?[0,100]:[-180,180]])),navigator:{serial:{requestPort:async()=>port},locks:{request:async(k,fn)=>{if(lockHook)lockHook(k);return fn()}}},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>{if(failStorage)throw Error('quota');storage.set(k,v)}},hostedPython:{exportFunction:async(_source,configurations)=>JSON.stringify(configurations)},performance:{now:()=>now},setTimeout:(fn,ms)=>{now+=ms;fn()},crypto:{randomUUID:()=> 'id'}});
@@ -15,7 +16,7 @@ function fixture(real=false){
  else Object.assign(ctx,{BENCH_MAP_MARKER:{id:'gripper-fixed-v1',link:'gripper_link',local_xyz_m:[-.0104,-.000217934,-.104650294]},benchMapPoint:(g,r)=>[r.shoulder_pan/10000,r.shoulder_lift/10000,r.elbow_flex/10000],fitBenchMap:()=>({normal:[0,0,1],offset_m:0}),checkBenchMapPoint:()=>0,validateBenchMap:r=>structuredClone(r)});
  for(const f of ['pages-serial.js','arm-config.js','pages-arm.js'])vm.runInContext(fs.readFileSync(__dirname+'/../'+f,'utf8'),ctx);
  ctx.bus=bus;vm.runInContext('ServoSerial.open=async()=>bus;this.arm=hostedArm;',ctx);
- return {api:ctx.arm,reads,writes,storage,port,cal,setTorque:x=>torque=x,setPose:x=>pose=x,fail:()=>failStorage=true,onPositionRead:fn=>onPositionRead=fn,onLock:fn=>lockHook=fn,disableLocks:()=>delete ctx.navigator.locks};
+ return {api:ctx.arm,ctx,reads,writes,storage,port,cal,setTorque:x=>torque=x,setPose:x=>pose=x,fail:()=>failStorage=true,onPositionRead:fn=>onPositionRead=fn,onLock:fn=>lockHook=fn,disableLocks:()=>delete ctx.navigator.locks};
 }
 async function connected(){const f=fixture();await f.api.request('profile-save',{label:'A',values:{id:'arm-a'}});await f.api.connectUSB('A','single');f.reads.length=0;return f}
 const request=(f,index=0)=>f.api.request('bench-map-capture',{label:'A',index,contact_confirmed:true,mount_label:'desk'});
@@ -143,4 +144,35 @@ test('unplug after the storage update starts but before commit prevents saving',
 });
 test('review cannot confirm a physically disconnected port',async()=>{
  const f=await savedRealMap();f.port.connected=false;await assert.rejects(f.api.request('bench-map-review',{label:'A',confirmed:true}),/disconnect/i);const status=await f.api.request('bench-map-status',{label:'A'});assert.equal(status.stale,true);assert.equal(status.review_required,true);
+});
+
+test('arm-specific configuration export ignores a stale other arm, while whole-program export rejects it',async()=>{
+ const first=await savedRealMap(),config=(await first.api.request('export-configurations')).configurations.A,state=JSON.parse([...first.storage.values()][0]);
+ state.configurations={A:config,B:structuredClone(config)};delete state.configurations.A.bench_map;delete state.configurations.B.bench_map;state.profiles.B={...state.profiles.A,id:'other'};state.bench_maps.B=structuredClone(state.bench_maps.A);state.bench_maps.B.arm='B';state.bench_maps.B.profile_id='arm-b';
+ const f=fixture(true,JSON.stringify(state));const result=await f.api.request('export-configurations',{label:'A'});assert.deepEqual(Object.keys(result.configurations),['A']);assert.equal(result.configurations.A.bench_map.arm,'A');
+ await assert.rejects(f.api.request('export-configurations',{mode:'dual'}),/tabletop.*(configuration|profile)/i);await assert.rejects(f.api.request('export-lerobot',{mode:'dual',source:'pass'}),/tabletop.*(configuration|profile)/i);
+});
+test('dual import validates all reviewed maps atomically under the lock',async()=>{
+ const first=await savedRealMap(),config=(await first.api.request('export-configurations')).configurations.A,state=JSON.parse([...first.storage.values()][0]);
+ state.configurations={A:config,B:structuredClone(config)};delete state.configurations.A.bench_map;delete state.configurations.B.bench_map;state.profiles.B={...state.profiles.A,id:'arm-b'};state.bench_maps.B=structuredClone(state.bench_maps.A);state.bench_maps.B.arm='B';state.bench_maps.B.profile_id='arm-b';
+ const f=fixture(true,JSON.stringify(state)),bundle={schema_version:1,arms:{A:structuredClone(config),B:structuredClone(config)}};bundle.arms.B.bench_map=structuredClone(state.bench_maps.B);
+ const reviewed=structuredClone(state.bench_maps);f.onLock(key=>{const latest=JSON.parse(f.storage.get(key));latest.bench_maps.B.captured_at='2020-01-01T00:00:00.000Z';f.storage.set(key,JSON.stringify(latest))});
+ await assert.rejects(f.api.request('config-import',{bundle,replace:true,expected_bench_maps:reviewed}),/changed/i);const after=JSON.parse([...f.storage.values()][0]);assert.equal(after.bench_maps.A.captured_at,reviewed.A.captured_at);assert.equal(after.bench_maps.B.captured_at,'2020-01-01T00:00:00.000Z');
+});
+test('dual import accepts both explicitly reviewed existing maps',async()=>{
+ const first=await savedRealMap(),config=(await first.api.request('export-configurations')).configurations.A,state=JSON.parse([...first.storage.values()][0]);
+ state.configurations={A:config,B:structuredClone(config)};delete state.configurations.A.bench_map;delete state.configurations.B.bench_map;state.profiles.B={...state.profiles.A,id:'arm-b'};state.bench_maps.B=structuredClone(state.bench_maps.A);state.bench_maps.B.arm='B';state.bench_maps.B.profile_id='arm-b';
+ const f=fixture(true,JSON.stringify(state)),bundle={schema_version:1,arms:{A:structuredClone(config),B:structuredClone(config)}};bundle.arms.B.bench_map=structuredClone(state.bench_maps.B);
+ const result=await f.api.request('config-import',{bundle,replace:true,expected_bench_maps:structuredClone(state.bench_maps)});assert.equal(result.bench_maps.A.arm,'A');assert.equal(result.bench_maps.B.arm,'B');assert.equal(f.writes.length,0);
+});
+
+test('Python import confirms both stored estimates and loads only after atomic controller import',async()=>{
+ const first=await savedRealMap(),config=(await first.api.request('export-configurations')).configurations.A,state=JSON.parse([...first.storage.values()][0]);
+ state.configurations={A:config,B:structuredClone(config)};delete state.configurations.A.bench_map;delete state.configurations.B.bench_map;state.profiles.B={...state.profiles.A,id:'arm-b'};state.bench_maps.B=structuredClone(state.bench_maps.A);state.bench_maps.B.arm='B';state.bench_maps.B.profile_id='arm-b';
+ const f=fixture(true,JSON.stringify(state)),arms={A:structuredClone(config),B:structuredClone(config)};arms.B.bench_map=structuredClone(state.bench_maps.B);
+ const source=vm.runInContext('armConfigSource('+JSON.stringify('move("elbow_flex", 0)\n')+','+JSON.stringify(arms)+')',f.ctx),node={},opened=[],prompts=[];
+ Object.assign(f.ctx,{get:()=>node,programStatus:{textContent:''},api:(a,d)=>f.api.request(a,d),confirmAction:async message=>{prompts.push(message);return true},openCode:(...args)=>opened.push(args)});
+ const studio=fs.readFileSync(__dirname+'/../studio.js','utf8');vm.runInContext(studio.slice(studio.indexOf('get("program-file").onchange ='),studio.indexOf('function acceptArms(')),f.ctx);
+ await node.onchange({target:{files:[{name:'route.py',size:source.length,text:async()=>source}],value:'file'}});
+ assert.equal(f.ctx.programStatus.textContent,'');assert.equal(prompts.length,1);assert.match(prompts[0],/A.*B/);assert.equal(opened.length,1);assert.equal(opened[0][0],'move("elbow_flex", 0)\n');assert.equal(f.writes.length,0);
 });

@@ -776,7 +776,18 @@ get("program-file").onchange = async event => {
     if (/\.json$/i.test(file.name)) text = routeToPython(JSON.parse(text));
     const executable = armConfigExecutableSource(text);
     const configurations = armConfigFromSource(text);
-    if (configurations) await api("config-import", {bundle: {schema_version: 1, arms: configurations}});
+    if (configurations) {
+      const labels = Object.keys(configurations).filter(label => configurations[label].bench_map);
+      const expected_bench_maps = {};
+      if (labels.length) {
+        const settings = await api("settings");
+        for (const label of labels) expected_bench_maps[label] = settings.bench_maps?.[label] ?? null;
+      }
+      const replacements = labels.filter(label => expected_bench_maps[label]);
+      if (replacements.length && !await confirmAction(`Replace the saved tabletop estimates for Arm ${replacements.join(" and Arm ")} with the imported unverified estimates?`, "Replace estimates")) return;
+      await api("config-import", {bundle: {schema_version: 1, arms: configurations},
+        replace: replacements.length > 0, expected_bench_maps});
+    }
     openCode(executable, file.name.replace(/\.(py|json)$/i, ""));
   } catch (error) {
     programStatus.textContent = error.message;

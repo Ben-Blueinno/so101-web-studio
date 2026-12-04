@@ -102,7 +102,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
     status.textContent = "Written and read back · EEPROM locked. Save also keeps an exportable browser copy.";
   });
   action("config-export", async () => {
-    const result = await api("export-configurations");
+    const result = await api("export-configurations", {label});
     const saved = result.configurations[label];
     const configuration = dirty ? collect() : saved ?? measured;
     if (!configuration) throw new Error("Read and save motor tuning before exporting this arm.");

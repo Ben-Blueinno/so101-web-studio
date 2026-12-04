@@ -69,3 +69,7 @@ test('confirmed replacement passes the reviewed existing estimate to the control
  await f.get('config-file').onchange({target:{files:[{size:100,async text(){return JSON.stringify({schema_version:1,arms:{A:c}})}}],value:'input'}});
  const [,data]=f.calls.find(([a])=>a==='config-import');assert.equal(data.replace,true);assert.equal(data.expected_bench_map.profile_id,'old');
 });
+
+test('settings export requests only the selected arm',async()=>{
+ const f=fixture();f.context.downloadArmJSON=()=>{};await f.get('config-export').onclick();const [,data]=f.calls.find(([a])=>a==='export-configurations');assert.equal(data.label,'A');
+});
