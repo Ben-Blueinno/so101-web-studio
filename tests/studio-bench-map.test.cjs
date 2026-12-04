@@ -186,3 +186,14 @@ test('redrawing an unchanged estimate reuses its triangle buffer',()=>{
   f.render.benchEstimate({...estimate,points:[[0,0,0],[.2,0,0],[0,.1,0]]});
   assert.equal(f.counts().created,before.created+1);assert.equal(f.counts().deleted,before.deleted+1);
 });
+
+test('a settings identity change clears a previously captured draft preview',async()=>{
+  const f=fixture(); f.ui.sync(false,true,{profiles:{A:{id:'first'}}}); await f.ui.open();
+  f.get('bench-confirm').checked=true; await f.get('bench-capture-0').click();
+  assert.equal(f.previews.at(-1).points[0][0],0);
+  f.ui.sync(false,true,{profiles:{A:{id:'changed'}}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(f.get('bench-point-0').textContent,'Not captured');
+  assert.equal(f.get('bench-save').disabled,true);
+  assert.equal(f.previews.at(-1).points.length,0);
+});
