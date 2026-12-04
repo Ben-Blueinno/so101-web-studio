@@ -28,6 +28,10 @@ Preview with your teacher, then select **Prepare deployment** and review each fo
 
 To calibrate a new arm, support and disconnect all connected followers. In **Calibrate**, select **Calibrate new arm**, capture the midpoint, move the joints gently through their usable range (skip wrist roll), and select **Save range**. Studio assigns the verified file to the selected follower. To use a saved JSON copy, open **Saved calibration files**, import or choose the file for this physical arm, save it if needed and select **Use for arm A** (or B). **Restore assigned calibration** writes that copy to the motors after confirmation. Select **Reconnect and read arm**, then **Use current calibration** before preparing movement.
 
+After reconnecting, **Calibrate → Map tabletop** is optional. Give the arm profile and mounting a name, support the arm and use the confirmed **Release torque** control; keep supporting it with torque off. Mark the fixed gripper point shown in green. Gently touch that same marked point to three tabletop points at least 50 mm apart, arranged as a triangle, keeping the jaw opening unchanged. Confirm contact and hold the arm still for each capture. A fourth point is an optional check. Review the purple estimate and select **Save estimate**; each arm keeps its own map. After reconnecting, review the saved estimate and confirm that the mount and table are unchanged, or capture again.
+
+The fitted plane is a **preview-only**, model-relative estimate. It does not verify physical alignment or clearance and does not change collision checks or make a blocked route safe. If a saved estimate becomes stale after a setup change, exporting offers an explicit choice to omit it; the saved copy stays in the browser.
+
 The packed geometry and joint frames are adapted from the [SO-101 ROS 2 project](https://github.com/adoodevv/so101_ros2/tree/3fb5182614b8e672ab8784b2a10b50656f976c9c). The browser model quantizes the mesh coordinates and removes degenerate or duplicate triangles. See the [geometry licenses](LICENSE-so101-ros2.txt) and [mesh license](LICENSE-meshes.txt).
 
 ## USB direct-target controller

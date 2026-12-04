@@ -616,7 +616,9 @@ run_route(robot)</code></pre>
   <p>Support and disconnect every connected follower before changing motor calibration. <span data-mode="dual">Use Follower to select A or B. Match its adapter and calibration file to the physical arm.</span></p>
   <ol><li>Choose Calibrate new arm to capture midpoint. Move the joints gently through their usable range, skipping wrist roll, then choose Save range.</li>
   <li>To restore a saved copy, open Saved calibration files. Import or select this arm’s JSON. Save an imported file and choose Use for arm A or B. Restore assigned calibration writes it to the selected arm after confirmation.</li>
-  <li>Reconnect and read arm checks the six motors. Choose Use current calibration to continue to Prepare.</li></ol>
+  <li>Reconnect and read arm checks the six motors. Each arm has its own optional Map tabletop card in Calibrate.</li>
+  <li>To map, name the profile and mount, support the arm and use the confirmed Release torque control. Keep torque off and hold the arm steady. Touch the same marked fixed gripper point gently to three tabletop points at least 50 mm apart in a triangle, with the jaw opening unchanged. Confirm each contact and capture it. A fourth point is an optional check.</li>
+  <li>Review and save the estimate, or skip mapping. After reconnecting, confirm the mount and table are unchanged to review it, or capture again. The plane is preview-only and model-relative: it does not verify clearance or change collision checks. Choose Use current calibration to continue to Prepare.</li></ol>
   <p>A measured joint outside range blocks movement. Review calibration shows its limits. An invalid saved rest has a separate Review rest message.</p>
 </template>
 <template id="help-program">

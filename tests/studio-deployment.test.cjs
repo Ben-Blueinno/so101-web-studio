@@ -155,3 +155,15 @@ test('the student can find each workflow help and the documented recovery contro
  for(const text of ['Use current calibration','Preview open-pose route','Save reached pose as rest','Restore assigned calibration'])
    assert.ok(readme.includes(text),text);
 });
+
+test('calibration guidance explains the optional tabletop estimate and its limits',()=>{
+ const help=html.match(/<template id="help-calibration">([\s\S]*?)<\/template>/)?.[1];
+ const readme=fs.readFileSync(path.join(__dirname,'../README.md'),'utf8');
+ for(const [name,content] of [['help',help],['README',readme]]){
+  assert.ok(content,name);
+  for(const pattern of [/Map tabletop/i,/torque.{0,80}off/is,/same.{0,80}(?:marked|fixed)/is,/three.{0,80}(?:points|places|touches)/is,/fourth/i,/preview.only/i,/collision/i,/reconnect/i])
+   assert.match(content,pattern,`${name}: ${pattern}`);
+ }
+ assert.match(help,/each arm|each follower/i);
+ assert.match(readme,/stale.{0,140}(?:export|omit)|(?:export|omit).{0,140}stale/is);
+});
