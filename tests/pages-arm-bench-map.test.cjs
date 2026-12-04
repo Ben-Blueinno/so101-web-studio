@@ -176,3 +176,42 @@ test('Python import confirms both stored estimates and loads only after atomic c
  await node.onchange({target:{files:[{name:'route.py',size:source.length,text:async()=>source}],value:'file'}});
  assert.equal(f.ctx.programStatus.textContent,'');assert.equal(prompts.length,1);assert.match(prompts[0],/A.*B/);assert.equal(opened.length,1);assert.equal(opened[0][0],'move("elbow_flex", 0)\n');assert.equal(f.writes.length,0);
 });
+
+test('saving an estimate leaves recorded blocked and checked planner outcomes unchanged',async()=>{
+ const f=fixture(true), p=require('./bench-usb-harness.cjs').pure;
+ const recorded={shoulder_pan:[1,-1879,774,3137],shoulder_lift:[2,-1258,828,3234],elbow_flex:[3,867,924,3127],wrist_flex:[4,1747,949,3251],wrist_roll:[5,1963,0,4095],gripper:[6,1262,1523,2993]};
+ for(const [j,[id,homing_offset,range_min,range_max]] of Object.entries(recorded)) Object.assign(f.cal[j],{id,homing_offset,range_min,range_max});
+ await f.api.request('profile-save',{label:'A',values:{id:'arm-a',...Object.fromEntries(joints.map(j=>[j,'1']))}});
+ await f.api.connectUSB('A','single');
+ const geometry=p.createBenchGeometry(p.SO101_MODEL,p.SO101_ROUTE_SETTINGS),registration=p.defaultBenchRegistration(p.SO101_MODEL,p.SO101_ROUTE_SETTINGS);
+ const blocked={shoulder_pan:2062,shoulder_lift:2032,elbow_flex:2501,wrist_flex:2508,wrist_roll:2046,gripper:1972};
+ const goal={shoulder_pan:2047,shoulder_lift:2047,elbow_flex:2047,wrist_flex:2047,wrist_roll:2046,gripper:2047};
+ const clear={...goal,shoulder_pan:2010};
+ const evaluate=async config=>{
+   const angles=geometry.rawPose(blocked,config.calibration,config.directions,registration).angles_rad;
+   return {pose:geometry.pose(angles,registration),blocked:await p.buildBenchPlan(config,blocked,goal,registration,geometry),
+     clear:await p.buildBenchPlan(config,clear,goal,registration,geometry),geometryFingerprint:await geometry.fingerprint()};
+ };
+ const beforeConfig=(await f.api.request('export-configurations')).configurations.A;
+ assert.equal(beforeConfig.bench_map,undefined);
+ const before=await evaluate(beforeConfig);
+ assert.equal(before.blocked.outcome,'no_checked_route');
+ assert.equal(before.blocked.reason,'Starting penetration exceeds the shallow contact depth band.');
+ assert.ok(Math.abs(before.pose.nominal_minimum_m-(-.012935366066049604))<1e-10);
+ assert.equal(before.clear.outcome,'checked',before.clear.reason);
+ assert.ok(before.clear.profile_fingerprint);
+ for(const [index,pan] of [1200,2000,2800].entries()) {
+   f.setPose({...goal,shoulder_pan:pan,gripper:1972});
+   await request(f,index);
+ }
+ const saved=await f.api.request('bench-map-save',{label:'A',reviewed:true});
+ assert.equal(saved.record.status,'estimate_unverified');
+ assert.equal(saved.record.contacts.length,3);
+ assert.equal(saved.record.identity.marker.id,'gripper-fixed-v1');
+ assert.ok(Math.abs(saved.record.plane.offset_m-geometry.bench_z_m)>.01);
+ const afterConfig=(await f.api.request('export-configurations')).configurations.A;
+ assert.equal(afterConfig.bench_map.status,'estimate_unverified');
+ const after=await evaluate(afterConfig);
+ assert.deepEqual(after,before);
+ assert.equal(f.writes.length,0);
+});
