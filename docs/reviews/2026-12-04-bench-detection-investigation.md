@@ -2,7 +2,7 @@
 
 ## Observed preview
 
-On the local `dev` Studio, a read-only preview of Follower A returned **No checked route · Starting penetration exceeds the shallow contact depth band.** The measured-start diagnostic showed nominal clearance −12.9 mm and conservative clearance −29.3 mm, with the gripper as the closest link. Before that, a read-only check reported all six torque registers off. No motor goal, torque enable, gain, calibration or rest command was sent for this investigation. The user subsequently said the real gripper was clear. The physical gap, mounting geometry and model registration were not independently measured.
+A read-only check reported all six Follower A torque registers off. After the user said the real gripper was clear, a fresh read-only preview in the local `dev` Studio returned **No checked route · Starting penetration exceeds the shallow contact depth band.** The measured-start diagnostic showed nominal clearance −12.9 mm and conservative clearance −29.3 mm, with the gripper as the closest link. No motor goal, torque enable, gain, calibration or rest command was sent for this investigation. The physical gap, mounting geometry and model registration were not independently measured.
 
 Studio reported the assigned recalibrated file `follower-A-usb-1796182609222.json` with the following motor values (each drive mode is zero):
 
