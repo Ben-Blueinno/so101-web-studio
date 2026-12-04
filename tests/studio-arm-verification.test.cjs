@@ -1,7 +1,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
 const joints=['shoulder_pan','shoulder_lift','elbow_flex','wrist_flex','wrist_roll','gripper'];
 function fixture(options={}){
- const nodes=new Map(), calls=[],frames=[],highlights=[],alignmentStates=[];let confirmed=true,atRest=true,holding=options.holding??true;
+ const nodes=new Map(), calls=[],frames=[],highlights=[],alignmentStates=[],errors=[];let confirmed=true,atRest=true,holding=options.holding??true;
  const node=()=>({value:'',_textContent:'',get textContent(){return this._textContent;},set textContent(value){this._textContent=value;this.children=[];},checked:true,disabled:false,children:[],attributes:{},append(...n){this.children.push(...n);},setAttribute(k,v){this.attributes[k]=v;},validity:{valid:true}});
  const get=id=>{if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);};
  const settings={schema_version:1,joints,limits:Object.fromEntries(joints.map(j=>[j,[-3,3]])),amplitude:3,tolerance:.5,hold_ms:500,step_size:3,endpoint_inset:.5};
@@ -9,10 +9,11 @@ function fixture(options={}){
  vm.runInContext(fs.readFileSync(__dirname+'/../manual-pose-guide.js','utf8'),ctx);
  vm.runInContext(fs.readFileSync(__dirname+'/../studio-arm-verification.js','utf8')+'\nthis.createUI=createArmVerificationUI;',ctx);
  const api=async(action,data)=>{calls.push([action,data]);if(action==='verification-save'&&options.waitForSave)await options.waitForSave();if(action==='stop'&&options.stopFails)throw Error('USB stop acknowledgement failed');if(action==='verification-prepare'&&options.waitForPrepare)await options.waitForPrepare();if(action==='verification-prepare')return {token:'review',settings,plan:{steps:[{joint:'elbow_flex',target:3,raw_target:2000}],total_count:1},model_poses:[{elbow_flex:0},{elbow_flex:3}]};if(action==='verification-run'&&options.waitForRun)await options.waitForRun();return {name:'Bench A',settings:options.empty&&action==='verification-status'?undefined:settings,running:false,current:false,prerequisites:{connected:true,saved_rest:true,tuning_read:true,holding,at_open_reference:true},arm:{at_rest:atRest,bench:{model_match:'confirmed'}}};};
- const ui=ctx.createUI({label:'A',get,api,setBusy(value){if(options.syncBusy)ui.sync(value,true,false);},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
+ const ui=ctx.createUI({label:'A',get,api,onError:message=>errors.push(message),setBusy(value){if(options.syncBusy)ui.sync(value,true,false);},navigate(target){calls.push(['navigate',target]);},prepare:async target=>{calls.push(['prepare',target]);return {};}});
  ui.setPrepareVisible(true);
- return {get,ui,calls,frames,highlights,alignmentStates,setAtRest(value){atRest=value;},setHolding(value){holding=value;},cancelConfirm:()=>confirmed=false};
+ return {get,ui,calls,frames,highlights,alignmentStates,errors,setAtRest(value){atRest=value;},setHolding(value){holding=value;},cancelConfirm:()=>confirmed=false};
 }
+test('joint test action failure notifies and leaves the error inline',async()=>{const f=fixture();await f.ui.refresh();const lower=f.get('verification-body').children[0].children[1].children[0];lower.value='';await f.get('verification-preview').onclick();assert.match(f.errors[0],/both limits/i);assert.equal(f.errors[0],f.get('verification-status').textContent);});
 test('preview renders reviewed poses before backend preview completion and confirmation runs once',async()=>{
  const f=fixture();await f.ui.refresh();await f.get('verification-preview').onclick();assert.equal(f.frames.length,2);
  assert.equal(f.calls.at(-1)[0],'verification-previewed');await f.get('verification-run').onclick();assert.equal(f.calls.filter(c=>c[0]==='verification-run').length,1);assert.equal(f.calls.find(c=>c[0]==='verification-run')[1].confirmed,true);

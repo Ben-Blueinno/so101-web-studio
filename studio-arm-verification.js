@@ -1,6 +1,6 @@
 "use strict";
 
-function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, onChange = () => {}, navigate, prepare}) {
+function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, onChange = () => {}, onError, navigate, prepare}) {
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
   let prepareVisible = false, pendingStop, stopError = "";
@@ -9,7 +9,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
   const alignment = createMidpointReferenceUI({get, api,
     onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); alignmentOwnsFrame = true; },
     onClear() { if (alignmentOwnsFrame) render(referencePose); }});
-  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, onArm, onRunStart: onOpenPoseRunStart,
+  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, onArm, onError, onRunStart: onOpenPoseRunStart,
     render(pose, highlight) {
       alignmentOwnsFrame = false;
       openPoseFrame = JSON.stringify(pose);
@@ -132,7 +132,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     get(id).onclick = async () => {
       durableStatus = "";
       setBusy(true, id);
-      try { await fn(); } catch (error) { durableStatus = status.textContent = error.message; }
+      try { await fn(); } catch (error) { durableStatus = status.textContent = error.message; onError?.(error.message); }
       finally { setBusy(false); }
     };
   }
@@ -217,7 +217,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       failure = error.message;
     } finally {
       setBusy(false);
-      if (failure) durableStatus = status.textContent = failure;
+      if (failure) { durableStatus = status.textContent = failure; onError?.(failure); }
     }
   };
   action("verification-run", async () => {
@@ -237,6 +237,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       const value = await api("verification-run", {token: reviewed, confirmed: true});
       show(value);
       durableStatus = status.textContent = value.report ? `Test ${value.report.outcome}${value.report.error ? " · " + value.report.error : " · review the measured report."}` : "Test ended.";
+      if (value.report?.outcome === "failed") onError?.(status.textContent);
     } finally {
       await pendingStop;
       if (stopError) durableStatus = status.textContent = stopError + " " + (durableStatus || status.textContent);
@@ -249,6 +250,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     status.textContent = running ? "Stop requested · waiting for the final measured report." : "Stopping the test preview…";
     pendingStop = api("stop").then(() => { stopError = ""; }, error => {
       stopError = status.textContent = error.message;
+      onError?.("Stop requested · " + error.message);
       return false;
     });
     return pendingStop;
