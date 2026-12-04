@@ -20,15 +20,15 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
   function paint() {
     const draftContacts = (draftTrusted && draft()?.contacts) || [];
     const contacts = draftTrusted ? draftContacts : (state.record?.contacts || []);
-    for (let i = 0; i < 4; i++) {
-      const contact = i === 3 ? (draftTrusted ? draft()?.check : state.record?.check) : contacts[i];
-      node("point-" + i).textContent = contact ? "Captured" : "Not captured";
-      node("capture-" + i).disabled = locked || pending || !connected || (i === 3 && (draftContacts.length !== 3 || !draftContacts.every(Boolean)));
-      node("retake-" + i).disabled = locked || pending || !connected || !draftTrusted || !contact;
-    }
     let plane;
     try { if (contacts.length === 3 && contacts.every(Boolean)) plane = fitBenchMap(contacts.map(c => c.point_m)); }
     catch (error) { node("status").textContent = error.message; }
+    for (let i = 0; i < 4; i++) {
+      const contact = i === 3 ? (draftTrusted ? draft()?.check : state.record?.check) : contacts[i];
+      node("point-" + i).textContent = contact ? "Captured" : "Not captured";
+      node("capture-" + i).disabled = locked || pending || !connected || (i === 3 && (!draftTrusted || !plane));
+      node("retake-" + i).disabled = locked || pending || !connected || !draftTrusted || !contact;
+    }
     node("save").disabled = locked || pending || !connected || !draftTrusted || !plane;
     node("cancel").disabled = (!capturePending && (locked || pending)) || !connected;
     node("review").hidden = !state.record || !state.review_required || state.stale;

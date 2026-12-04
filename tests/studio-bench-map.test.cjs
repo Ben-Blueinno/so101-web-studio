@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 
-function fixture(label = 'A') {
+function fixture(label = 'A', fit = () => ({normal:[0,0,1],offset_m:0})) {
   const nodes = new Map(), calls = [], previews = [];
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, {disabled:false, hidden:false, checked:false, value:'', textContent:'', focus(){this.focused=true;}, async click(){if(!this.disabled) await this.onclick?.();}});
@@ -25,7 +25,7 @@ function fixture(label = 'A') {
     if (action === 'bench-map-review') state.review_required = false;
     return structuredClone(state);
   };
-  const context = vm.createContext({BENCH_MAP_MARKER:{id:'gripper-fixed-v1'}, fitBenchMap:()=>({normal:[0,0,1],offset_m:0}), checkBenchMapPoint:(_plane,point)=>point[2]});
+  const context = vm.createContext({BENCH_MAP_MARKER:{id:'gripper-fixed-v1'}, fitBenchMap:fit, checkBenchMapPoint:(_plane,point)=>point[2]});
   vm.runInContext(fs.readFileSync(__dirname+'/../studio-bench-map.js','utf8'), context);
   const ui = context.createBenchMapUI({label,get,api,viewer: estimate => previews.push(estimate),onChange(){}});
   return {get,calls,previews,ui,state,fail(action){failure=action;}};
@@ -196,4 +196,14 @@ test('a settings identity change clears a previously captured draft preview',asy
   assert.equal(f.get('bench-point-0').textContent,'Not captured');
   assert.equal(f.get('bench-save').disabled,true);
   assert.equal(f.previews.at(-1).points.length,0);
+});
+
+
+test('optional check remains disabled when three captured contacts cannot form a plane',async()=>{
+  const f=fixture('A',()=>{throw new Error('Contacts must be at least 50 mm apart.');});
+  f.ui.sync(false,true,{}); await f.ui.open();
+  for(let i=0;i<3;i++){f.get('bench-confirm').checked=true; await f.get('bench-capture-'+i).click();}
+  assert.match(f.get('bench-status').textContent,/50 mm/);
+  assert.equal(f.get('bench-save').disabled,true);
+  assert.equal(f.get('bench-capture-3').disabled,true);
 });
