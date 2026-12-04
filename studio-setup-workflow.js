@@ -17,14 +17,17 @@ function createStudioSetupWorkflow() {
   }
   for (const [label, card] of armCards) {
     const root = document.createElement("div");
-    const [verification, calibration, files] = card.calibration.children;
+    const [verification, ...remaining] = card.calibration.children;
+    const bench = card.benchMap ? remaining.shift() : null;
+    const [calibration, files] = remaining;
     const library = disclosure("Saved calibration files", files);
     const cal = disclosure("New calibration or restore", calibration, library);
     const maintenance = disclosure("Torque, pose and rest", get("component-" + label), get(label + "-reach-open-pose"));
     const tuning = disclosure("Motor tuning and arm profile", card.profile);
     root.append(verification, cal, maintenance, tuning);
+    if (bench) root.append(bench);
     get("setup-arms").append(root);
-    arms.set(label, {label, card, root, verification, library, cal, maintenance, tuning, session:createSetupSession()});
+    arms.set(label, {label, card, root, verification, library, cal, maintenance, tuning, bench, session:createSetupSession()});
   }
   const program = get("program"), deployment = get("deployment");
   get("setup-program").append(program, deployment);
@@ -131,8 +134,12 @@ function createStudioSetupWorkflow() {
   };
   function sync() {
     if (selected === "B" && activeMode !== "dual") selected = "A";
-    const {session, card, root, verification, cal} = arm();
+    const {session, card, root, verification, cal, bench} = arm();
     const stage = session.stage, busy = locked();
+    for (const [label, item] of arms) {
+      const visible = label === selected && stage === "calibrate" && item.session.connected && !get("setup").hidden;
+      item.card.benchMap?.visible(visible);
+    }
     for (const [label, item] of arms) {
       item.root.hidden = label !== selected;
       item.card.profile.hidden = false;
@@ -154,6 +161,7 @@ function createStudioSetupWorkflow() {
     get("setup-arms").hidden = inProgram;
     verification.hidden = !preparing || !session.accepted;
     cal.hidden = !inCal;
+    if (bench) bench.hidden = !inCal || !session.connected;
     cal.inert = Boolean(setupMotion);
     const calBlock = inCal && [...arms.values()].some(item => item.session.connected);
     get("setup-disconnects").hidden = !calBlock;
@@ -199,6 +207,7 @@ function createStudioSetupWorkflow() {
     arm().maintenance.inert = arm().tuning.inert = busy;
     updateDock(setupMotion);
   }
+  for (const [label, item] of arms) if (item.bench) get(label + "-bench-profile").onclick = () => openMaintenance(label, "tuning");
   for (const b of stages) b.onclick = () => visit(b.dataset.setupStage);
   get("setup-arm").onchange = event => {
     const label = event.target.value;

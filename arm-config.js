@@ -35,6 +35,7 @@ function validateArmConfig(input) {
     }));
   }
   if (input.verification !== undefined) result.verification = validateVerificationMetadata(input.verification);
+  if (input.bench_map !== undefined) result.bench_map = validateBenchMap(input.bench_map);
   return result;
 }
 

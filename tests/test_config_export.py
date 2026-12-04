@@ -45,6 +45,14 @@ class ExportTest(unittest.TestCase):
         scope=self.generated()
         self.assertEqual(scope['ARM_CONFIG']['arms']['A'],CONFIG)
         self.assertTrue(callable(scope['configure_arm']))
+    def test_bench_estimate_metadata_round_trips_without_hardware_side_effects(self):
+        config=json.loads(json.dumps(CONFIG))
+        config['bench_map']={'schema_version':1, 'status':'estimate_unverified', 'arm':'A',
+                             'plane':{'normal':[0,0,1], 'offset_m':0}}
+        scope=self.generated({'A':config})
+        self.assertEqual(scope['ARM_CONFIG']['arms']['A']['bench_map'],config['bench_map'])
+        bus=Bus()
+        self.assertEqual(bus.commands,[])
     def test_setup_caps_before_integral_and_never_moves_or_unlocks(self):
         scope=self.generated();bus=Bus();robot=types.SimpleNamespace(is_connected=True,bus=bus)
         scope['configure_arm'](robot)

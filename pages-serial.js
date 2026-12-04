@@ -108,16 +108,19 @@ class ServoSerial {
   async calibrationRegisters(checkpoint) {
     const calibration = {};
     for (const [joint, id] of Object.entries(SERVO_ID)) {
-      if (word(await this.read(id, SERIAL_REG.model, 2)) !== 777) {
+      const model = await this.read(id, SERIAL_REG.model, 2);
+      if (checkpoint) await checkpoint();
+      if (word(model) !== 777) {
         throw new Error(`Servo ${id} is not an STS3215. Check the selected controller.`);
       }
       const range = await this.read(id, SERIAL_REG.limits, 4);
+      if (checkpoint) await checkpoint();
       const config = await this.read(id, SERIAL_REG.offset, 3);
+      if (checkpoint) await checkpoint();
       const range_min = word(range), range_max = word(range, 2);
       const offset = word(config);
       calibration[joint] = {id, mode: config[2], homing_offset: (offset & 2048 ? -1 : 1) * (offset & 2047),
                             range_min, range_max};
-      if (checkpoint) await checkpoint();
     }
     return calibration;
   }

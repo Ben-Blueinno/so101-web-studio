@@ -701,7 +701,9 @@ function downloadPython(source, filename) {
 }
 hook("program-download", async () => {
   const filename = get("program-name").value.replace(/[^\w-]/g, "-") || "my-route";
-  const {configurations} = await api("export-configurations", {mode: activeMode});
+  const result = await exportWithBenchReview(api, "export-configurations", {mode: activeMode}, confirmAction);
+  if (!result) return;
+  const {configurations} = result;
   downloadPython(armConfigSource(code.value, configurations), filename);
 });
 const exportDialog = get("export-dialog");
@@ -721,7 +723,9 @@ get("generate-function").onclick = async () => {
   get("copy-function").disabled = get("download-function").disabled = true;
   exportDialog.showModal();
   try {
-    const {code: generated} = await api("export-lerobot", {source, label: "A", mode: activeMode});
+    const result = await exportWithBenchReview(api, "export-lerobot", {source, label: "A", mode: activeMode}, confirmAction);
+    if (!result) { if (isCurrent()) exportDialog.close(); return; }
+    const {code: generated} = result;
     if (!isCurrent()) return;
     exportCode.value = generated;
     exportFrame.hidden = false;
@@ -776,7 +780,18 @@ get("program-file").onchange = async event => {
     if (/\.json$/i.test(file.name)) text = routeToPython(JSON.parse(text));
     const executable = armConfigExecutableSource(text);
     const configurations = armConfigFromSource(text);
-    if (configurations) await api("config-import", {bundle: {schema_version: 1, arms: configurations}});
+    if (configurations) {
+      const labels = Object.keys(configurations).filter(label => configurations[label].bench_map);
+      const expected_bench_maps = {};
+      if (labels.length) {
+        const settings = await api("settings");
+        for (const label of labels) expected_bench_maps[label] = settings.bench_maps?.[label] ?? null;
+      }
+      const replacements = labels.filter(label => expected_bench_maps[label]);
+      if (replacements.length && !await confirmAction(`Replace the saved tabletop estimates for Arm ${replacements.join(" and Arm ")} with the imported unverified estimates?`, "Replace estimates")) return;
+      await api("config-import", {bundle: {schema_version: 1, arms: configurations},
+        replace: replacements.length > 0, expected_bench_maps});
+    }
     openCode(executable, file.name.replace(/\.(py|json)$/i, ""));
   } catch (error) {
     programStatus.textContent = error.message;
@@ -1235,6 +1250,24 @@ function createArmCards(label, data) {
     navigate(target) {
       setupWorkflow.navigateVerification(label, target);
     }});
+  let benchViewer, benchVisible = false;
+  const benchMap = createBenchMapUI({label, get, api:armApi,
+    viewer(estimate) {
+      if (!benchVisible) return;
+      try {
+        benchViewer ||= createViewer(get("bench-viewer"), SO101_MODEL, null);
+        benchViewer.scene([{label, pose:armSnapshots[label]?.model_pose ?? {}}]);
+        benchViewer.benchEstimate(estimate);
+      } catch (error) { get("bench-status").textContent = error.message; }
+    },
+    onChange(value) { actionPending = value; updateControls(); },
+    onSkip() { document.getElementById("setup-next").click(); },
+  });
+  benchMap.visible = visible => {
+    if (visible === benchVisible) return;
+    benchVisible = visible;
+    if (visible) benchMap.open(); else benchViewer?.benchEstimate(null);
+  };
   const torqueReleaseUI = createTorqueReleaseUI({label,
     buttons: [get("release-torque"), get("verification-release-torque")],
     statuses: [get("torque-release-status"), get("verification-release-status")],
@@ -1267,6 +1300,7 @@ function createArmCards(label, data) {
     for (const id of ["cal-read", "cal-apply", "cal-start", "cal-default", "cal-use", "cal-save", "cal-archive", "profile-save", "profile-remove"]) {
       get(id).disabled = locked || anyConnected || (id === "cal-apply" && !assignedCalibration());
     }
+    benchMap.sync(locked, Boolean(initialized), settings);
     tuningUI.sync(locked, Boolean(initialized));
     verificationUI.sync(locked, Boolean(initialized));
     torqueReleaseUI.sync(locked, Boolean(initialized), initialized);
@@ -1281,7 +1315,7 @@ function createArmCards(label, data) {
     get("servo-settings").textContent = initialized ? "Read from motors" : "Not checked";
     showArmSetup();
   }
-  return {sync, verification:verificationUI, invalidateReviewed: () => verificationUI.invalidatePreparedMovements(), setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),
+  return {sync, benchMap, verification:verificationUI, invalidateReviewed: () => verificationUI.invalidatePreparedMovements(), setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),
     calibration: document.getElementById("arm-calibration-" + armId),
     profile: document.getElementById("arm-settings-" + armId)};
 }

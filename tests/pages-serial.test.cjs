@@ -568,3 +568,11 @@ test('partial or missing current measurements cannot clear an existing range dia
  }
  run.arm.validatePositions(run.expected);assert.equal(run.arm.snapshot().range_fault,null);assert.equal(run.commands.length,0);
 });
+test('calibration checkpoint aborts after each individual register read',async()=>{
+ const ctx=vm.createContext({JOINTS:Object.fromEntries(joints.map(j=>[j,j]))});vm.runInContext(source+'\nthis.Serial=ServoSerial;',ctx);
+ for(let stopAt=1;stopAt<=18;stopAt++){
+  const reads=[];let stopped=false;const bus=Object.create(ctx.Serial.prototype);bus.read=async(id,reg)=>{reads.push([id,reg]);if(reads.length===stopAt)stopped=true;if(reg===3)return [9,3];if(reg===9)return [100,0,160,15];return [0,0,0]};
+  await assert.rejects(ctx.Serial.prototype.calibration.call(bus,()=>{if(stopped)throw Error('stopped')}),/stopped/);
+  assert.equal(reads.length,stopAt);
+ }
+});

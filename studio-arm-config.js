@@ -9,6 +9,16 @@ function downloadArmJSON(value, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+async function exportWithBenchReview(api, action, data, confirm) {
+  try { return await api(action, data); }
+  catch (error) {
+    if (error.code !== "STALE_BENCH_MAPS" || !error.bench_maps || !Object.keys(error.bench_maps).length) throw error;
+    const labels = Object.keys(error.bench_maps).sort();
+    if (!await confirm(`The saved tabletop estimate for Arm ${labels.join(" and Arm ")} does not match the current setup. Export without ${labels.length === 1 ? "this estimate" : "these estimates"}? The saved data stays in this browser.`, "Export without estimate")) return null;
+    return api(action, {...data, omit_bench_maps:error.bench_maps});
+  }
+}
+
 function createArmTuningUI({label, get, api, onSettings, setBusy}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
   let draft, measured, dirty = false;
@@ -102,9 +112,22 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
     status.textContent = "Written and read back · EEPROM locked. Save also keeps an exportable browser copy.";
   });
   action("config-export", async () => {
-    const result = await api("export-configurations");
-    const configuration = dirty ? collect() : result.configurations[label] ?? measured;
+    const result = await exportWithBenchReview(api, "export-configurations", {label}, confirmAction);
+    if (!result) return;
+    const saved = result.configurations[label];
+    const configuration = dirty ? collect() : saved ?? measured;
     if (!configuration) throw new Error("Read and save motor tuning before exporting this arm.");
+    if (dirty) delete configuration.bench_map;
+    if (dirty && saved?.bench_map) {
+      const settings = await api("settings"), map = saved.bench_map, profile = settings.profiles?.[label];
+      configuration.directions ??= copy(saved.directions);
+      const matching = profile?.id === map.profile_id && map.arm === label && SERIAL_JOINTS.every(j =>
+        ["id","drive_mode","homing_offset","range_min","range_max"].every(k => configuration.calibration[j][k] === map.identity.calibration[j][k]) &&
+        configuration.directions?.[j] === map.identity.directions[j] &&
+        (profile[j] ?? "") === map.identity.direction_configured?.[j]);
+      if (!matching) throw new Error("The saved tabletop estimate does not match this configuration or profile. Review it before exporting.");
+      configuration.bench_map = copy(map);
+    }
     downloadArmJSON({schema_version: 1, arms: {[label]: validateArmConfig(configuration)}}, `so101-arm-${label.toLowerCase()}-config.json`);
     status.textContent = "Configuration exported · hardware unchanged.";
   });
@@ -119,7 +142,13 @@ function createArmTuningUI({label, get, api, onSettings, setBusy}) {
       const bundle = JSON.parse(await file.text());
       const configurations = validateArmBundle(bundle);
       if (!configurations[label] || Object.keys(configurations).length !== 1) throw new Error(`Choose a configuration for arm ${label} only.`);
-      const result = await api("config-import", {bundle});
+      let replace = false, expected_bench_map;
+      if (configurations[label].bench_map) expected_bench_map = (await api("settings")).bench_maps?.[label] ?? null;
+      if (expected_bench_map) {
+        if (!await confirmAction(`Replace Arm ${label}’s saved tabletop estimate with the imported unverified estimate?`, "Replace estimate")) return;
+        replace = true;
+      }
+      const result = await api("config-import", {bundle, replace, expected_bench_map});
       dirty = false;
       draft = copy(configurations[label]);
       onSettings(result);
