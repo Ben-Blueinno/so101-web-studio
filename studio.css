@@ -169,6 +169,15 @@ summary { cursor: pointer; }
 .fields input { min-width: 0; }
 .status { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--accent); }
 .status:empty { display: none; }
+.studio-error-notice {
+  position: fixed; z-index: 20; inset: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) auto auto;
+  display: flex; align-items: start; gap: 12px; width: min(420px, calc(100vw - 24px)); max-height: 45dvh; overflow: auto;
+  padding: 12px 12px 12px 16px; border: 1px solid var(--stop); border-radius: 12px;
+  background: var(--panel); box-shadow: 0 8px 28px rgb(0 0 0 / .28);
+}
+.studio-error-notice[hidden] { display: none; }
+.studio-error-notice p { color: var(--ink); margin: 0; overflow-wrap: anywhere; flex: 1; }
+.studio-error-notice button { min-width: 44px; padding: 4px; }
 #active-motor { font-weight: 650; color: var(--gold); }
 #active-motor[data-mode="physical"] { color: var(--live); }
 #replay { margin-top: 24px; border-top: 1px solid var(--edge); padding-top: 18px; }

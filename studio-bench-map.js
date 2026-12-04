@@ -1,7 +1,7 @@
 "use strict";
 
 // This controller only calls bench-map actions. The estimate is never sent to motion APIs.
-function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
+function createBenchMapUI({label, get, api, viewer, onChange, onSkip, onError}) {
   let connected = false, locked = false, pending = false, capturePending = false, opened = false, failed = false, draftTrusted = false, generation = 0;
   let state = {draft:null, record:null, stale:false, review_required:false}, settingsKey;
   const node = name => get("bench-" + name);
@@ -22,7 +22,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
     const contacts = draftTrusted ? draftContacts : (state.record?.contacts || []);
     let plane;
     try { if (contacts.length === 3 && contacts.every(Boolean)) plane = fitBenchMap(contacts.map(c => c.point_m)); }
-    catch (error) { node("status").textContent = error.message; }
+    catch (error) { if (!failed) node("status").textContent = error.message; }
     for (let i = 0; i < 4; i++) {
       const contact = i === 3 ? (draftTrusted ? draft()?.check : state.record?.check) : contacts[i];
       node("point-" + i).textContent = contact ? "Captured" : "Not captured";
@@ -58,9 +58,14 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
         : action === "save" ? "Estimated bench saved for preview only. Model alignment is unverified."
         : action === "cancel" ? "Draft cancelled. The saved estimate is unchanged."
         : "Estimated bench — model alignment unverified.";
+      if (action === "capture" && draft()?.contacts?.length === 3 && draft().contacts.every(Boolean)) {
+        try { fitBenchMap(draft().contacts.map(contact => contact.point_m)); }
+        catch (error) { onError?.(error.message); }
+      }
     } catch (error) {
       if (revision === generation) {
         failed = true; node("status").textContent = error.message;
+        if (action !== "status") onError?.(error.message);
         viewer(null);
       }
     } finally {
@@ -69,7 +74,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
   }
   for (let i = 0; i < 4; i++) {
     node("capture-" + i).onclick = async () => {
-      if (!node("confirm").checked) { node("status").textContent = "Confirm that the marked point is touching the surface before each capture."; node("confirm").focus(); return; }
+      if (!node("confirm").checked) { node("status").textContent = "Confirm that the marked point is touching the surface before each capture."; onError?.(node("status").textContent); node("confirm").focus(); return; }
       node("confirm").checked = false;
       opened = true;
       await run("capture", {index:i, contact_confirmed:true, mount_label:node("mount").value.trim()});
@@ -87,7 +92,7 @@ function createBenchMapUI({label, get, api, viewer, onChange, onSkip}) {
     try {
       state = await api("bench-map-cancel", {label});
       node("status").textContent = "Draft cancelled. The saved estimate is unchanged.";
-    } catch (error) { node("status").textContent = error.message; }
+    } catch (error) { node("status").textContent = error.message; onError?.(error.message); }
     finally { opened = false; pending = false; onChange?.(false); viewer(null); paint(); }
   };
   node("skip").onclick = async () => { await node("cancel").onclick(); onSkip?.(); };

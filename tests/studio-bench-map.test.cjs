@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function fixture(label = 'A', fit = () => ({normal:[0,0,1],offset_m:0})) {
-  const nodes = new Map(), calls = [], previews = [];
+  const nodes = new Map(), calls = [], previews = [], errors = [];
   const get = id => {
     if (!nodes.has(id)) nodes.set(id, {disabled:false, hidden:false, checked:false, value:'', textContent:'', focus(){this.focused=true;}, async click(){if(!this.disabled) await this.onclick?.();}});
     return nodes.get(id);
@@ -27,9 +27,32 @@ function fixture(label = 'A', fit = () => ({normal:[0,0,1],offset_m:0})) {
   };
   const context = vm.createContext({BENCH_MAP_MARKER:{id:'gripper-fixed-v1'}, fitBenchMap:fit, checkBenchMapPoint:(_plane,point)=>point[2]});
   vm.runInContext(fs.readFileSync(__dirname+'/../studio-bench-map.js','utf8'), context);
-  const ui = context.createBenchMapUI({label,get,api,viewer: estimate => previews.push(estimate),onChange(){}});
-  return {get,calls,previews,ui,state,fail(action){failure=action;}};
+  const ui = context.createBenchMapUI({label,get,api,viewer: estimate => previews.push(estimate),onChange(){},onError:message=>errors.push(message)});
+  return {get,calls,previews,errors,ui,state,fail(action){failure=action;}};
 }
+
+test('capture failures notify with the error while preserving inline status', async () => {
+  const f=fixture(); f.ui.sync(false,true,{}); await f.ui.open();
+  await f.get('bench-capture-0').click();
+  assert.match(f.errors.at(-1), /confirm/i);
+  assert.equal(f.errors.at(-1),f.get('bench-status').textContent);
+  f.fail('bench-map-capture'); f.get('bench-confirm').checked=true; await f.get('bench-capture-0').click();
+  assert.equal(f.errors.at(-1),'Storage unavailable');
+  assert.equal(f.get('bench-status').textContent,'Storage unavailable');
+  assert.equal(f.get('bench-point-0').textContent,'Not captured');
+});
+
+test('invalid contact geometry notifies once; successful capture and repaint do not notify', async () => {
+  const f=fixture('A',()=>{throw new Error('Contacts must be at least 50 mm apart.');});
+  f.ui.sync(false,true,{}); await f.ui.open();
+  for(let i=0;i<2;i++){f.get('bench-confirm').checked=true; await f.get('bench-capture-'+i).click();}
+  assert.equal(f.errors.length,0);
+  f.get('bench-confirm').checked=true; await f.get('bench-capture-2').click();
+  assert.deepEqual(f.errors,['Contacts must be at least 50 mm apart.']);
+  f.ui.sync(false,true,{});
+  assert.equal(f.errors.length,1);
+  assert.equal(f.get('bench-save').disabled,true);
+});
 
 test('capture requires deliberate contact confirmation and only invokes mapping actions', async () => {
   const f=fixture(); f.ui.sync(false,true,{}); await f.ui.open();

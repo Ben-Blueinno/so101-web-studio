@@ -19,6 +19,13 @@ let previewFollowers = [];
 let deploymentIssue = "";
 let routeStopped = false;
 let pythonEditor;
+const errorNotice = get("studio-error-notice");
+const errorMessage = get("studio-error-message");
+function showStudioError(message) {
+  errorNotice.hidden = false;
+  errorMessage.textContent = message;
+}
+get("studio-error-dismiss").onclick = () => { errorNotice.hidden = true; errorMessage.textContent = ""; };
 const modeSelector = get("robot-mode");
 const taskStages = new Map([...document.querySelectorAll("[data-task-stage]")].map(stage => [
   stage.dataset.taskStage, stage,
@@ -1252,6 +1259,7 @@ function createArmCards(label, data) {
     }});
   let benchViewer, benchVisible = false;
   const benchMap = createBenchMapUI({label, get, api:armApi,
+    onError(message) { showStudioError(`Arm ${label} · Tabletop mapping: ${message}`); },
     viewer(estimate) {
       if (!benchVisible) return;
       try {
