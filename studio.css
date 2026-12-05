@@ -95,7 +95,7 @@ summary { cursor: pointer; }
   background: var(--surface);
 }
 .workspace-tabs [role="tab"] {
-  flex: 1 0 auto;
+  flex: 0 1 auto;
   min-width: 0;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -107,6 +107,7 @@ summary { cursor: pointer; }
 .workspace-tabs [aria-selected="true"] { background: var(--panel); border-color: var(--edge); color: var(--ink); }
 .workspace-tabs [role="tab"]:focus-visible { outline-offset: -3px; }
 .workspace-tools { justify-content: flex-end; margin-bottom: 12px; }
+.workspace-tabs #tab-roadmap { margin-inline-start: auto; }
 #connection, #mode-status { margin: 0; font-size: .875rem; }
 .studio-header-status { display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end; gap: 6px 12px; margin-inline-start: auto; }
 #mode-status { padding: 3px 9px; border-radius: 8px; background: var(--selection); color: var(--accent); font-weight: 650; }
@@ -284,7 +285,8 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
   main { padding: 20px 16px 40px; }
   .grid, .start-layout, #program, #program.has-codebook { grid-template-columns: minmax(0, 1fr); }
   #program { grid-template-areas: "editor" "preview"; }
-  #program.has-codebook { grid-template-areas: "editor" "preview" "codebook"; }
+  #program.has-codebook { grid-template-areas: "codebook"; }
+  #program.has-codebook > :is(#program-editor,#simulation-side-panel) { display:none; }
   .workspace-tabs { margin-top: 12px; }
   .studio-footer-inner { padding-inline: 16px; }
   .studio-footer ul { flex-basis: 100%; margin-inline-start: 0; }
@@ -557,12 +559,15 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 .midpoint-joints [data-reached="false"] { border-color: #e4ad4f; }
 .midpoint-joints [data-reached="true"] { border-color: #42b99a; }
 
-.setup-mode { display:flex; gap:.8rem 1.5rem; flex-wrap:wrap; align-items:end; margin-bottom:1rem; }
+.setup-mode { display:flex; gap:.6rem 1rem; flex-wrap:wrap; align-items:center; margin-bottom:.8rem; }
 .setup-mode label { display:block; color:var(--muted); font-size:.82rem; margin-bottom:.25rem; }
 .setup-mode .mode-picker { margin:0; }
 .setup-mode #mode-message:empty { display:none; }
-.setup-stages { display:flex; flex-wrap:wrap; gap:.4rem; margin-bottom:1.2rem; }
-.setup-stages button { display:flex; align-items:center; gap:.45rem; color:var(--muted); }
+.setup-arm-picker { display:flex; align-items:center; gap:3px; padding:3px; border:1px solid var(--edge); border-radius:10px; }
+.setup-arm-picker button { border-color:transparent; min-height:36px; background:transparent; }
+.setup-arm-picker [aria-pressed="true"] { background:var(--selection); color:var(--ink); }
+.setup-stages { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:.3rem; margin-bottom:1rem; }
+.setup-stages button { display:flex; align-items:center; justify-content:center; gap:.45rem; color:var(--muted); padding-inline:.35rem; }
 .setup-stages button span { font-variant-numeric:tabular-nums; }
 .setup-stages button[aria-current="step"] { background:var(--selection); color:var(--ink); border-color:var(--accent); }
 .setup-step { min-width:0; }
@@ -570,7 +575,9 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 .setup-actions { margin:.75rem 0 1rem; }
 #setup-diagnosis { color:var(--gold); white-space:pre-line; }
 .setup-disclosure { border-top:1px solid var(--edge); padding:.7rem 0; }
-.setup-disclosure > summary { cursor:pointer; min-height:36px; padding:.25rem 0; }
+.setup-disclosure > summary { cursor:pointer; min-height:44px; padding:.6rem 0; }
+.setup-disclosure .disclosure-state { float:right; color:var(--muted); font-size:.82rem; margin-inline-start:1rem; }
+#setup-disconnects { padding-block:.6rem; }
 #setup .verification-card { margin-bottom:1rem; }
 #setup .verification-card > .rail, #setup .verification-steps, #setup .verification-main-actions,
 #setup .verification-advanced:has(.verification-links), #setup [data-component-action="connect"],
@@ -590,17 +597,24 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 #setup-dock-status { margin:0; font-size:.82rem; max-height:8dvh; overflow:auto; overflow-wrap:anywhere; }
 body.setup-moving main { padding-bottom:calc(30dvh + 5rem); }
 @media(max-width:760px) {
-  .setup-stages { display:grid; grid-template-columns:repeat(auto-fit,minmax(6.5rem,1fr)); }
-  .setup-stages button { justify-content:center; font-size:.9rem; }
+  .setup-stages button { flex-direction:column; gap:.15rem; font-size:.78rem; line-height:1.3; min-height:54px; }
+  .setup-stages button span { font-size:.7rem; }
   #setup-dock { left:8px; right:8px; bottom:max(4px, env(safe-area-inset-bottom)); width:auto; }
 }
 
-.bench-map { margin-block: 1rem; }
+.bench-map { margin-block: .4rem; }
+.bench-map summary small { color:var(--muted); font-weight:400; margin-inline-start:.4rem; }
+.bench-content { padding-block:.25rem .75rem; }
 .bench-map p { max-width: 75ch; }
+.bench-limit { color:var(--muted); font-size:.85rem; }
+.bench-instructions { margin-block:.65rem; }
+.bench-instructions summary { color:var(--accent); cursor:pointer; min-height:44px; padding-block:.6rem; }
+.bench-secondary { margin-block:1rem .5rem; }
 .bench-map label { display: block; margin-block: .75rem; }
 .bench-map .bench-confirm { display: flex; gap: .5rem; align-items: flex-start; }
 .bench-map .bench-confirm input { flex: 0 0 auto; margin-top: .25rem; }
 .bench-viewer { display: block; width: 100%; max-width: 640px; height: auto; aspect-ratio: 8 / 5; border-radius: .5rem; }
-.bench-points { padding-left: 1.5rem; }
-.bench-points li { margin-block: .7rem; }
-.bench-points .actions { margin-top: .35rem; flex-wrap: wrap; }
+.bench-points { padding:0; list-style:none; }
+.bench-points li { display:flex; align-items:center; justify-content:space-between; gap:.5rem 1rem; flex-wrap:wrap; margin-block:.45rem; padding:.5rem 0; border-bottom:1px solid var(--edge); }
+.bench-points strong { display:block; color:var(--muted); font-size:.8rem; font-weight:400; }
+.bench-points .actions { flex-wrap:wrap; }

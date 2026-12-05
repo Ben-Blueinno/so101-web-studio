@@ -49,7 +49,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
     row.append(actual);
     get("tuning-body").append(row);
   }
-  for (const [id, name] of [["tuning-read", "Read motor tuning"], ["tuning-save", "Save motor tuning in browser"], ["tuning-apply", "Review and apply motor tuning"]]) {
+  for (const [id, name] of [["tuning-read", "Read motor tuning"], ["tuning-use-usb", "Use USB settings as draft"], ["tuning-save", "Save motor tuning in browser"], ["tuning-apply", "Review and apply motor tuning"]]) {
     get(id).setAttribute("aria-label", `Arm ${label} · ${name}`);
     get(id).title = name;
   }
@@ -85,6 +85,44 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
     if (!dirty) populate();
     status.textContent = dirty ? "Hardware refreshed · edited draft retained." : "Hardware read · no settings changed. Save keeps a browser copy.";
     onSettings(result);
+  });
+  action("tuning-use-usb", async () => {
+    const result = await api("config-read"), actual = result.configuration;
+    const configuration = validateArmConfig({schema_version: actual.schema_version, robot_model: actual.robot_model,
+      calibration: actual.calibration, motors: actual.motors});
+    const profile = result.profiles?.[label];
+    if (profile && SERIAL_JOINTS.every(joint => ["1", "-1"].includes(profile[joint]))) {
+      configuration.directions = Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, Number(profile[joint])]));
+    }
+    const changes = [];
+    for (const joint of SERIAL_JOINTS) {
+      if (draft) {
+        const calibration = Object.keys(configuration.calibration[joint]).filter(key => draft.calibration[joint][key] !== configuration.calibration[joint][key]);
+        if (calibration.length) changes.push(`${JOINTS[joint]} calibration: ${calibration.map(key => `${key.replaceAll("_", " ")}: ${draft.calibration[joint][key]} → ${configuration.calibration[joint][key]}`).join(", ")}`);
+        if (draft.directions?.[joint] !== configuration.directions?.[joint]) changes.push(`${JOINTS[joint]} profile direction: ${draft.directions?.[joint] ?? "not set"} → ${configuration.directions?.[joint] ?? "not set"}`);
+      }
+      const motors = fields.flatMap(field => {
+        const input = inputs.get(joint + "." + field), cap = field.endsWith("cap"), divisor = cap ? 10 : 1;
+        const before = input.value && input.validity.valid ? Number(input.value) : undefined;
+        const after = configuration.motors[joint][field] / divisor;
+        return before === after ? [] : [`${field.replaceAll("_", " ")}: ${before ?? "empty or invalid"} → ${after}${cap ? "%" : ""}`];
+      });
+      if (motors.length) changes.push(`${JOINTS[joint]} tuning: ${motors.join(", ")}`);
+    }
+    const detail = changes.length ? changes.join("\n") : "Calibration and tuning already match the current draft.";
+    const warning = dirty ? "Your unsaved draft edits will be replaced.\n\n" : "";
+    const message = `Arm ${label} · Use current USB settings as the browser draft?\n\n${warning}${detail}\n\nSaved pose, test and tabletop evidence are not copied into this draft. The saved browser configuration stays unchanged until you Save. No servo settings will be written.`;
+    if (!await confirmAction(message, "Use USB settings as draft")) {
+      onSettings(result);
+      status.textContent = "USB read · current draft retained.";
+      return;
+    }
+    draft = copy(configuration);
+    measured = copy(actual);
+    dirty = true;
+    populate();
+    onSettings(result);
+    status.textContent = "USB settings loaded as an unsaved draft. Save in browser before exporting. Hardware unchanged.";
   });
   action("tuning-save", async () => {
     const configuration = collect();
@@ -175,6 +213,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
     },
     sync(locked, connected) {
       get("tuning-read").disabled = locked || !connected;
+      get("tuning-use-usb").disabled = locked || !connected;
       get("tuning-apply").disabled = locked || !connected || !draft;
       get("tuning-save").disabled = locked || !draft;
       get("config-import").disabled = locked || connected;
