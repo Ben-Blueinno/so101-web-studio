@@ -15,8 +15,60 @@ function fixture() {
  const api=async(action,data)=>{calls.push([action,data]);if(action==='export-configurations' && staleExport && !data?.omit_bench_maps)throw staleExport;if(action==='config-apply')actual=JSON.parse(JSON.stringify(data.configuration));if(action==='config-save')saved=JSON.parse(JSON.stringify(data.configuration));return {configuration:actual,configurations:{A:{...saved,...(benchMap?{bench_map:benchMap}:{})}},measured_configs:{A:actual},profiles:{A:profile},bench_maps:{...(benchMap?{A:benchMap}:{})}};};
  ui=context.createUI({label:'A',get,api,onSettings:r=>ui.update(r),setBusy(){},onError:message=>errors.push(message)});
  ui.update({configurations:{A:saved},measured_configs:{A:actual}});
- return {ui,get,fields,calls,context,errors,setBenchMap:v=>benchMap=v,setStaleExport:v=>staleExport=v};
+ return {ui,get,fields,calls,context,errors,setActual:v=>actual=v,saved:()=>saved,setBenchMap:v=>benchMap=v,setStaleExport:v=>staleExport=v};
 }
+test('using USB settings as a draft requires review and preserves saved settings until Save',async()=>{
+ const f=fixture(),actual=config();actual.calibration.elbow_flex.homing_offset=10;actual.motors.elbow_flex.p=24;f.setActual(actual);
+ let review;f.context.confirmAction=async(message)=>{review=message;return true;};
+ await f.get('tuning-use-usb').onclick();
+ assert.match(review,/elbow_flex.*homing offset.*0.*10/is);assert.match(review,/elbow_flex.*p.*16.*24/is);
+ assert.equal(Number(f.fields.get('Arm A elbow_flex p').value),24);
+ assert.equal(f.saved().calibration.elbow_flex.homing_offset,0);
+ assert.deepEqual(f.calls.map(([action])=>action),['config-read']);
+ assert.match(f.get('tuning-status').textContent,/save.*browser/i);
+ f.ui.update({configurations:{A:f.saved()}});
+ await f.get('tuning-save').onclick();
+ assert.equal(f.saved().calibration.elbow_flex.homing_offset,10);
+ assert.equal(f.saved().motors.elbow_flex.p,24);
+ assert.equal(f.calls.some(([action])=>action==='config-apply'),false);
+});
+test('cancelling USB draft replacement retains unsaved edits and metadata',async()=>{
+ const f=fixture(),field=f.fields.get('Arm A elbow_flex p');field.value='32';field.oninput();
+ let review;f.context.confirmAction=async(message)=>{review=message;return false;};
+ await f.get('tuning-use-usb').onclick();
+ assert.match(review,/unsaved/i);assert.equal(Number(field.value),32);assert.equal(f.saved().motors.elbow_flex.p,16);
+ assert.deepEqual(f.calls.map(([action])=>action),['config-read']);
+ await f.get('tuning-save').onclick();assert.equal(f.saved().motors.elbow_flex.p,32);
+});
+test('USB draft replacement drops obsolete pose, test and map evidence and uses current profile directions',async()=>{
+ const f=fixture(),old=config();old.directions=Object.fromEntries(joints.map(j=>[j,-1]));old.rest_raw=Object.fromEntries(joints.map(j=>[j,2000]));old.verification={name:'old'};old.bench_map={status:'estimate_unverified'};
+ f.ui.update({configurations:{A:old}});
+ const actual=config();actual.calibration.elbow_flex.homing_offset=10;f.setActual(actual);
+ let review;f.context.confirmAction=async(message)=>{review=message;return true;};await f.get('tuning-use-usb').onclick();
+ assert.match(review,/direction/i);await f.get('tuning-save').onclick();
+ const saved=f.saved();assert.equal(saved.rest_raw,undefined);assert.equal(saved.verification,undefined);assert.equal(saved.bench_map,undefined);
+ assert.equal(saved.directions.elbow_flex,1);assert.equal(saved.calibration.elbow_flex.homing_offset,10);
+});
+test('USB draft action is disabled while locked or disconnected',()=>{
+ const f=fixture();f.ui.sync(false,false);assert.equal(f.get('tuning-use-usb').disabled,true);
+ f.ui.sync(true,true);assert.equal(f.get('tuning-use-usb').disabled,true);
+ f.ui.sync(false,true);assert.equal(f.get('tuning-use-usb').disabled,false);
+});
+test('saved USB draft exports the current calibration with matching tabletop evidence',async()=>{
+ const f=fixture(),actual=config(),directions=Object.fromEntries(joints.map(j=>[j,1]));actual.calibration.elbow_flex.homing_offset=10;f.setActual(actual);
+ f.setBenchMap({arm:'A',profile_id:'arm-a',status:'estimate_unverified',identity:{calibration:actual.calibration,directions,direction_configured:Object.fromEntries(joints.map(j=>[j,'1']))}});
+ await f.get('tuning-use-usb').onclick();await f.get('tuning-save').onclick();
+ let exported;f.context.downloadArmJSON=value=>exported=value;await f.get('config-export').onclick();
+ assert.equal(exported.arms.A.calibration.elbow_flex.homing_offset,10);
+ assert.equal(exported.arms.A.bench_map.profile_id,'arm-a');
+ assert.equal(f.calls.some(([action])=>action==='config-apply'),false);
+});
+test('USB draft replacement can recover an invalid unsaved numeric edit without applying it',async()=>{
+ const f=fixture(),field=f.fields.get('Arm A elbow_flex p');field.value='';field.oninput();
+ let review;f.context.confirmAction=async(message)=>{review=message;return true;};await f.get('tuning-use-usb').onclick();
+ assert.match(review,/empty or invalid/i);assert.equal(Number(field.value),16);
+ assert.deepEqual(f.calls.map(([action])=>action),['config-read']);
+});
 test('invalid tuning and configuration imports notify with their inline errors',async()=>{const f=fixture(),input=f.fields.get('Arm A elbow_flex p');input.value='';await f.get('tuning-save').onclick();assert.match(f.errors.at(-1),/valid/i);assert.equal(f.errors.at(-1),f.get('tuning-status').textContent);await f.get('config-file').onchange({target:{files:[{size:16100001}],value:'input'}});assert.match(f.errors.at(-1),/too large/i);});
 test('edited values remain after apply and are saved as the applied draft',async()=>{
  const f=fixture();const input=f.fields.get('Arm A elbow_flex i');input.value='1';input.oninput();

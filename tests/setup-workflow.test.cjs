@@ -64,7 +64,9 @@ test("the primary step action follows reviewed preparation and test state", () =
 test("Studio mounts the five stages with the existing editor, review and measured movement controls", () => {
   const html = fs.readFileSync(__dirname + "/../index.html","utf8");
   assert.deepEqual([...html.matchAll(/data-setup-stage="([^"]+)"/g)].map(m=>m[1]), ["connect","calibrate","prepare","test","program"]);
-  assert.match(html, /<label for="setup-arm">/);
+  assert.match(html, /data-setup-arm="A"/);
+  assert.match(html, /data-setup-arm="B"/);
+  assert.doesNotMatch(html, /<select id="setup-arm"/);
   assert.match(html, /id="setup-dock-stop"/);
   const adapter = fs.readFileSync(__dirname + "/../studio-setup-workflow.js","utf8");
   assert.match(adapter, /get\("program"\)/);

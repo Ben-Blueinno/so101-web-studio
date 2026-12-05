@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 
-function workspace() {
+function workspace({bench = false} = {}) {
   const nodes = new Map();
   function element() {
     return {
@@ -36,29 +36,48 @@ function workspace() {
     const node = element(); node.dataset.setupStage = stage; return node;
   });
   const disconnects = ["A","B"].map(label => { const node = element(); node.dataset.disconnectArm=label; return node; });
+  const armButtons = ["A","B"].map(label => { const node = element(); node.dataset.setupArm=label; return node; });
   const cards = new Map(), calls=[];
   const views = {};
   for (const label of ["A","B"]) {
     const calibration = element(), verification = element();
-    verification.append(get(label+"-verification-viewer")); calibration.append(verification,element(),element());
+    verification.append(get(label+"-verification-viewer")); calibration.append(verification,...(bench ? [get(label+"-bench-card")] : []),element(),element());
     verification.append(get(label+"-open-pose-status"));
     views[label] = {next:"reach"};
     cards.set(label,{profile:element(),calibration,controls:element(),
       invalidateReviewed(){ calls.push(["invalidate",label]); },
-      verification:{setPrepareVisible(value){views[label].alignment=value;},state:()=>views[label], renderRest:(arm,joints,live)=>calls.push(["rest",label,arm,joints,live])}});
+      verification:{setPrepareVisible(value){views[label].alignment=value;},state:()=>views[label], renderRest:(arm,joints,live)=>calls.push(["rest",label,arm,joints,live])},
+      ...(bench ? {benchMap:{visible(value){calls.push(["bench-visible",label,value]);}}} : {})});
     for (const id of ["connect-usb","cal-start","verification-next","verification-run","disconnect","verification-stop"])
       get(label+"-"+id).onclick = () => calls.push([id,label]);
   }
   const ctx = vm.createContext({get, document:{createElement:element,createComment:element,body:element(),
-    querySelectorAll:selector => selector === "[data-setup-stage]" ? stages : disconnects},
+    querySelectorAll:selector => selector === "[data-setup-stage]" ? stages : selector === "[data-setup-arm]" ? armButtons : disconnects},
     armCards:cards, armSnapshots:{}, settings:{profiles:{A:{id:"A"},B:{id:"B"}}}, activeMode:"dual", pythonEditor:undefined,
     setupMotion:undefined, moving:false, calibrating:false, actionPending:false, compiling:false, simulating:false,currentStep:undefined});
   for (const f of ["setup-workflow.js","studio-setup-workflow.js"])
     vm.runInContext(fs.readFileSync(__dirname+"/../"+f,"utf8"),ctx);
   const ui = ctx.createStudioSetupWorkflow();
   ui.observe();ui.sync();
-  return {ui,ctx,get,stages,cards,views,calls,disconnects};
+  return {ui,ctx,get,stages,cards,views,calls,disconnects,armButtons};
 }
+
+test('optional tabletop stays closed and inactive until opened on the selected arm',()=>{
+  const f=workspace({bench:true});f.ctx.armSnapshots.A={};f.ui.observe();f.ui.sync();
+  assert.notEqual(f.get('A-bench-card').open,true);
+  assert.deepEqual(f.calls.filter(c=>c[0]==='bench-visible').at(-2),['bench-visible','A',false]);
+  f.get('A-bench-card').open=true;f.get('A-bench-card').ontoggle();
+  assert.ok(f.calls.some(c=>c[0]==='bench-visible'&&c[1]==='A'&&c[2]===true));
+  f.ui.visit('prepare');assert.deepEqual(f.calls.filter(c=>c[0]==='bench-visible').at(-2),['bench-visible','A',false]);
+  assert.doesNotMatch(f.get('setup-help').textContent,/passed.*connection/i);
+});
+
+test('follower buttons preserve independent setup stages without a native selector',()=>{
+  const f=workspace();f.ui.visit('program','A');f.armButtons[1].click();
+  assert.equal(f.ui.selected(),'B');assert.equal(f.get('setup-title').textContent,'Connect · Arm B');
+  f.armButtons[0].click();assert.equal(f.get('setup-title').textContent,'Program');
+  f.ctx.setupMotion={kind:'test',label:'A'};f.ui.sync();assert.ok(f.armButtons.every(b=>b.disabled));
+});
 
 test("uses the existing handlers through Connect, Calibrate, Prepare, Test and Program", () => {
   const f = workspace(), next=f.get("setup-next"), editor = f.get("program");

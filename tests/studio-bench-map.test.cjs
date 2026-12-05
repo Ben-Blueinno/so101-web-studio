@@ -42,6 +42,62 @@ test('capture failures notify with the error while preserving inline status', as
   assert.equal(f.get('bench-point-0').textContent,'Not captured');
 });
 
+test('saved map shows reconnect review without showing new capture or save controls',async()=>{
+ const f=fixture();f.state.record={contacts:[{point_m:[0,0,0]},{point_m:[.1,0,0]},{point_m:[0,.1,0]}]};f.state.review_required=true;
+ f.ui.sync(false,true,{profiles:{A:{id:'bench-a'}}});await f.ui.open();
+ assert.equal(f.get('bench-capture-controls').hidden,true);
+ assert.equal(f.get('bench-review-controls').hidden,false);
+ assert.equal(f.get('bench-save-controls').hidden,true);
+ assert.equal(f.get('bench-profile-required').hidden,true);
+ assert.match(f.get('bench-summary').textContent,/review/i);
+ await f.get('bench-new').click();
+ assert.equal(f.get('bench-capture-controls').hidden,false);
+ assert.equal(f.get('bench-review-controls').hidden,true);
+ assert.equal(f.get('bench-capture-0').hidden,false);
+ assert.equal(f.get('bench-point-0').textContent,'Not captured');
+ assert.equal(f.state.record.contacts.length,3,'starting a new draft preserves saved map');
+ f.get('bench-confirm').checked=true;await f.get('bench-capture-0').click();
+ assert.equal(f.get('bench-capture-1').hidden,false);
+ await f.get('bench-cancel').click();
+ assert.equal(f.get('bench-capture-controls').hidden,true);
+ assert.equal(f.get('bench-point-0').textContent,'Captured');
+});
+
+test('only the next missing point is offered, with retakes for captured draft points',async()=>{
+ const f=fixture();f.ui.sync(false,true,{});await f.ui.open();
+ assert.equal(f.get('bench-capture-0').hidden,false);assert.equal(f.get('bench-capture-1').hidden,true);
+ assert.equal(f.get('bench-retake-0').hidden,true);
+ f.get('bench-confirm').checked=true;await f.get('bench-capture-0').click();
+ assert.equal(f.get('bench-capture-0').hidden,true);assert.equal(f.get('bench-retake-0').hidden,false);
+ assert.equal(f.get('bench-capture-1').hidden,false);assert.match(f.get('bench-summary').textContent,/1 of 3/i);
+});
+
+test('disconnecting a new-map draft restores saved-map review on reconnect',async()=>{
+ const f=fixture();f.state.record={contacts:[{point_m:[0,0,0]},{point_m:[.1,0,0]},{point_m:[0,.1,0]}]};
+ f.ui.sync(false,true,{});await f.ui.open();await f.get('bench-new').click();
+ f.ui.sync(false,false,{});f.state.review_required=true;f.ui.sync(false,true,{});await f.ui.open();
+ assert.equal(f.get('bench-capture-controls').hidden,true);assert.equal(f.get('bench-review-controls').hidden,false);
+});
+
+test('successful cancel clears an earlier capture-error summary',async()=>{
+ const f=fixture();f.ui.sync(false,true,{});await f.ui.open();await f.get('bench-capture-0').click();
+ assert.equal(f.get('bench-summary').textContent,'Needs attention');
+ await f.get('bench-cancel').click();assert.equal(f.get('bench-summary').textContent,'Not mapped');
+});
+
+test('capture, retake, save, review and cancel retain focus on their next visible control',async()=>{
+ const f=fixture();f.ui.sync(false,true,{});await f.ui.open();
+ f.get('bench-confirm').checked=true;await f.get('bench-capture-0').click();assert.equal(f.get('bench-confirm').focused,true);
+ for(const i of [1,2]){f.get('bench-confirm').checked=true;await f.get('bench-capture-'+i).click();}
+ assert.equal(f.get('bench-save-confirm').focused,true);
+ await f.get('bench-retake-1').click();assert.equal(f.get('bench-confirm').focused,true);
+ f.get('bench-confirm').checked=true;await f.get('bench-capture-1').click();
+ f.get('bench-save-confirm').checked=true;await f.get('bench-save').click();assert.equal(f.get('bench-toggle').focused,true);
+ f.state.review_required=true;await f.ui.open();f.get('bench-toggle').focused=false;
+ f.get('bench-review-confirm').checked=true;await f.get('bench-review').click();assert.equal(f.get('bench-toggle').focused,true);
+ f.get('bench-toggle').focused=false;await f.get('bench-new').click();await f.get('bench-cancel').click();assert.equal(f.get('bench-toggle').focused,true);
+});
+
 test('invalid contact geometry notifies once; successful capture and repaint do not notify', async () => {
   const f=fixture('A',()=>{throw new Error('Contacts must be at least 50 mm apart.');});
   f.ui.sync(false,true,{}); await f.ui.open();

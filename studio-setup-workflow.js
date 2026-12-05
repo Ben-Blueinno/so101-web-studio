@@ -5,6 +5,7 @@ function createStudioSetupWorkflow() {
   const arms = new Map();
   const stages = [...document.querySelectorAll("[data-setup-stage]")];
   const disconnects = [...document.querySelectorAll("[data-disconnect-arm]")];
+  const armButtons = [...document.querySelectorAll("[data-setup-arm]")];
   const title = get("setup-title"), primary = get("setup-next");
   const setText = (node, text) => { if (node.textContent !== text) node.textContent = text; };
 
@@ -28,6 +29,8 @@ function createStudioSetupWorkflow() {
     if (bench) root.append(bench);
     get("setup-arms").append(root);
     arms.set(label, {label, card, root, verification, library, cal, maintenance, tuning, bench, session:createSetupSession()});
+    if (bench) bench.ontoggle = () => sync();
+    cal.ontoggle = () => sync();
   }
   const program = get("program"), deployment = get("deployment");
   get("setup-program").append(program, deployment);
@@ -137,7 +140,7 @@ function createStudioSetupWorkflow() {
     const {session, card, root, verification, cal, bench} = arm();
     const stage = session.stage, busy = locked();
     for (const [label, item] of arms) {
-      const visible = label === selected && stage === "calibrate" && item.session.connected && !get("setup").hidden;
+      const visible = Boolean(label === selected && stage === "calibrate" && item.session.connected && item.bench?.open && !get("setup").hidden);
       item.card.benchMap?.visible(visible);
     }
     for (const [label, item] of arms) {
@@ -148,6 +151,10 @@ function createStudioSetupWorkflow() {
     get("setup-arm").value = selected;
     get("setup-arm").disabled = busy;
     get("setup-arm-picker").hidden = activeMode !== "dual";
+    for (const button of armButtons) {
+      button.disabled = busy;
+      button.setAttribute("aria-pressed", String(button.dataset.setupArm === selected));
+    }
     root.dataset.stage = stage;
     for (const button of stages) {
       button.disabled = busy;
@@ -165,19 +172,20 @@ function createStudioSetupWorkflow() {
     cal.inert = Boolean(setupMotion);
     const calBlock = inCal && [...arms.values()].some(item => item.session.connected);
     get("setup-disconnects").hidden = !calBlock;
+    if (inCal && get("setup-disconnects").parentElement !== cal) cal.append(get("setup-disconnects"));
     for (const button of disconnects) {
       button.hidden = !arms.get(button.dataset.disconnectArm).session.connected;
       button.disabled = busy;
     }
     const connectedArms = [...arms.values()].filter(item=>item.session.connected).map(item=>item.label).join(" and ");
     const help = {
-      connect:"Choose this follower’s USB controller to read all six motors.",
-      calibrate:session.connected ? "The six motors passed the connection checks. Use their current calibration to continue."
+      connect:session.connected ? "USB is connected. Review this arm’s calibration to continue." : "Choose this follower’s USB controller to read all six motors.",
+      calibrate:session.connected ? "This arm’s current calibration is available. Review it before preparing movement."
         : session.reconnect ? "Calibration is ready. Reconnect to check the motor settings."
         : calBlock ? "Support and disconnect " + connectedArms + " before starting calibration."
         : "Use this arm’s saved calibration or capture its midpoint and range.",
-      prepare:"Review the measured starting pose and the full path. Save the reached pose when holding is verified.",
-      test:"Select the joints to check. Review their movements and the returns to saved rest.",
+      prepare:!session.connected ? "Connect this arm before preparing movement." : !session.accepted ? "Review this arm’s calibration before preparing movement." : "Review the starting pose and path. Save rest after holding is verified.",
+      test:!session.connected ? "Connect this arm before checking its joints." : !session.accepted ? "Review this arm’s calibration before checking its joints." : !["name","preview"].includes(state.next) ? "Prepare this arm and save a verified rest pose before checking its joints." : "Select joints, preview their movements, then run the checked route.",
       program:"Simulate your Python route, then prepare deployment to review the physical targets.",
     };
     const heading = stage.charAt(0).toUpperCase() + stage.slice(1);
@@ -199,7 +207,7 @@ function createStudioSetupWorkflow() {
     get("setup-reconnect").disabled = busy || control("connect-usb").disabled;
     get("setup-files").hidden = !inCal || calibrating;
     get("setup-files").disabled = busy;
-    get("setup-restore").hidden = !inCal || !settings?.profiles[selected]?.calibration_file || calibrating;
+    get("setup-restore").hidden = !inCal || session.connected || !settings?.profiles[selected]?.calibration_file || calibrating;
     get("setup-restore").disabled = busy || control("cal-apply").disabled;
     get("setup-retest").hidden = stage !== "test" || next.action !== "program";
     get("setup-retest").disabled = busy;
@@ -209,6 +217,10 @@ function createStudioSetupWorkflow() {
   }
   for (const [label, item] of arms) if (item.bench) get(label + "-bench-profile").onclick = () => openMaintenance(label, "tuning");
   for (const b of stages) b.onclick = () => visit(b.dataset.setupStage);
+  for (const button of armButtons) button.onclick = () => {
+    const label = button.dataset.setupArm;
+    visit(arms.get(label).session.stage, label);
+  };
   get("setup-arm").onchange = event => {
     const label = event.target.value;
     visit(arms.get(label).session.stage, label);

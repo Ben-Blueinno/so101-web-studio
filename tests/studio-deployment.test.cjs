@@ -10,6 +10,7 @@ const html = fs.readFileSync(path.join(__dirname, '../index.html'), 'utf8');
 function studio(overrides = {}) {
   const nodes = new Map();
   const calls = [];
+  const errors = [];
   const handlers = {};
   const help = {};
   const context = vm.createContext({
@@ -23,6 +24,7 @@ function studio(overrides = {}) {
     returningToRest: false, compiling: false, simulating: false, calibrating: false,
     pythonEditor: undefined, animation: 0, deploymentStatus: {},
     updateComponentCards() {}, drawPose() {},
+    showStudioError: message => errors.push(message),
     hook: (id, callback) => { handlers[id] = callback; },
     selectView: view => calls.push(['view', view]),
     api: async (action, data) => { calls.push([action, data]); return {plan_id: 'plan'}; },
@@ -33,7 +35,7 @@ function studio(overrides = {}) {
   const reset = source.slice(source.indexOf('function resetPreview('), source.indexOf('const codeLines'));
   const deploy = source.slice(source.indexOf('hook("deploy",'), source.indexOf('hook("move",'));
   vm.runInContext(controls + reset + deploy, context);
-  return {context, nodes, help, calls, prepare: handlers.deploy};
+  return {context, nodes, help, calls, errors, prepare: handlers.deploy};
 }
 
 test('deployment handoff is beside Play and absent from the deployment panel', () => {
@@ -138,12 +140,13 @@ for (const [stopped, reason] of [[true,'Deployment stopped.'], [false,'Bench reg
     let reject;
     const s=studio({previewId:'accepted',api:()=>new Promise((_,r)=>{reject=r;})});
     const pending=s.prepare(); s.context.setupMotion.stopped=stopped;
-    reject(new Error(reason)); await pending.catch(()=>{});
+    reject(new Error(reason)); await pending;
     s.context.updateControls();
     assert.equal(s.context.previewId,undefined);
     assert.equal(s.nodes.get('deploy').disabled,true);
     assert.ok(s.context.deploymentStatus.textContent.includes(reason));
     assert.match(s.context.deploymentStatus.textContent,/simulat/i);
+    assert.deepEqual(s.errors, stopped ? [] : [s.context.deploymentIssue]);
   });
 }
 
