@@ -40,7 +40,7 @@ After USB connection, **Servo settings** summarizes a read-only motor health che
 
 **Load recommended values into draft** (sliders icon in Motor tuning) changes only the draft: start and active caps 100% on the five arm joints, P 32 on shoulder lift and elbow flex. The gripper keeps its caps and the other gains stay unchanged. Save and **Review and apply** remain the only steps that write servo settings, with the arm supported and torques off.
 
-When a joint does not reach its target, the failure message adds a likely cause from the last drive feedback before the stop: drive at the output cap or at full output, supply below 6.8 V, a motor fault, or a gravity-loaded joint that settled a few degrees short. The arrival tolerance itself is unchanged.
+When a joint does not reach its target, the failure message adds a likely cause from the last drive feedback before the stop: drive at the output cap or at full output, supply below 6.0 V under load (normal jumper-wire holding voltage is ~6.2–6.5 V), a motor fault, or a gravity-loaded joint that settled a few degrees short. The arrival tolerance itself is unchanged.
 
 ## USB direct-target controller
 
