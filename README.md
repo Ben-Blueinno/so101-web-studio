@@ -34,6 +34,14 @@ The fitted plane is a **preview-only**, model-relative estimate. It does not ver
 
 The packed geometry and joint frames are adapted from the [SO-101 ROS 2 project](https://github.com/adoodevv/so101_ros2/tree/3fb5182614b8e672ab8784b2a10b50656f976c9c). The browser model quantizes the mesh coordinates and removes degenerate or duplicate triangles. See the [geometry licenses](LICENSE-so101-ros2.txt) and [mesh license](LICENSE-meshes.txt).
 
+## Motor health and recommended tuning
+
+After USB connection, **Servo settings** summarizes a read-only motor health check, and **Motor tuning** lists each finding. It flags arm-joint output caps below 70% (shoulder lift and elbow flex can stall short of their targets under gravity), P below 32 on those two joints, motor faults, motors at 55°C or hotter, and a supply below 6.8 V while the arm is idle. A measured trial found a 30% shoulder-lift cap stopped a 25° lift 11.6° short; 100% with P 32 settled 2.3° short ([trial notes](docs/reviews/2026-12-16-motor-strength-trial.md)).
+
+**Load recommended values into draft** (sliders icon in Motor tuning) changes only the draft: start and active caps 100% on the five arm joints, P 32 on shoulder lift and elbow flex. The gripper keeps its caps and the other gains stay unchanged. Save and **Review and apply** remain the only steps that write servo settings, with the arm supported and torques off.
+
+When a joint does not reach its target, the failure message adds a likely cause from the last drive feedback before the stop: drive at the output cap or at full output, supply below 6.8 V, a motor fault, or a gravity-loaded joint that settled a few degrees short. The arrival tolerance itself is unchanged.
+
 ## USB direct-target controller
 
 Each reviewed route step sends the complete target positions once in one

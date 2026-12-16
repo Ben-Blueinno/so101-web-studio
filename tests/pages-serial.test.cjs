@@ -29,6 +29,7 @@ function controller(options = {}) {
     },
   });
   require("./bench-usb-harness.cjs").loadBench(context,{matched:true,packetFeedback:true});
+  if (options.motorHealth) vm.runInContext(fs.readFileSync(path.join(__dirname, '../motor-health.js'), 'utf8'), context);
   vm.runInContext(source + '\nthis.Controller = BrowserFollower;', context);
   const bus = {
     async positions() {
@@ -575,4 +576,39 @@ test('calibration checkpoint aborts after each individual register read',async()
   await assert.rejects(ctx.Serial.prototype.calibration.call(bus,()=>{if(stopped)throw Error('stopped')}),/stopped/);
   assert.equal(reads.length,stopAt);
  }
+});
+
+test('a stall at the output cap names the cap in the failure', async () => {
+  const run = controller({targets: {elbow_flex: 2020}, motorHealth: true,
+    onSample({pose}) {
+      pose.elbow_flex = 2000;
+      run.arm.bus.feedback = {elbow_flex: {drive_pct: 25, current_mA: 300, voltage: 7.2, temperature: 30, status: 0}};
+    },
+  });
+  run.arm.motorConfig = {motors: {elbow_flex: {p: 32, i: 1, d: 32, power_on_cap: 250, active_cap: 250}}};
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected),
+    /elbow_flex did not reach the target\. Likely cause: its drive is at the 25% output cap \(raise it in Motor tuning\)\. Review the live pose/);
+});
+
+test('gravity droop without cap, sag or fault is explained as droop', async () => {
+  const run = controller({targets: {elbow_flex: 2020}, motorHealth: true,
+    onSample({pose}) {
+      pose.elbow_flex = 2000;
+      run.arm.bus.feedback = {elbow_flex: {drive_pct: 35, current_mA: 450, voltage: 7.2, temperature: 30, status: 0}};
+    },
+  });
+  run.arm.motorConfig = {motors: {elbow_flex: {p: 24, i: 1, d: 32, power_on_cap: 1000, active_cap: 1000}}};
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected),
+    /Likely cause: it settled 1\.8° short, typical of holding against gravity \(P 24; 32 reduces this\)\./);
+});
+
+test('without the health module the failure message is unchanged', async () => {
+  const run = controller({targets: {elbow_flex: 2020},
+    onSample({pose}) { pose.elbow_flex = 2000; },
+  });
+  await assert.rejects(run.arm.moveTogether(run.targets, run.expected), error => {
+    assert.match(error.message, /^elbow_flex did not reach the target\. Review the live pose/);
+    assert.doesNotMatch(error.message, /Likely cause/);
+    return true;
+  });
 });

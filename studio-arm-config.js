@@ -21,7 +21,7 @@ async function exportWithBenchReview(api, action, data, confirm) {
 
 function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
-  let draft, measured, dirty = false;
+  let draft, measured, dirty = false, healthKey;
   const copy = value => value ? JSON.parse(JSON.stringify(value)) : undefined;
   const fields = ["p", "i", "d", "power_on_cap", "active_cap"];
   for (const joint of SERIAL_JOINTS) {
@@ -49,7 +49,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
     row.append(actual);
     get("tuning-body").append(row);
   }
-  for (const [id, name] of [["tuning-read", "Read motor tuning"], ["tuning-use-usb", "Use USB settings as draft"], ["tuning-save", "Save motor tuning in browser"], ["tuning-apply", "Review and apply motor tuning"]]) {
+  for (const [id, name] of [["tuning-read", "Read motor tuning"], ["tuning-recommend", "Load recommended values into draft"], ["tuning-use-usb", "Use USB settings as draft"], ["tuning-save", "Save motor tuning in browser"], ["tuning-apply", "Review and apply motor tuning"]]) {
     get(id).setAttribute("aria-label", `Arm ${label} · ${name}`);
     get(id).title = name;
   }
@@ -85,6 +85,15 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
     if (!dirty) populate();
     status.textContent = dirty ? "Hardware refreshed · edited draft retained." : "Hardware read · no settings changed. Save keeps a browser copy.";
     onSettings(result);
+  });
+  action("tuning-recommend", async () => {
+    // Draft-only: Save and the reviewed Apply flow remain the only writers.
+    const {configuration, changes} = recommendedMotorTuning(collect());
+    if (!changes.length) { status.textContent = "The draft already uses the recommended values. Hardware unchanged."; return; }
+    draft = copy(validateArmConfig(configuration));
+    dirty = true;
+    populate();
+    status.textContent = `Recommended values loaded into the draft:\n${changes.join("\n")}\nHardware unchanged. Save in browser, then Review and apply with the arm supported and torque off.`;
   });
   action("tuning-use-usb", async () => {
     const result = await api("config-read"), actual = result.configuration;
@@ -211,9 +220,24 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
         hardware.get(joint).textContent = m ? `${m.p}/${m.i}/${m.d} · ${m.power_on_cap / 10}/${m.active_cap / 10}%` : "Not read";
       }
     },
+    showHealth(findings) {
+      // Called on every control refresh; re-render only when findings change.
+      const key = findings.map(finding => finding.level + ":" + finding.message).join("\n");
+      if (key === healthKey) return;
+      healthKey = key;
+      const list = get("tuning-health");
+      list.replaceChildren(...findings.map(finding => {
+        const item = document.createElement("li");
+        item.dataset.level = finding.level;
+        item.textContent = (finding.level === "warning" ? "Warning: " : "Note: ") + finding.message;
+        return item;
+      }));
+      list.hidden = !findings.length;
+    },
     sync(locked, connected) {
       get("tuning-read").disabled = locked || !connected;
       get("tuning-use-usb").disabled = locked || !connected;
+      get("tuning-recommend").disabled = locked || !draft || typeof recommendedMotorTuning !== "function";
       get("tuning-apply").disabled = locked || !connected || !draft;
       get("tuning-save").disabled = locked || !draft;
       get("config-import").disabled = locked || connected;

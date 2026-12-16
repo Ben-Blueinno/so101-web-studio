@@ -11,6 +11,7 @@ const programLibrary = get("program-library");
 let render, initialized, currentStep, previewId;
 let armSnapshots = {}, simulatedPoses = {}, missingFollowers = [];
 let animation = 0, settings, moving = false, calibrating = false, actionPending = false;
+const servoSummaries = {};
 let compiling = false;
 let simulating = false;
 let returningToRest = false;
@@ -914,7 +915,7 @@ function updateComponentCards() {
     const card = get("component-" + label);
     card.hidden = !labels.includes(label);
     get("component-title-" + label).textContent = activeMode === "dual" ? (label === "A" ? "Right arm · A" : "Left arm · B") : "Arm A";
-    get("component-servo-" + label).textContent = "Servo settings · " + (armSnapshots[label] ? "Read from motors" : "Not checked");
+    get("component-servo-" + label).textContent = "Servo settings · " + (armSnapshots[label] ? servoSummaries[label] ?? "Read from motors" : "Not checked");
     const file = settings?.profiles[label]?.calibration_file;
     get("component-calibration-" + label).textContent = "Calibration file · " + (file ? file.split(/[/\\]/).at(-1) : "None selected");
     card.dataset.connected = Boolean(armSnapshots[label]);
@@ -1354,7 +1355,13 @@ function createArmCards(label, data) {
     get("pose-sample").textContent = initialized ? Object.entries(initialized.pose).map(([key, value]) =>
       JOINTS[key.replace(".pos", "")] + " " + value.toFixed(2) + (key === "gripper.pos" ? "%" : "°")).join("\n") : "";
     get("component-controls-close").disabled = locked;
-    get("servo-settings").textContent = initialized ? "Read from motors" : "Not checked";
+    // Idle feedback only: supply sag during motion is explained on failures instead.
+    const measuredConfig = settings?.measured_configs?.[armId];
+    const health = initialized && measuredConfig && typeof assessMotorHealth === "function"
+      ? assessMotorHealth(measuredConfig, moving || initialized.moving ? {} : initialized.feedback, {now: performance.now()}) : [];
+    tuningUI.showHealth?.(health);
+    servoSummaries[label] = initialized ? (measuredConfig && typeof summarizeMotorHealth === "function" ? summarizeMotorHealth(health) : "Read from motors") : "Not checked";
+    get("servo-settings").textContent = servoSummaries[label];
     showArmSetup();
   }
   return {sync, benchMap, verification:verificationUI, invalidateReviewed: () => verificationUI.invalidatePreparedMovements(), setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),

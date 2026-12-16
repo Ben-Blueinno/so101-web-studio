@@ -595,7 +595,9 @@ class BrowserFollower {
             feedback.voltage >= 7 && feedback.voltage <= 8 && feedback.temperature < 50;
           if ((now - axis.lastProgress >= 3000 && !boundedSettling) || now - start >= timeout) {
             if (recovery && !progressing) throw new Error(joint + ": recovery made no measured separating progress.");
-            throw new Error(`${JOINTS[joint]} did not reach the target. Review the live pose before trying again.`);
+            const hint = typeof explainMotionStop === "function" ? explainMotionStop({joint, errorUnits: error * axis.scale,
+              summary: this.motionSummary[joint], motor: this.motorConfig?.motors?.[joint]}) : "";
+            throw new Error(`${JOINTS[joint]} did not reach the target.${hint ? " " + hint : ""} Review the live pose before trying again.`);
           }
         }
         if (arrived) {
