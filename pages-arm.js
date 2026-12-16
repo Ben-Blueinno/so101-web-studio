@@ -732,6 +732,8 @@ const hostedArm = (() => {
       measuredConfigs[label] = await readArmConfig(bus);
       const arm = new BrowserFollower(bus, label, calibration, directions, await bus.positions());
       arm.benchConfig = arm.bench.configIdentity(measuredConfigs[label]);
+      // Read by failure explanations; always the latest measured settings.
+      Object.defineProperty(arm, "motorConfig", {get: () => measuredConfigs[label]});
       arm.validatePositions(arm.current);
       const rest = stored.rests[restKey(arm)];
       if (rest) {

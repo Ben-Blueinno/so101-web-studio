@@ -480,6 +480,10 @@ dialog::backdrop { background: rgb(5 8 15 / .62); backdrop-filter: blur(3px); }
 
 .motor-tuning { margin-top: 1.2rem; border-top: 1px solid var(--control-edge); padding-top: 1rem; }
 .motor-tuning h3 { margin: 0; font-size: 1rem; }
+.motor-health { margin: .5rem 0; padding-left: 1.1rem; font-size: .85rem; }
+.motor-health li { margin: .2rem 0; }
+.motor-health li[data-level="warning"] { color: var(--stop); }
+.motor-health li[data-level="info"] { color: var(--muted); }
 .tuning-scroll { overflow-x: auto; }
 .tuning-table { width: 100%; border-collapse: collapse; font-size: .8rem; }
 .tuning-table caption { text-align: left; color: var(--muted); padding: .4rem 0; }
