@@ -47,7 +47,7 @@ test("feedback faults, heat and supply sag are reported once per cause", () => {
   const findings = assessMotorHealth({motors: {}}, feedback);
   assert.deepEqual([...findings.map(f => f.code)].sort(), ["FAULT", "HOT", "LOW_VOLTAGE"]);
   assert.match(findings.find(f => f.code === "FAULT").message, /overload/);
-  assert.match(findings.find(f => f.code === "LOW_VOLTAGE").message, /6\.5 V while idle.*jumper wires.*5 A/);
+  assert.match(findings.find(f => f.code === "LOW_VOLTAGE").message, /6\.5 V while idle.*power connections.*5 A/);
   assert.equal(summarizeMotorHealth(findings), "Read from motors · 3 warnings · see Motor tuning");
 });
 
@@ -87,9 +87,17 @@ test("explains full output, faults and supply sag; empty when nothing is known",
   const {explainMotionStop} = load();
   assert.match(explainMotionStop({joint: "wrist_flex", errorUnits: 9, summary: summary({drive_pct: 100, voltage: 7.2}), motor: full}), /full output/);
   assert.match(explainMotionStop({joint: "wrist_flex", errorUnits: 9, summary: summary({drive_pct: 40, voltage: 7.2}, {faults: 0b100000}), motor: full}), /overload fault/);
-  assert.match(explainMotionStop({joint: "wrist_flex", errorUnits: 9, summary: summary({drive_pct: 40, voltage: 6.2}), motor: full}), /sagged to 6\.2 V/);
+  assert.match(explainMotionStop({joint: "wrist_flex", errorUnits: 9, summary: summary({drive_pct: 40, voltage: 5.7}), motor: full}), /sagged to 5\.7 V under load.*power connections.*5 A/);
+  assert.equal(explainMotionStop({joint: "wrist_flex", errorUnits: 9, summary: summary({drive_pct: 40, voltage: 6.2}), motor: full}), "");
   assert.equal(explainMotionStop({joint: "wrist_flex", errorUnits: 9, summary: summary({drive_pct: 40, voltage: 7.2}), motor: full}), "");
   assert.equal(explainMotionStop({joint: "wrist_flex", errorUnits: 9}), "");
+});
+
+test("measured jumper-wire gravity stop explains droop without false supply nag", () => {
+  const {explainMotionStop} = load();
+  const text = explainMotionStop({joint: "shoulder_lift", errorUnits: 2.3,
+    summary: summary({drive_pct: 35, voltage: 6.3}), motor: full});
+  assert.equal(text, "Likely cause: it settled 2.3° short, typical of holding against gravity.");
 });
 
 test("stale feedback is ignored and unknown status bits are reported raw", () => {

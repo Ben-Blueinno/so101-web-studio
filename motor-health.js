@@ -1,15 +1,17 @@
 "use strict";
 
 // Plain-language motor health checks for STS3215 7.4 V followers.
-// Thresholds come from a measured SO-101 trial (2026-12-16): a 30% output cap
+// Thresholds come from measured SO-101 trials (2026-12-16): a 30% output cap
 // on shoulder lift stalled a 25° lift 11.6° short; 100% cap with P 32 settled
-// 2.3–3° short against gravity; thin supply wiring sagged 7.4 V to ~6.2 V at 1 A.
+// 2.3–3° short against gravity; keeping jumper supply wiring reads 7.3–7.5 V
+// idle and ~6.2–6.5 V at 0.4–0.5 A holding current.
 // Read-only: nothing here writes to servos.
 const MOTOR_HEALTH = Object.freeze({
   gravityJoints: Object.freeze(["shoulder_lift", "elbow_flex"]),
   recommendedP: 32,
   lowCapPercent: 70,
   lowVoltage: 6.8,
+  loadLowVoltage: 6.0,
   hotCelsius: 55,
   capMarginPercent: 2,
   fullDrivePercent: 98,
@@ -63,7 +65,7 @@ function assessMotorHealth(config, feedback = {}, {now} = {}) {
   if (packets.length) {
     const lowest = Math.min(...packets.map(([, packet]) => packet.voltage));
     if (lowest < MOTOR_HEALTH.lowVoltage) findings.push({level: "warning", joint: null, code: "LOW_VOLTAGE",
-      message: `Motor supply reads ${lowest.toFixed(1)} V while idle. Check the supply setting, use thick power wires (not jumper wires) and set its current limit to at least 5 A.`});
+      message: `Motor supply reads ${lowest.toFixed(1)} V while idle. Check the supply setting, power connections, and that the current limit is at least 5 A.`});
   }
   return findings;
 }
@@ -91,8 +93,8 @@ function explainMotionStop({joint, errorUnits, summary, motor}) {
       causes.push("the motor is at full output (blocked, or too weak for this load)");
     }
   }
-  if (Number.isFinite(last.voltage) && last.voltage < MOTOR_HEALTH.lowVoltage) {
-    causes.push(`the supply sagged to ${last.voltage.toFixed(1)} V (use thick power wires and a current limit of at least 5 A)`);
+  if (Number.isFinite(last.voltage) && last.voltage < MOTOR_HEALTH.loadLowVoltage) {
+    causes.push(`the supply sagged to ${last.voltage.toFixed(1)} V under load (check power connections and that the supply current limit is at least 5 A)`);
   }
   if (!causes.length && MOTOR_HEALTH.gravityJoints.includes(joint) &&
       Number.isFinite(errorUnits) && errorUnits <= MOTOR_HEALTH.droopUnits) {
