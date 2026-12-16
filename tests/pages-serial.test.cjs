@@ -612,3 +612,22 @@ test('without the health module the failure message is unchanged', async () => {
     return true;
   });
 });
+
+test('holdAfterFailure still writes clamped emergency hold goals when a stop-resting or active joint reads 1 tick below range_min', async () => {
+  let issued = false;
+  const run = controller({
+    targets: {elbow_flex: 2040},
+    onWrite({register}) { if (register === 42) issued = true; },
+    onSample({pose}) {
+      if (!issued) return;
+      pose.shoulder_pan = 999;
+      pose.elbow_flex = 999;
+    },
+  });
+  await assert.rejects(
+    run.arm.moveTogether(run.targets, run.expected),
+    error => /shoulder_pan|range/i.test(error.message) && !/Could not hold/.test(error.message)
+  );
+  assert.deepEqual(run.commands.at(-1).values, {elbow_flex: 1000});
+  assert.equal(run.arm.snapshot().motion_failure.abort_hold_raw.elbow_flex, 999);
+});

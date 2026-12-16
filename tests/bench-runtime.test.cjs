@@ -719,3 +719,78 @@ for (const retainedHold of [true,false]) test("consecutive reaches isolate count
     assert.deepEqual(structuredClone(failure.stationary_preload),{status:"sent",targets_raw:start});
   }
 });
+
+test("benchGroupBounds permits inward grouped moves from closed jaw and zero roll while rejecting outward stops", async () => {
+  const start = {...home, wrist_roll: 0, gripper: fixture.calibration.gripper.range_min};
+  const f = setup(start);
+  await f.connect();
+  Object.assign(f.ctx, {start, targets: {wrist_roll: 20, gripper: start.gripper + 22}});
+  const ok = vm.runInContext(`(() => {
+    const k = createBenchRuntime(new BrowserFollower(bus, 'A', ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, start));
+    const scale = j => j === 'gripper' ? 100 / (${fixture.calibration.gripper.range_max} - ${fixture.calibration.gripper.range_min}) : 360 / 4095;
+    return k.checkEdge(start, targets);
+  })()`, f.ctx);
+  assert.equal(ok.valid, true);
+  assert.ok(ok.minimum_m >= .010);
+  const outwardStart = {...home, wrist_roll: 10, gripper: fixture.calibration.gripper.range_min + 12};
+  Object.assign(f.ctx, {outwardStart, outwardTargets: {wrist_roll: 0, gripper: fixture.calibration.gripper.range_min + 5}});
+  assert.throws(() => vm.runInContext(`(() => {
+    const k = createBenchRuntime(new BrowserFollower(bus, 'A', ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, outwardStart));
+    k.checkEdge(outwardStart, outwardTargets);
+  })()`, f.ctx), /corridor outside raw calibration/i);
+});
+
+test("checkEdge returns no_write on settled lift_away readback near a calibrated stop before corridor rejection", () => {
+  const start = {...fixture.poses.reported_bench_contact};
+  const f = setup(start);
+  const cal = structuredClone(fixture.calibration);
+  cal.elbow_flex.range_max = start.elbow_flex + 2;
+  const expected = {...start, elbow_flex: start.elbow_flex + 1};
+  const fresh = {...start, elbow_flex: start.elbow_flex - 4};
+  const step = Object.freeze({joint: "elbow_flex", raw_target: start.elbow_flex - 3, expected_raw: expected, kind: "lift_away", max_fresh_units: 1});
+  Object.assign(f.ctx, {cal, dirs: fixture.directions, expected, fresh, step});
+  const result = vm.runInContext(`(() => {
+    const b = createBenchRuntime(new BrowserFollower(bus, 'A', cal, dirs, expected));
+    return b.checkEdge(fresh, {elbow_flex: step.raw_target}, step);
+  })()`, f.ctx);
+  assert.deepEqual(structuredClone(result), {no_write: true});
+});
+
+for (const persistent of [false, true]) {
+  test("holdCurrentPose " + (persistent ? "never latches tuningUnsafe on repeated pre-torque stop jitter" : "re-preloads once after 1-tick inward jitter near a stop"), async () => {
+    const start = {...home, shoulder_lift: fixture.calibration.shoulder_lift.range_min};
+    let goalWrites = 0, prewriteReads = 0;
+    const f = setup(start, {
+      write(reg, values) {
+        if (reg === 42 && Object.keys(values).length === 6) goalWrites++;
+      },
+      sample(pose) {
+        if (!goalWrites) return;
+        prewriteReads++;
+        if (goalWrites === 1 && prewriteReads === 1) pose.shoulder_lift = start.shoulder_lift + 1;
+        if (persistent && goalWrites === 2) pose.shoulder_lift = start.shoulder_lift + 2;
+      },
+    });
+    await f.connect();
+    const p = await f.request("open-pose-prepare");
+    assert.equal(p.plan.outcome, "checked", p.plan.reason);
+    const result = await f.run(p);
+    assert.equal(goalWrites, 2, "only one retry re-preload should happen");
+    if (persistent) {
+      assert.equal(result.report.outcome, "failed");
+      assert.match(result.report.error, /corridor outside raw calibration/i);
+      assert.equal(f.writes.some(w => w.reg === 40), false, "torque must never be enabled after failed prewrite");
+      assert.equal(result.arm.hold_unverified, false);
+      assert.equal(result.arm.torque_state, "off");
+      assert.equal(result.arm.torque_released, true);
+      const next = await f.request("open-pose-prepare");
+      assert.equal(next.plan.outcome, "checked");
+    } else {
+      assert.equal(result.report.outcome, "completed", result.report.error);
+      assert.equal(result.arm.holding, true);
+      assert.equal(result.arm.hold_unverified, false);
+      const again = await f.request("hold-pose", {confirmed: true});
+      assert.equal(again.holding, true);
+    }
+  });
+}

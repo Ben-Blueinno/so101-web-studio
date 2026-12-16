@@ -56,15 +56,19 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
   }
   function modelLimitDiagnostics(prepared) {
     const reasons = prepared.bench?.reasons ?? [];
+    const [gripLo, gripHi] = SO101_ROUTE_SETTINGS.gripperAngles;
+    const jawRange = SO101_ROUTE_SETTINGS.benchJawAngles ?? SO101_ROUTE_SETTINGS.gripperAngles;
     return Object.entries(SO101_ROUTE_SETTINGS.limits).flatMap(([joint, limits]) => {
       const reason = joint + " outside registered model limits";
       const angle = prepared.model_poses?.[0]?.[joint], tracking = prepared.registration?.tracking_rad?.[joint];
       if (!reasons.includes(reason) || !prepared.plan.reason?.includes(reason) ||
           !Number.isFinite(angle) || !Number.isFinite(tracking) || tracking < 0) return [];
       const gripper = joint === "gripper";
-      const uncertainty = gripper ? tracking * 100 / (SO101_ROUTE_SETTINGS.gripperAngles[1] - SO101_ROUTE_SETTINGS.gripperAngles[0])
+      const reportedLimits = gripper ? jawRange.map(rad => (rad - gripLo) * 100 / (gripHi - gripLo))
+        : (SO101_ROUTE_SETTINGS.benchLimits?.[joint] ?? limits);
+      const uncertainty = gripper ? tracking * 100 / (gripHi - gripLo)
         : tracking * 180 / Math.PI;
-      return [{joint, projected_angle:angle, limits:[...limits], uncertainty, unit:gripper ? "%" : "°"}];
+      return [{joint, projected_angle:angle, limits:[...reportedLimits], uncertainty, unit:gripper ? "%" : "°"}];
     });
   }
   function showRecord(prepared, report, bench) {

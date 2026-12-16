@@ -2,11 +2,33 @@
 
 // Pure preview/planning API. Registration approval and feedback are enforced by
 // the caller before any physical command. No controller is constructed here.
-function defaultBenchRegistration(model, settings) {
+function defaultBenchRegistration(model, settings, calibration, directions) {
   const [lo, hi] = settings.gripperAngles;
+  const jawLimits = settings.benchJawAngles ?? settings.gripperAngles;
+  const tracking = .5 * Math.PI / 180;
+  let jawAt2047 = (lo + hi) / 2;
+  let jawSource = "urdf_midpoint";
+  const grip = calibration?.gripper;
+  const sign = directions?.gripper;
+  if (grip && Number.isInteger(grip.range_min) && Number.isInteger(grip.range_max) &&
+      grip.range_min >= 0 && grip.range_max <= 4095 && grip.range_min < grip.range_max &&
+      grip.range_min <= 2047 && grip.range_max >= 2047 && (sign === 1 || sign === -1)) {
+    const closedTick = sign === -1 ? grip.range_max : grip.range_min;
+    const spanRad = (grip.range_max - grip.range_min) * BENCH_TICK_RAD;
+    const anchored = lo + sign * (2047 - closedTick) * BENCH_TICK_RAD;
+    const openAngle = lo + spanRad;
+    const halfUnit = .5 * spanRad / 100;
+    if (anchored >= jawLimits[0] && anchored <= jawLimits[1] &&
+        openAngle + halfUnit + tracking <= jawLimits[1]) {
+      jawAt2047 = anchored;
+      jawSource = "calibrated_closed_stop";
+    } else {
+      jawSource = "urdf_midpoint_fallback";
+    }
+  }
   return {status: "unverified", mounting: "standard_fixed_tabletop", mount_error_m: .002,
-    jaw_at_2047_rad: (lo + hi) / 2, jaw_rad_per_motor_rad: 1,
-    tracking_rad: Object.fromEntries(model.joints.map(([j]) => [j, .5 * Math.PI / 180])),
+    jaw_at_2047_rad: jawAt2047, jaw_rad_per_motor_rad: 1, jaw_reference_source: jawSource,
+    tracking_rad: Object.fromEntries(model.joints.map(([j]) => [j, tracking])),
     extra_mesh_error_m: Object.fromEntries(Object.entries(model.links)
       .filter(([name, visuals]) => name !== "base_link" && visuals.length).map(([name]) => [name, 0]))};
 }
@@ -82,17 +104,18 @@ function benchSameRaw(a, b) {
 }
 
 // Use the integer controller corridor: a fresh before-write read can drift
-// half a unit. The active path monitor then admits five additional units.
+// half a unit, and forward motion toward a stop reserves the 5-unit pathMargin
+// inside calibration. Strictly inward moves off a stop are allowed.
 function benchRawCorridorAllows(raw, joint, to, units, calibration) {
   for (const j of BENCH_GOAL_ORDER) {
+    const {range_min, range_max} = calibration[j];
+    if (raw[j] < range_min || raw[j] > range_max) return false;
+    if (j !== joint) continue;
+    if (to < range_min || to > range_max) return false;
     const drift = Math.floor((.5 + 1e-9) / units[j]);
-    let lo = raw[j] - drift, hi = raw[j] + drift;
-    if (j === joint) {
-      const margin = Math.max(1, Math.floor(5 / units[j]));
-      lo = Math.min(lo, to) - margin;
-      hi = Math.max(hi, to) + margin;
-    }
-    if (lo < calibration[j].range_min || hi > calibration[j].range_max) return false;
+    const margin = Math.max(1, Math.floor(5 / units[j]));
+    if (to >= raw[j] && Math.max(raw[j] + drift, to) + margin > range_max) return false;
+    if (to <= raw[j] && Math.min(raw[j] - drift, to) - margin < range_min) return false;
   }
   return true;
 }

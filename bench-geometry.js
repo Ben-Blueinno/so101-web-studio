@@ -21,7 +21,8 @@ function benchJawRegistration(registration, limits) {
 
 function benchRawPose(raw, calibration, directions, registration, settings = SO101_ROUTE_SETTINGS, diagnostic = false) {
   const {home, limits, gripperAngles} = settings;
-  const {reference, ratio} = benchJawRegistration(registration, gripperAngles);
+  const jawLimits = settings.benchJawAngles ?? gripperAngles;
+  const {reference, ratio} = benchJawRegistration(registration, jawLimits);
   const angles_rad = {}, model_pose = {};
   for (const joint of Object.keys(limits)) {
     const [lo, hi] = diagnostic ? [0, 4095] : benchRange(calibration, joint);
@@ -31,7 +32,7 @@ function benchRawPose(raw, calibration, directions, registration, settings = SO1
     const delta = sign * (value - 2047) * BENCH_TICK_RAD;
     if (joint === "gripper") {
       const angle = reference + ratio * delta;
-      if (!diagnostic && (angle < gripperAngles[0] || angle > gripperAngles[1])) throw new Error("Jaw angle outside model range.");
+      if (!diagnostic && (angle < jawLimits[0] || angle > jawLimits[1])) throw new Error("Jaw angle outside model range.");
       angles_rad[joint] = angle;
       model_pose[joint] = (angle - gripperAngles[0]) * 100 / (gripperAngles[1] - gripperAngles[0]);
     } else {
@@ -48,7 +49,8 @@ function createBenchGeometry(model, routeSettings) {
   if (!Number.isFinite(unit) || unit <= 0) throw new Error("Invalid mesh unit.");
   const quantization = Math.sqrt(3) * unit / 2;
   const mappingSettings = JSON.parse(JSON.stringify(routeSettings));
-  const jawLimits = mappingSettings.gripperAngles;
+  const jawLimits = mappingSettings.benchJawAngles ?? mappingSettings.gripperAngles;
+  const modelLimits = mappingSettings.benchLimits ?? mappingSettings.limits;
   const decoded = new Map();
   function decode(name) {
     if (!decoded.has(name)) {
@@ -94,8 +96,8 @@ function createBenchGeometry(model, routeSettings) {
   const joints = model.joints.map(([name, parent, child, xyz, rpy, axis]) => {
     if ((parent !== "base_link" && !parents.has(parent)) || parents.has(child) ||
         Math.abs(Math.hypot(...axis) - 1) > 1e-10) throw new Error(name + ": invalid revolute joint tree/axis.");
-    const limits = name === "gripper" ? jawLimits : routeSettings.limits[name].map(d =>
-      (routeSettings.home[name] ?? 0) + d * BENCH_DEG_RAD);
+    const limits = name === "gripper" ? jawLimits : modelLimits[name].map(d =>
+      (mappingSettings.home[name] ?? 0) + d * BENCH_DEG_RAD);
     const joint = {name, parent, child, origin: transform(xyz, rpy), axis: [...axis], length: Math.hypot(...xyz), limits};
     parents.set(child, joint);
     return joint;
@@ -145,6 +147,21 @@ function createBenchGeometry(model, routeSettings) {
     return value;
   }
 
+  function checkLimits(bounds, profile) {
+    const reasons = [];
+    for (const {name, limits} of joints) {
+      const pair = bounds?.[name];
+      if (!Array.isArray(pair) || pair.length !== 2 || !pair.every(Number.isFinite) || pair[0] > pair[1]) {
+        throw new Error(name + ": missing model bounds.");
+      }
+      const track = allowance(profile?.tracking_rad?.[name], name + " tracking_rad");
+      if (pair[0] - track < limits[0] || pair[1] + track > limits[1]) {
+        reasons.push(name + " outside registered model limits");
+      }
+    }
+    return reasons;
+  }
+
   // Projecting three FK matrices gives the coefficients of the *exact* first
   // harmonic of every descendant vertex. Only its trough can beat both endpoints.
   function minimumArc(a, b, c, lo, hi) {
@@ -155,7 +172,7 @@ function createBenchGeometry(model, routeSettings) {
     return a + Math.min(b*Math.cos(lo) + c*Math.sin(lo), b*Math.cos(hi) + c*Math.sin(hi));
   }
 
-  function evaluate(angles, profile, active, end, envelope, recovery = false, observedAngles) {
+  function evaluate(angles, profile, active, end, envelope, recovery = false, observedAngles, enforceLimits = true) {
     const sweeping = active !== null;
     const reasons = [], drift = {};
     const mount = allowance(profile?.mount_error_m, "mount_error_m");
@@ -187,7 +204,17 @@ function createBenchGeometry(model, routeSettings) {
           drift[name] += .5 * unitRad;
         }
       }
-      if (lo - drift[name] < limits[0] || hi + drift[name] > limits[1]) reasons.push(name + " outside registered model limits");
+      if (enforceLimits) {
+        let limitLo = lo, limitHi = hi;
+        if (sweeping && name === active) {
+          const unitRad = name === "gripper" ? jawUnit : BENCH_DEG_RAD;
+          if (end > q) limitLo = q - .5 * unitRad;
+          else if (end < q) limitHi = q + .5 * unitRad;
+        }
+        if (limitLo - drift[name] < limits[0] || limitHi + drift[name] > limits[1]) {
+          reasons.push(name + " outside registered model limits");
+        }
+      }
     }
 
     const world = frames(angles);
@@ -277,11 +304,12 @@ function createBenchGeometry(model, routeSettings) {
     return digest ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(geometrySource))
       .then(bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
   }
-  return Object.freeze({bench_z_m, fingerprint, linkPoint,
+  return Object.freeze({bench_z_m, fingerprint, linkPoint, checkLimits,
     rawPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings),
     diagnosticPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings, true),
     observeRecovery: (start, joint, end, profile, envelope, actual) => evaluate(start, profile, joint, end, envelope, true, actual),
     pose: (angles, profile) => evaluate(angles, profile, null),
+    clearancePose: (angles, profile) => evaluate(angles, profile, null, undefined, undefined, false, undefined, false),
     recoverySweep: (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true),
     sweep: (angles, joint, end, profile, envelope) => {
       if (typeof joint !== "string") throw new Error("Invalid sweep joint.");
