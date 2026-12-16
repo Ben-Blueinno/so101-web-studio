@@ -208,15 +208,12 @@ function checkRoute(startPose, steps, bands, mult, budget = 192) {
 
 const nearTableValid = {...fixture.poses.latest_supported_torque_off_read, shoulder_lift: 1300};
 
-function measureHeightClearanceDelta() {
-  const wideProfile = {
-    ...registration,
-    tracking_rad: {
-      ...registration.tracking_rad,
-      shoulder_lift: registration.tracking_rad.shoulder_lift + 3 * BENCH_DEG_RAD,
-      elbow_flex: registration.tracking_rad.elbow_flex + 1.5 * BENCH_DEG_RAD,
-    },
-  };
+function measureHeightClearanceDelta(bands = {shoulder_lift: 3, elbow_flex: 1.5}) {
+  const tracking_rad = {...registration.tracking_rad};
+  for (const [j, deg] of Object.entries(bands)) {
+    if (deg) tracking_rad[j] += deg * BENCH_DEG_RAD;
+  }
+  const wideProfile = {...registration, tracking_rad};
   return [1100, 1200, 1300, 1350, 1400, 1450].map(sl => {
     const pose = {...fixture.poses.latest_supported_torque_off_read, shoulder_lift: sl};
     const ang = angles(pose);
@@ -226,7 +223,7 @@ function measureHeightClearanceDelta() {
       shoulder_lift_raw: sl,
       base_nom_mm: Number((base.nominal_minimum_m * 1000).toFixed(1)),
       base_cons_mm: Number((base.minimum_m * 1000).toFixed(1)),
-      band_3_1p5_cons_mm: Number((band.minimum_m * 1000).toFixed(1)),
+      band_cons_mm: Number((band.minimum_m * 1000).toFixed(1)),
       delta_mm: Number(((base.minimum_m - band.minimum_m) * 1000).toFixed(1)),
     };
   });
@@ -360,6 +357,8 @@ const corpora = [
 
 const configs = [
   {name: "baseline", bands: {}, mult: 1, budget: 192},
+  {name: "cand_1_0_1_preview", bands: {shoulder_lift: 1, elbow_flex: 0, wrist_flex: 1}, mult: 1, budget: 192},
+  {name: "cand_1_0_1_runtime2x", bands: {shoulder_lift: 1, elbow_flex: 0, wrist_flex: 1}, mult: 2, budget: 192},
   {name: "cand_3_1p5_preview", bands: {shoulder_lift: 3, elbow_flex: 1.5}, mult: 1, budget: 192},
   {name: "cand_3_1p5_preview_budget512", bands: {shoulder_lift: 3, elbow_flex: 1.5}, mult: 1, budget: 512},
   {name: "cand_3_1p5_runtime2x", bands: {shoulder_lift: 3, elbow_flex: 1.5}, mult: 2, budget: 192},
@@ -375,7 +374,8 @@ function median(arr) {
 
 const report = {
   fixture_contact_pose_note: "raw fixture.poses.latest_supported_torque_off_read is -19.0 mm contact (0/20 baseline ordinary routes); sl=1500 fails baseline 5 deg sweep pathMargin; sl=1400 (54.1 mm nominal) drops below 10 mm under {3, 1.5} (30.0 mm lever-arm cost); nearTableValid uses sl=1300 (74.8 mm nominal) so near_table_20 has baseline-passing near-table routes.",
-  height_clearance_delta_mm: measureHeightClearanceDelta(),
+  height_clearance_delta_mm: measureHeightClearanceDelta({shoulder_lift: 3, elbow_flex: 1.5}),
+  height_clearance_delta_1_0_1_mm: measureHeightClearanceDelta({shoulder_lift: 1, elbow_flex: 0, wrist_flex: 1}),
   corpora: {},
 };
 for (const corpus of corpora) {

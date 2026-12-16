@@ -1,214 +1,216 @@
-# Gravity droop and arrival acceptance
+# Gravity-Droop Arrival, Safe Holding, and Protection · Design Spec v6
 
-Status: draft v3 · **Phase 0 (G0/G1) approved; Phase 1 blocked on C1, H1–H4** ([v3 review](2026-12-16-gravity-droop-arrival-review-v3.md)) · Branch: `feat/motor-health` · Date: 2026-12-16 · Scope: design only.
-History: [v1 review](2026-12-16-gravity-droop-arrival-review.md) (rejected) → [v2 re-review](2026-12-16-gravity-droop-arrival-rereview.md) (Phase 0 approved, Phase 1 blocked on H-A..H-D) → [v3 review](2026-12-16-gravity-droop-arrival-review-v3.md) (Phase 0 ready, Phase 1 blocked on C1, H1–H4).
+**Status:** draft v6 reviewed (`APPROVE WITH CHANGES` — Phase 0 complete & verified, zero Critical blockers; Phase 1 blocked on v6.1 fixes `H1-v6`–`H2-v6`, `M1-v6`–`M2-v6`, `L1-v6`–`L3-v6`; see [v6 review](./2026-12-16-gravity-droop-arrival-review-v6.md)) · **Date:** 2026-12-16 · **Branch:** `feat/motor-health` (`dev` baseline `3f6dbc8`)
+**Hardware:** SO-101 follower, 7.4 V STS3215 servos, 7.4–7.5 V bench supply, `keep jumper` wiring
+**Evidence & prior reviews:** [Motor strength trial](../reviews/2026-12-16-motor-strength-trial.md) · [Phase 0 G0/G1/G2 survey](../reviews/2026-12-16-phase0-g0-g1-survey.md) · [v1](./2026-12-16-gravity-droop-arrival-review.md) · [v2](./2026-12-16-gravity-droop-arrival-rereview.md) · [v3](./2026-12-16-gravity-droop-arrival-review-v3.md) · [v4](./2026-12-16-gravity-droop-arrival-review-v4.md) · [v5](./2026-12-16-gravity-droop-arrival-review-v5.md)
 
-## 0. Changes since v2
+---
 
-| ID | Resolution in v3 |
-|---|---|
-| `keep jumper` | Classroom arm keeps jumper supply leads (7.3–7.5 V idle, ~6.2–6.4 V holding at 0.4–0.5 A). Phase 0 G0 audits jumper baseline + STS protections instead of rewiring; `SETTLE` adds jumper floors (`6.0 V` median, `5.5 V` hard). `motor-health.js` already updated (`loadLowVoltage: 6.0`). |
-| H-A / M-8 | Added `arm.sampleDroopState(expected, {gravity_settle})` before `verifyStartingPose` (`pages-serial.js:492`) and `checkEdge` (`:497`), and in `verifyFollowers` (`pages-arm.js:992-1005`, called by `deploy:1285` and `move:1297`). Torque-off starts enable hold (`:389` strict), wait `500 ms` for sag, then sample `G, s`. |
-| H-B | Disarming happens ONLY on a verified goal write, `release-torque`, or `disconnect` — never on Stop/failure when `G` is kept. `holdAfterFailure` covers active + armed joints; idle `action === "stop"` runs `releaseOrAlert` under the `scan`/USB gate (`pages-arm.js:1553`). |
-| H-C | Added `arm.releaseOrAlert(joint, reason, {allowTowardTable})`: before writing `goal = measured`, checks tabletop clearance (`bench.pose`) at `p + s·d_release` (measured in G1, provisional `B_j`) and `[range_min, range_max]`. Near-table/out-of-band keeps `G`, keeps watch armed, and prompts supported Release torque. |
-| H-D | While any watch is armed, `telemetry` (`pages-arm.js:1517-1521`) uses `positions({allowFaults: true})` and evaluates partial scans inside `scan`. G0 audits all 9 STS protection registers; removed false 100%-cap backstop claim; documented tab-throttling and `visibilitychange` guard. |
-| M-1 | Unified `still_ticks: 3` across §5.2/§5.3/§5.6. Confirmation resets `p_ref` only on motion away from `T` (>3 ticks), so monotonic integral creep (~3.5 ticks/s) converges instead of resetting. G1 records creep rate. |
-| M-2 | All drive comparisons use the rolling median of the last `N = 5` samples (`drive_med`). `D_accept` is re-baselined at each arrival; inactive-joint rise trigger is suspended while a sibling joint moves (ceiling/fault/temp stay active). |
-| M-3 | §5.6 kept-goal policy is strictly gated on `criteria.gravity_settle` or armed `settleWatch`; Return to rest, open-pose, and verification remain unchanged (`tests/pages-serial.test.cjs:435-447`). |
-| M-4 | At the end of each `gravity_settle` step, every joint with `s_j !== 0` (active, inactive, or route-start drooped) is armed/refreshed in `settleWatch`. |
-| M-5 | Effective drive ceiling is `min(SETTLE.max_drive_pct, active_cap_pct - MOTOR_HEALTH.capMarginPercent)`. |
-| M-6 | Added concrete Pass/Fail → Action rules for G0–G2 and H-3, concrete `boundedSettling` values on the C+D exit ramp, and both `1x` preview and `2x` runtime box numbers in G2. |
-| M-7 | Made H-3 non-vacuous; added H-8 (plateau obstruction), H-9 (release-sink measurement), H-10 (idle Stop while armed), plus unit tests for H-A..H-D and M-1..M-5. |
-| L-a..L-d | Anchored `p ∈ accept` (`T` active, `G` inactive); release runs inside `scan` (`:1553`); wrist band `0` consistently until G1 proves >0.5°; cited `benchRawCorridorAllows` (`bench-runtime.js:106`) and `close()` (`pages-serial.js:631-637`). |
-| G2 script | Ran `scripts/check-droop-band-refusals.cjs`: `{3, 1.5}` costs `30.0 mm` at `gripper_link` and hits `benchGroupBounds` `budget=192` on 3 `student_300` routes (1 at `budget=512`). Preview widens only routes commanding gravity joints, and raises band-mode subdivision budget to `512`. |
+## 0. Changes from v5 (v5 Review Closure Matrix)
 
-## 1. Context and measured evidence
+Prior v4 items `C1-v4`, `H4-v4`, `H5-v4`, `M1-v4`, `M4-v4`, `L1-v4`, and `L2-v4` passed in v5 and remain preserved. v6 closes every remaining v5 item:
 
-The SO-101 follower uses Feetech STS3215 7.4 V servos in position mode powered through jumper supply leads (user decision `keep jumper`). Measured on the classroom arm (2026-12-16, `docs/reviews/2026-12-16-motor-strength-trial.md`, `so101-lab/logs/`):
-
-| Measurement | Result |
-|---|---|
-| Idle bus, 100% cap, jumper leads | 7.3–7.5 V at motors (`~0 A`), 0 faults, 27–32 °C |
-| `shoulder_lift` +25°, P=32, I=1, 100% cap | 3.0° short at 0.25 s; **2.3°** at 2.5 s (~3.5 ticks/s integral creep). Holding drive ~35% (92% peak start), 0.4–0.5 A joint (1.07 A total peak), bus p05 **6.2 V** (4.8 V single-read dip) |
-| `shoulder_lift` +25°, P=24, 100% cap | 6.0° short, 73% peak drive |
-| `shoulder_lift` +25°, P=24/32, 30% cap | Stalled **11.6° / 11.1°** short, drive pinned at 30% |
-| `elbow_flex` −20° (toward rest), P=32, 100% | **0.5°** in 0.21 s, 97% peak; at 25% cap: 1.1° in 0.50 s |
-| `wrist_flex` | No hardware lag data yet |
-
-Arrival today (`pages-serial.js:577, 603-610`) requires every active joint within `max(1 tick, 0.5 unit)` for `500 ms`. `boundedSettling` (`:591-595`) extends only for `error ≤ 1°`, `drive ≤ 30%`, `< 800 mA`, `7–8 V`. Under jumper supply (~6.2–6.5 V, ~35% drive, 2–3° droop), gravity-loaded student routes stop with "did not reach the target".
-
-## 2. Goals and non-goals
-
-**Goals:** (1) student routes complete when gravity joints settle safely under load; (2) every accepted configuration lies inside a pre-write proof box starting from the measured pose; (3) blocked joints never push unobserved, and releasing a joint never drops it outside tabletop clearance.
-**Non-goals:** weakening collision/clearance proofs, corridor bounds, or fault/gap checks; changing open-pose, range verification, or Return to rest in phase 1; changing default P/I/caps in firmware; releasing to `main`.
-
-## 3. Current behaviour map (HEAD `e91797e`)
-
-- **`pages-serial.js`**: `:188-202` `positions({allowFaults})` throws on any `status !== 0` unless `allowFaults:true`; `:266-269` `atRest` `0.5u`; `:315-318` `ServoRangeError`; `:324-329` `verifyStartingPose` (2°/3%); `:331-358` `benchPrewrite` (no goal reads); `:360-405` `holdCurrentPose` (returns early at `:361` if holding, checks `:389` at `0.5u`); `:443-464` `holdAfterFailure` writes `goal=measured` only for active `joints` (`:455-456`); `:483-487` `checkEdge` closure (called at `:497` and via `checkPrewrite` at `:498-500`); `:503-507` `pathMargin = floor(5/scale) = 56 ticks (4.92°)`; `:537-566` inactive samples (`reviewed_start` 2°, `stationary` `min(.5,tol)`, `bench_start` `0.5u`); `:591-601` `boundedSettling`, 3 s throw, and `explainMotionStop` hint (`:598-600`); `:603-610` `observed_through` hold timer; `:631-637` `close()`.
-- **`bench-runtime.js`**: `:94-99` `checkExpected` (`0.5u`); `:100-120` `checkEdge` (single-joint `benchRawCorridorAllows` `:106`, continuity `:109`, sweep `:117`); `:155-162` recovery stationary (`0.5u`); `:177-210` `benchGroupBounds` (`budget = 192`, `fresh` box ±0.5u unfloored at `:186`, range `drift` floored at `:182-185`).
-- **`bench-geometry.js`**: `:172-188` `evaluate` (`q±0.5u + 5u` active, `tracking + 0.5u` inactive); `:190` model limits; `:203-204` lever chord; `:264` 10 mm ordinary clearance.
-- **`bench-planner.js`**: `:9` 0.5° tracking; `:86-98` `benchRawCorridorAllows`; `:101-122` exact `expected_raw` continuity (`3u` / `1u` ceiling); `:227-249` replay.
-- **`pages-arm.js`**: `:83-98`, `:229-231` open-pose `0.5u`; `:415-417` `stopFollowers`; `:845-853` preview `compile` (`arm.initial` seed, chained `checkEdge`); `:992-1005` `verifyFollowers` (`verifyStartingPose` at `:998`, called by `deploy:1285` & `move:1297`); `:1278`, `:1302-1304` deploy/move `expected` chain; `:1418`, `:1431-1466` Return to rest (`0.5u`); `:1499-1506` `stop`; `:1508-1525` `telemetry` scan (`scan` promise awaited at `:1553`).
-- **Other**: `open-pose.js:24,48-57,75-76,84-85,97-99` & `arm-verification.js:27-28,173-195,200` (strict `0.5u`); `motor-health.js:9-19,83-105` (`loadLowVoltage: 6.0`, `lowVoltage: 6.8`); `studio.js:571` result line, `:854-884` 300 ms telemetry poll.
-
-## 4. Approaches considered
-
-- **A (band anchored to read-back goal `G`)** + **YAGNI simplifications (adopted)**: measured polarity-free side evidence, evidence-sized bands, no centroid model or drive-direction rule, plus safe release (`releaseOrAlert`), fault-capable watchdog, and pre-check `sampleDroopState`.
-- **A′ (propagate measured pose as next start)**: rejected — breaks `bench-planner.js` replay and preview-to-run correspondence, and still needs a band for load shifts on inactive joints.
-- **B (goal feed-forward)**: rejected — URDF lacks inertials, compensation drifts with jumper voltage/temperature and overshoots with `I=1`, and changes goal readback semantics.
-- **C+D (supply/tuning + diagnostics only)**: necessary baseline (`motor-health.js` shipped). Becomes Phase 0 exit ramp if G1 shows `p95 ≤ 0.5°` within 8 s on jumper leads.
-
-## 5. Design
-
-### 5.1 Phase 0: evidence gates (before Phase 1 code)
-
-- **G0 — Jumper baseline & STS protection audit (no rewiring).**
-  - Keep jumper power leads; confirm bench PSU `7.4–7.5 V`, current limit `≥ 5 A`.
-  - Pass: idle bus `≥ 7.0 V` (measured `7.3–7.5 V`), 5th-percentile holding voltage `≥ 6.0 V` during a 25° `shoulder_lift` lift at 100% cap (measured `6.2 V`), and zero STS status faults.
-  - Record all 9 STS protection registers on IDs 1–6 before citing hardware protection as a backstop: 4 already recorded in `doctor-20261216-112711.txt` (`Min_Voltage_Limit 4.0 V`, `Max_Voltage_Limit 8.0 V`, `Protection_Current 3250 mA` / `1625 mA`, `Overload_Torque 80%` / `25%`), plus the remaining 5 (`Max_Temperature_Limit`, `Protective_Torque`, `Protection_Time`, `Over_Current_Protection_Time`, `Unloading_Condition`).
-- **G1 — Droop, creep-rate, and release-sink survey (jumper leads, P=32, I=1, 100% cap).**
-  - Poses: `shoulder_lift −60…+60°` in 15° steps; `elbow_flex` at 5 poses; `wrist_flex` at 3 poses; approach each from both directions.
-  - Record per pose: lag at 3 s and 8 s, integral creep rate (`ticks/s`), median holding drive/current, p05 voltage, pre-move lag `< 3` ticks share (side-gap metric), and **release sink `d_release_j`** (while holding under load, write `goal = measured`, wait 3 s, measure extra sink).
-  - Band rule: `B_j = min(cap_j, ceil_0.5(1.25 * p95_lag_3s))` with provisional caps `shoulder_lift: 3`, `elbow_flex: 1.5`, `wrist_flex: 0` (strict until G1 proves wrist `p95 > 0.5°`, max cap `1`). Set `d_release_cap_j = max(B_j, ceil_0.5(1.25 * max_release_sink))`.
-- **G2 — Offline refusal analysis (`scripts/check-droop-band-refusals.cjs`, COMPLETE).**
-  - Fixture `tests/fixtures/bench-contact-arm-a.json`. Note: raw `latest_supported_torque_off_read` is `-19.0 mm` tabletop contact (`0/20` baseline ordinary routes), and `sl=1500` fails baseline 5° sweep `pathMargin`; lifting `shoulder_lift` to `1300` (`74.8 mm` nominal, `58.4 mm` baseline conservative) yields valid near-table baseline routes.
-  - Also note: none of the 5 single-arm `index.html` codebook examples (`1,2,3,4,6`) command `shoulder_lift` or `elbow_flex`.
-  - Measured clearance delta on `gripper_link` for `{3°, 1.5°}` is **`30.0 mm`** across heights (`sl=1400`: `54.1 mm` nominal, `37.8 mm` baseline → `7.9 mm < 10 mm` with bands; `sl=1350`: `48.0 → 18.0 mm`).
-
-| Corpus (baseline pass) | `{3, 1.5}` `1x` `budget=192` | `{3, 1.5}` `1x` `budget=512` | `{3, 1.5}` `2x` (`4B+1°` union) | `{4, 2}` `1x` |
-|---|---|---|---|---|
-| `codebook_examples` (10/10 at mid & `sl=1300`) | 10/10 (0% extra, 0.79 mm max loss) | 10/10 (0% extra) | 5/10 (50%, 4 clear + 1 budget) | 6/10 (40%, 4 clear) |
-| `student_300` (125/300) | 117/125 (**6.40%**: 5 clear, 3 budget; 3.67 mm max) | 118/125 (**5.60%**: 6 clear, 1 budget) | 89/125 (28.8%: 16 clear, 20 budget) | 103/125 (**17.6%**: 10 clear, 12 budget) |
-| `near_table_20` from `sl=1300` (4/20) | 2/4 (50%: 2 budget) | 2/4 (50%: 2 budget) | 0/4 (100%: 4 clear) | 2/4 (50%: 2 budget) |
-
-  - Findings from G2:
-    1. `{3, 1.5}` passes `≤ 10%` on `student_300` (`5.6–6.4%`) while `{4, 2}` fails (`17.6%`).
-    2. Widening 2 gravity axes turns 2D `benchGroupBounds` into 3D/4D and exhausts `budget=192`; design specifies `budget = 512` when a droop band is active (bounded `< 100 ms`).
-    3. Near-table routes within ~57 mm nominal of the tabletop (`sl ≥ 1400`) ARE refused under `{3, 1.5}` because `30.0 mm` lever-arm cost applies even on non-gravity steps unless preview is scoped conditionally. Therefore **`compile` (`pages-arm.js:850`) applies `preview_band` only to routes that command `shoulder_lift` or `elbow_flex`** (giving 0% preview penalty on non-gravity routes at any height, while runtime still checks `sampleDroopState` live if already drooped).
-    4. Preview box width (`2B + 1°`) is wider than a single one-sided runtime box (`B + 1°` once `s` is known), whereas the `2x` column (`4B + 1°`) is an overly wide symmetric union over both directions.
-
-- **Gate Pass/Fail → Action Table (M-6):**
-
-| Gate | Fail condition | Action |
+| ID | Fix in v6 | Section |
 |---|---|---|
-| G0 | Idle `< 7.0 V`, lift p05 `< 6.0 V`, status fault, or missing protection read | Stop Phase 1; inspect PSU current limit/leads or adjust protection registers first. |
-| G1 (exit ramp) | All gravity joints achieve `p95 ≤ 0.5°` within 8 s on jumpers | Ship **no band** (C+D only): retune `boundedSettling` to `voltage >= G1_p05_V - 0.2`, `drive <= min(50, ceil(1.5 * G1_p95_drive))`. |
-| G1 (cap/ceiling) | `p95_3s > cap_j` or `ceil(1.5 * p95_drive) > 60%` | Do not raise caps blindly; test higher P / lower load or shrink route step range, then re-run G1. |
-| G1 (side gap) | >20% of gravity steps have pre-move lag `< 3` ticks | Surface Q5 to human for optional Phase 1b geometric fallback; otherwise those steps remain strict `0.5°`. |
-| G2 | `student_300` extra refusals `> 10%` at `budget=512`, or human rejects near-table `30.0 mm` loss | Reduce `B_j` (or revisit I/P tuning) and re-run G2 before writing Phase 1 code. |
-| H-3 | Obstruction drive plateaus `< 60%` without rising `> 10%` | Drop `max_drive_rise_pct` reliance; lower drive ceiling closer to `1.5 * G1_p95_drive` or stay strict on lifting steps. |
+| `H1-v5` | Step 2+ `fromFresh` (`pages-serial.js:565`) checks armed watched joints at `band_deg` (`1.0°`) under `droop_bands && !stationary_raw` so normal `I = 1` creep does not false-abort | §4.1 |
+| `H2-v5` | Added `clearWatches()` for `release-torque` (`pages-arm.js:1367`) & `close()` (`:631`); `moveTogether` `catch` (`:623`) marks frozen joints `"idle"` (`"faulted"` on hold fail) | §4.1 |
+| `H3-v5` | `releaseOrAlert` uses non-throwing `this.bench.pose(sinkRaw)`, non-throwing `freezeHealthyWatches()`, sets `this.watchAlert` & `"faulted"`/`"idle"` on all armed watches, and runs fresh scan + full post-500ms fault checks in `"stop"` | §4.1 |
+| `H4-v5` | Passed BOTH `hold` and `expected` into `sampleDroopState(hold, expected, { droopBands })`; arms watches if sag exceeds `0.5°` relative to either reference | §4.3 |
+| `H5-v5` | `#studio-watch-banner` shows whenever `hasArmedWatches && !moving` regardless of `#replay.hidden`, modal-aware like `showStudioError` (`studio.js:27-37`) | §4.2 |
+| `M1-v5` | Replaced clamped `raw_extra_ticks` with asymmetric `raw_extra_bounds` (`[rawLo, rawHi]`) across `benchRawCorridorAllows` (`bench-planner.js:86-98`) & `benchGroupBounds` (`bench-runtime.js:182-185`) | §3.3, §3.4 |
+| `M2-v5` | Seeded `compile` (`pages-arm.js:850`) Step `0` with all `droopBandDeg(j) > 0` joints when `!arm.holding`, plus active `arm.watches` bounds around `arm.initial` | §3.3 |
+| `M3-v5` | Wrapped `pendingStopRelease` drain in `try/finally { busy = false; }`, serialized concurrent `Stop` returns (`{ arms, alerts }`), refreshed snapshots on `hook("move")` catch, and deduplicated alerts in `pollLivePose` | §4.2 |
+| `M4-v5` | Pushed `N = 5` samples on ALL `telemetry` polls (idle or armed), `read-pose`, `read-poses`, `connectUSB`; passed `medians` at `studio.js:1361` with `count >= 5` gating in `assessMotorHealth` | §4.2, §4.4 |
+| `L1-v5` | Fixed `arm-config.js:254` citation, `if (sweeping)` `unitRad` scope, `motor` declaration order, per-field `telemetryHistory` + `current_mA < 800`/`status === 0`/`sampled_at` in `boundedSettling`, and zero-`drive_pct` bypass | §3.2, §4.1, §4.4 |
+| `L2-v5`, `L3-v5` | Added `tests/bench-usb-harness.cjs:8` `pure` export requirement; noted `check-droop-band-refusals.cjs:101` `Math.ceil` (`18` ticks) vs runtime `16` ticks rounding | §2, §5.1 |
 
-### 5.2 Definitions, constants, and `sampleDroopState` (H-A, M-1, M-5, M-8)
+---
 
-- **Constants** (`bench-runtime.js`):
-  - `DROOP_BAND_UNITS = Object.freeze({shoulder_lift: 3, elbow_flex: 1.5})` (0 for `wrist_flex` and all other joints until G1 proves otherwise).
-  - `SETTLE = Object.freeze({lag_min_ticks: 3, still_ticks: 3, confirm_ms: 1500, max_drive_pct: 60, max_drive_rise_pct: 3, drive_median_n: 5, max_current_mA: 1000, min_voltage_median: 6.0, min_voltage_hard: 5.5, warn_voltage: 7.0, max_temperature: 55, max_settle_ms: 8000, watch_rise_pct: 10, watch_progress_ticks: 3, torque_on_settle_ms: 500})`.
-  - Load-time assertion: `ceil(B_j / scale_j) + 10 <= pathMargin (56 ticks)` for every banded joint.
-  - `motor-health.js` reads `DROOP_BAND_UNITS` if defined; its `loadLowVoltage` (`6.0 V`) already matches `SETTLE.min_voltage_median`.
-- **Single-source helper** `droopBand(joint, G, s, B, scale, calibration)`:
-  - `accept`: `hull(G ± floor(0.5/scale), G + s * floor(B/scale)) ∩ [range_min, range_max]`.
-  - `proof`: `hull(G ± ceil(0.5/scale), G + s * ceil(B/scale)) ∩ [range_min, range_max]`.
-  - When `s === 0`, both are `G ± 0.5u` (strict).
-- **Pre-check `arm.sampleDroopState(expected, {gravity_settle})`** (`pages-serial.js`):
-  - Read `G_j` (6 × 2-byte `Goal_Position` reads) + two `positions()` scans `50 ms` apart (`prev`, `fresh`), preserving `bus.feedback`.
-  - `lag_j = fresh_j - G_j`. `s_j = Math.sign(lag_j)` iff: `B_j > 0`, `|lag_j| >= 3`, `|lag_j| <= floor(B_j / scale_j)`, and `|fresh_j - prev_j| <= 3` (still). Else `s_j = 0` (strict).
-  - Called **before** `verifyStartingPose` and `checkEdge`:
-    1. In `verifyFollowers(labels, expected, {gravity_settle})` (`pages-arm.js:992-1005`, called by `deploy:1285` and `move:1297`): if `gravity_settle && arm.holding`, run `sampleDroopState` and pass `s` into `verifyStartingPose(expected, arm.current, s)` (allowing `max(2°, B_j)` when `s_j !== 0`, else `2°`/`3%`). If `!arm.holding` (torque-off pre-deploy), run strict `verifyStartingPose`.
-    2. At top of `moveTogether` (`pages-serial.js`, before `:492`): if `gravity_settle`:
-       - If `!arm.holding` (M-8 torque-off route start): verify `arm.bench.checkPose(this.current)`, run `holdCurrentPose(identity, raw => this.bench.checkPose(raw))` (note `:389` remains strict `0.5u` while writing `goal = current`), wait `500 ms` (`serialDelay(500)`) for initial torque-on sag, then call `sampleDroopState`.
-       - Else (`arm.holding`): call `sampleDroopState` directly.
-       - Then run `verifyStartingPose(expected, this.current, s)` (`:492`) and `checkEdge(this.current, targets, step, {goal: G, side: s})` (`:497`).
-    3. `benchPrewrite` (`:500`) re-reads `G_j` just before the write and throws if any `G_j` changed since step entry, passing `{goal: G, side: s}` to `checkPrewrite`.
+## 1. Problem, Goal & Scope
 
-### 5.3 Acceptance rule (`moveTogether`, gated on `criteria.gravity_settle`)
+Under 7.4–7.5 V bench supply and `keep jumper` leads, `shoulder_lift` and `elbow_flex` run `100%` torque limits and `P = 32` (`I = 1, D = 32`) with all 9 hardware protection registers enabled (`G0`). Hardware measurements (`G1`) still show two gaps against `pages-serial.js`'s `0.53°` (`6`-tick) arrival bar (`tests/pages-serial.test.cjs:391-459`):
 
-- **Eligibility:** per-axis for joints with `s_j !== 0`; rejected if `bench_step`, `recovery`, or `joint === "gripper"` (gripper in a grouped step stays strict).
-- **Rolling drive filter (M-2):** maintain a per-joint circular buffer of the last `N = 5` valid `drive_pct` samples; `drive_med` is their median (requires ≥ 5 samples or confirmation duration).
-- **Effective drive ceiling (M-5):** `maxDrive = Math.min(SETTLE.max_drive_pct, activeCapPct - MOTOR_HEALTH.capMarginPercent)` (using `this.motorConfig?.motors?.[joint]`, default 100%).
-- **Settled predicate** (per sample):
-  1. `Math.sign(p - T) === s_j` and `p ∈ accept` (anchored at **`T`** for active joints, **`G`** for inactive joints, L-a);
-  2. fresh feedback (`≤ 500 ms`), `status === 0`;
-  3. `drive_med <= maxDrive`, `current_mA < 1000`, `temperature < 55`, median window voltage `>= 6.0 V`, single-packet voltage `>= 5.5 V`;
-  4. `now - start < 8000`.
-- **Creep-safe stillness (M-1):** on entering settled, capture `p_ref = p` and `dir_to_T = Math.sign(T - p)`. Reset `p_ref` and `settledSince` ONLY if `|p - p_ref| > SETTLE.still_ticks` **and** `(p - p_ref) * dir_to_T <= 0` (motion away from `T`, or >3 ticks overshoot past `p_ref`). Monotonic creep toward `T` advances `p_ref` without resetting the timer, letting I-creep converge to strict without hanging.
-- **Timer:** reuses `settledSince` / `observed_through` (`:603-610`). Required duration = `hold_ms` when all axes are strict, else `max(hold_ms, 1500)`. Over the window, `drive_med_end - drive_med_start <= 3` per settled axis.
-- **3 s exemption:** `:596` skips the 3 s no-progress throw while the axis is settled (`8 s` and overall `timeout` remain). `boundedSettling` (`:591-595`) stays unchanged (`tests/pages-serial.test.cjs:391-458`).
-- **Output:** reports `arrival: "within_tolerance" | "settled_under_load"`, `settle_error_units`, `side`, `goal_raw`, `drive_med_pct`, `voltage_med`.
+1. **Residual gravity/deadband lag**: Under `35 °/s` ramps, `shoulder_lift` lags `0.62°` (7 ticks) at 3 s before integral creep (`1.34 t/s`) pulls to `0.44°` at 8 s, and `wrist_flex` (`P = 24, I = 0`) holds at `0.53°` (6 ticks); fast +25° steps droop `2.3–3.0°`.
+2. **Telemetry spikes & safety invariants**: STS3215 single-packet ADC reads emit isolated `75–83 °C` temperature glitches and `5.5 V` voltage dips while steady holds stay at `28–29 °C` and `7.2–7.4 V`.
 
-### 5.4 Continuity and runtime proof box (H3, H4, M-3)
+**Scope**: Phase 1 updates only classic browser scripts (`so101-route-settings.js`, `bench-geometry.js`, `bench-planner.js`, `bench-runtime.js`, `motor-health.js`, `pages-serial.js`, `pages-arm.js`, `studio.js`, `index.html`, `tests/bench-usb-harness.cjs`) plus Node/browser tests. Python `so101-lab` scripts and servo EEPROM stay untouched unless future payload increases require re-running `survey_phase0.py`. **No Phase 1 JS files are edited in this spec milestone.**
 
-- `checkEdge` closure (`:483-487`) passes `{goal: G, side: s}` into `bench.checkEdge(raw, targets, step, droop)`.
-- Replace `checkExpected(raw, expected)` with `checkExpectedBand(raw, expected, G, s, calibration)`:
-  - Refuse if `|expected_j - G_j| * scale_j > Math.max(0.5, B_j)` ("holding goal differs from reviewed pose").
-  - For `s_j !== 0`, require `raw_j ∈ droopBand(j, G_j, s_j, B_j, ...).accept`; for `s_j === 0`, strict `0.5u`.
-- Stationary samples (`:537-566`): for inactive `s_j !== 0`, `reviewed_start`, `stationary`, and `bench_start` require `p ∈ accept` (around `G_j`) AND `|p - expected_j| * scale_j <= Math.max(2, B_j)`. All `s_j === 0` joints unchanged.
-- **Runtime proof box:** per gravity joint (`s_j !== 0`), box = `hull(fresh ± 0.5u, droopBand(...).proof)`.
-  - Single-joint: check widened corridor in `benchRawCorridorAllows` (`bench-runtime.js:106`) and pass `envelope.start_box_rad = {j: [lo, hi]}` to `geometry.sweep` (`bench-geometry.js:169-188`).
-  - Multi-joint: `benchGroupBounds` uses the box in `box[j]` (`:186-187`) and range corridor (`:182-185`), with `budget = 512`.
-  - Planner callers never pass `droop`, keeping planner fingerprints and replay byte-identical.
-- **Property invariant:** for random `(G, s, B, fresh, p)`, every configuration accepted by §5.3–§5.4 lies inside the proof box evaluated at `:497` / `:500`.
+---
 
-### 5.5 Preview (`pages-arm.js:850-852`) and range limits (M4)
+## 2. Classic-Script Constants, Resolution & Units (`H4-v4`, `L1-v4`, `L2-v5`, `M4-v4`)
 
-- Conditional preview: `compile` passes `preview_band: DROOP_BAND_UNITS` only when the route commands `shoulder_lift` or `elbow_flex`.
-- Preview checks `E ± (B_j + 0.5)` (ceil ticks) and refuses any gravity step moving toward a calibrated limit whose target lands within `B_j` of that limit ("leave room for normal sag, or use Return to rest"). At runtime, `accept` is clipped to `[range_min, range_max]`.
+All browser modules load via classic `<script>` tags (`index.html:708-739`, `tests/bench-usb-harness.cjs:7-13`, `tests/pages-serial.test.cjs:33`). **Never use ES `export` syntax.** Define shared droop constants in **`so101-route-settings.js`** (loaded at `index.html:709` and first in `tests/bench-usb-harness.cjs:7`, prior to `bench-geometry.js`, `bench-planner.js`, `bench-runtime.js`, `pages-serial.js`, `motor-health.js`). Because `tests/bench-usb-harness.cjs:8` (and `scripts/check-droop-band-refusals.cjs:30` if `bench-runtime.js` calls them) evaluates `so101-route-settings.js` inside `Function(...)` and exports an explicit map into `ctx`, add `DROOP_BAND_DEG`, `DROOP_BAND_TICKS`, `droopBandDeg`, and `droopBandTicks` to `tests/bench-usb-harness.cjs:8`'s `return { ... }` list (`L2-v5`).
 
-### 5.6 Safe release, Stop policy, and Settle watchdog (H-B, H-C, H-D, M-2, M-3, M-4)
+Every module uses **`4095`** (`BENCH_TICK_RAD = 2 * Math.PI / 4095`, `TICK_DEGREES = 360 / 4095 ≈ 0.08791°/tick`):
 
-- **Arming (M-4):** at the end of every `gravity_settle` step, arm/refresh `arm.settleWatch[j]` for **every** joint with `s_j !== 0` (active, inactive banded, or drooped at start), storing `{G, s, B_j, D_accept: drive_med, p_accept: current_j, T_accept: goal_j}`. Re-baseline `D_accept` on all armed joints at each arrival.
-- **Disarming (H-B):** cleared **ONLY** on verified write of a new `Goal_Position` to `j` (next step or `releaseOrAlert`), verified `release-torque`, or `disconnect`/`close()`. Stop/failure **never** disarms a kept goal.
-- **Safe release helper `arm.releaseOrAlert(joint, reason, {allowTowardTable = true})`** (H-B + H-C):
-  1. Estimate worst-case post-release pose: `sinkPose = {...arm.current, [joint]: arm.current[joint] + s * ceil(d_release_cap_j / scale)}`.
-  2. If `allowTowardTable` AND `sinkPose[joint]` is within `[range_min, range_max]` AND `arm.bench.pose(sinkPose).valid === true` (`>= 10 mm` tabletop clearance): write `goal = arm.current[joint]`, verify readback, and **disarm** `settleWatch[joint]`.
-  3. Otherwise (near table, range limit, or `"p outside accept"` sag trigger): **do NOT write `goal = measured`**; keep `G`, **keep `settleWatch[joint]` armed**, cancel replay / call `stopFollowers()`, record `SETTLE_WATCH_HOLD_NEAR_TABLE`, and alert: `"Arm is close to the table; support the arm and choose Release torque."`.
-- **Active Stop / failure (`holdAfterFailure`, gated strictly on `gravity_settle || armedWatches.size`, M-3):**
-  Evaluate `new Set([...activeJoints, ...armedWatchJoints])` per joint in order:
-  1. **User Stop (`this.stopped === true`) OR obstruction / fault / unsettled active joint (`drive_med >= maxDrive`, `drive_med - D_ref > 10` with `< 3` ticks progress, `status !== 0`, or joint not settled):** call `releaseOrAlert(j, this.stopped ? "user_stop" : "obstruction_or_unsettled", {allowTowardTable: true})`. (Releasing when clear stops any push against a hand even within `B_j`; near-table keeps `G` and stays armed.)
-  2. **Settled droop during another axis's failure (`!this.stopped`, `s_j !== 0`, still ±3 ticks, `p ∈ accept` around `G`):** keep `G`, skip the write, verify readback, and **keep `settleWatch[j]` armed**.
-  3. Non-`gravity_settle` paths (`return-rest`, `open-pose`, `arm-verification`): unchanged (`goal = measured` on active `joints`, `tests/pages-serial.test.cjs:435-447`).
-- **Idle Stop (`pages-arm.js:1499-1506`, H-B, L-b):** when `!busy` and no follower is `moving`, if any follower has armed watches, chain an async cleanup onto `scan` (`if (scan) await scan.catch(() => {})` before assigning `scan`) that reads `positions({allowFaults:true})` and runs `releaseOrAlert(j, "idle_stop", {allowTowardTable: true})` on each armed joint. (When `busy`, `stopFollowers()` sets `arm.stopped = true` and `holdAfterFailure` runs rule 1 above.)
-- **Fault-capable watchdog (`telemetry`, `pages-arm.js:1508-1525`, H-D):**
-  - While any `settleWatch` is armed, `telemetry` calls `arm.bus.positions({allowFaults: true})` inside `scan`, and evaluates `settleWatch.check()` on **both** complete and partial scans (before `validatePositions` can reject a partial scan) — and executes `releaseOrAlert` inside the same `scan` promise (`:1517-1521`, serialized with `:1553`).
-  - During sibling motion (`arm.moving`), suspend only the `drive_med - D_accept > 10` rise trigger on inactive joints; ceiling, status, temp, and `p outside accept` stay active (M-2).
-  - Triggers: `drive_med > maxDrive`, `drive_med - D_accept > 10` with progress toward `G < 3` ticks, `temperature >= 55`, `status !== 0` → `releaseOrAlert(j, reason, {allowTowardTable: true})`; `p outside accept` → `releaseOrAlert(j, "droop_exceeded", {allowTowardTable: false})`.
-- **Residual risk & visibility hook (H-D, L-d):** browser timers throttle to ~1/min when hidden, and async WebSerial writes inside `beforeunload` cannot be guaranteed to complete (`close()` is at `pages-serial.js:631-637`). Hardware backstops are ONLY the STS overload/current/temperature registers audited in G0. On `document.visibilitychange` (`hidden`) while armed, trigger immediate `releaseOrAlert` on clear joints or raise a persistent warning notification.
+```js
+// Defined in so101-route-settings.js (classic script globals; loaded before bench-geometry.js).
+const DROOP_BAND_DEG = Object.freeze({
+  shoulder_pan: 0, shoulder_lift: 1.0, elbow_flex: 0,
+  wrist_flex: 1.0, wrist_roll: 0, gripper: 0,
+});
+// floor(1.0 / (360 / 4095)) = 11 ticks (0.967° <= 1.0°).
+const DROOP_BAND_TICKS = Object.freeze({
+  shoulder_pan: 0, shoulder_lift: 11, elbow_flex: 0,
+  wrist_flex: 11, wrist_roll: 0, gripper: 0,
+});
+function droopBandDeg(joint) { return DROOP_BAND_DEG[joint] ?? 0; }
+function droopBandTicks(joint) { return DROOP_BAND_TICKS[joint] ?? 0; }
+```
 
-### 5.7 Scope, recovery UX, and wording (M2)
+- **Sizing (`G1`)**: `B_deg = ceil_0.5(1.25 * p95_lag_3s)` when `p95_lag_3s > 0.50°`, else `0.0°` -> `shoulder_lift: 1.0°` (`p95_3s = 0.62°`), `elbow_flex: 0.0°` (`p95_3s = 0.35°`), `wrist_flex: 1.0°` (`p95_3s = 0.53°`).
+- **No stacked `RELEASE_CAP` double-count (`M4-v4`)**: G1 measured `d_release = 0.00°` across all 3 joints. Stationary watches check `|current[j] - T_j| <= droopBandTicks(j)` (and `<= bandTicks` from `expected_raw`); explicit `Stop` release (`goal = pBefore`) checks `|pAfter - pBefore| * scale(j) <= 0.5 + 1e-9`.
+- **Symmetry rationale (`G1`)**: Live `side_gap_pct` was `20% / 40% / 83.3%` and `side_match_pct` was `66.7% / 75.0% / 0.0%`. Planning/arrival bound magnitude up to `B_deg`, while stationary holding infers `s_eff` only from measured displacement (`§4.1`).
 
-- Phase 1 covers student route `compile`/`deploy`/`move`. Open-pose (`:229-231`), range verification, and Return to rest (`:1450-1466`) stay strict `0.5u`, adding a hint pointing to **Release torque → place at rest by hand → Hold current pose**. Phase 2 (separate review) extends banding to planner-backed Return to rest.
-- Student copy (`studio.js:571`): amber `Step N · Shoulder lift · measured 22.7°, target 25.0° — held 2.3° below target under the arm's weight.` Header status while armed: `Holding under load`. Watchdog release: `Shoulder lift was pushing against something, so it was relaxed where it is. Clear the obstacle, then Return to rest.`
+---
 
-### 5.8 Implementation steps & Tests
+## 3. Caller Gating, Geometry & Planning Contracts
 
-1. `bench-runtime.js` + `bench-geometry.js` + `bench-planner.js`: constants, `droopBand`, `checkExpectedBand`, `start_box_rad` sweep/corridor, `budget=512` in band mode (default path byte-identical).
-2. `pages-serial.js`: `sampleDroopState`, rolling `drive_med`, `gravity_settle` arrival & torque-on start sag wait, `releaseOrAlert`, gated `holdAfterFailure` across active+armed, `settleWatch`.
-3. `pages-arm.js`: conditional `preview_band` in `compile`, `gravity_settle:true` in `verifyFollowers`+`move`, `telemetry` `allowFaults:true` + partial-scan watch check & release inside `scan`, idle `stop` cleanup, recovery hints, `visibilitychange` hook.
-4. `motor-health.js` + `studio.js`: share `DROOP_BAND_UNITS`, add refusal explanations, amber step result, `Holding under load`.
+### 3.1 Caller Gating (`M1-v4`, `H3-v4`)
+- **Droop-enabled (`droop_bands: DROOP_BAND_DEG`)**: ONLY student routes — **`pages-arm.js:850`** (`compile` preview) and **`pages-arm.js:1302`** (`move` calling `arm.moveTogether(targets, replay.expected[label], { bench_config: replay.identities[label], droop_bands: DROOP_BAND_DEG })`).
+- **Strictly `0.5°` (`droop_bands` omitted)**: **`open-pose.js`** & **`pages-arm.js:229-268`** (`open-pose`), **`pages-arm.js:1431-1466`** (`return-rest`), **`arm-verification.js`**, **`pages-serial.js:389`** (`holdCurrentPose` pre-torque check), **`pages-serial.js:492-497`** Step 1 pre-hold (`tests/pages-serial.test.cjs:529`), **`bench-planner.js:42-260`** (`buildBenchPlan`/`benchProblem`/`benchSearch`/`benchReplay`/`profile_fingerprint` `contract_version: 1`), and callers omitting `criteria.droop_bands` (`tests/pages-serial.test.cjs:391-459, 490-545`).
 
-**Unit & property tests (`M-7`):**
-- `tests/pages-serial.test.cjs`: (1) 2.3° short jumper lift (`6.3 V`, `drive_med=35%`, `s=-1`) → `settled_under_load` after `1500 ms`; (2) step 2 after `settled_under_load` passes `verifyFollowers` + `moveTogether`; (3) torque-off route start waits 500 ms after hold, samples `s`, and proceeds; (4) `error > B`, `s=0`, wrong sign, `drive_med > 60%`, `drive_med > active_cap - 2`, `voltage_med < 6.0`, drive rising >3 pts while still → refused; (5) integral creep toward `T` does NOT reset timer; (6) Stop in mid-air while settled → `releaseOrAlert` checks `bench.pose` clear, writes `goal=measured`, disarms; (7) Stop near table → keeps `G`, keeps watch armed, alerts; (8) inactive armed joint stays within band, rise trigger suspended during sibling move; (9) watchdog on `allowFaults:true` partial scan, and `"p outside accept"` never releases toward table; (10) non-`gravity_settle` `boundedSettling` tests `:391-458` & `:404` untouched.
-- `tests/bench-runtime.test.cjs`: `droopBand` property test; runtime proof-box containment property test (single + multi-joint); `budget=512` check; planner fingerprints unchanged; range-limit preview refused; conditional preview skips `preview_band` on non-gravity routes.
-- `tests/open-pose.test.cjs:49` & `tests/arm-verification.test.cjs:19,97`: pin zero droop/band options.
+### 3.2 `bench-geometry.js:158-290` (`evaluate`, `pose`, `sweep`, `recoverySweep`) (`H1-v4`, `L1-v5`)
+Preserves `profile.tracking_rad[name]` (`0.5°`), `.5 * unitRad` (`0.5°` where `unitRad` is declared inside `if (sweeping)` as `name === "gripper" ? jawUnit : BENCH_DEG_RAD`, `:175`), and point-cloud chord bounds (`2 * r * Math.sin(Math.min(Math.PI, drift[name]) / 2)` at `:204`).
 
-**Hardware verification (jumper leads, P=32, I=1):**
+Add trailing `options = {}` (`{ start_box_rad = null, droop_active = false }`) to `evaluate`, `pose`, `sweep`, and `recoverySweep`:
+1. Clone `evalAngles = { ...angles }`.
+2. For each `{ name, limits }`:
+   - `drift[name] = allowance(profile?.tracking_rad?.[name], name + " tracking_rad");`
+   - Read `[negRad, posRad] = options?.start_box_rad?.[name] ?? [0, 0]` (`negRad <= 0 <= posRad`).
+   - Inside `if (sweeping)`, declare `const unitRad = name === "gripper" ? jawUnit : BENCH_DEG_RAD;` (`L1-v5`). Compute `baseExtra = sweeping ? .5 * (name === "gripper" ? jawUnit : BENCH_DEG_RAD) : 0`.
+   - **Inactive joint (`!sweeping || name !== active`)**:
+     `evalAngles[name] = q + (negRad + posRad) / 2;`
+     `drift[name] += baseExtra + (posRad - negRad) / 2;`
+     `lo = hi = evalAngles[name];` -> `:190` covers `[q + negRad - baseDrift, q + posRad + baseDrift]`, and `frames(evalAngles)` + `:204` cover the full box.
+   - **Active joint (`sweeping && name === active`)**:
+     Keep `evalAngles[active] = q`, `drift[active] = profile.tracking_rad[active]`. If `options?.droop_active`, `bActive = droopBandDeg(active) * BENCH_DEG_RAD`, `endNeg = Math.min(0, Math.sign(q - end)) * bActive`, `endPos = Math.max(0, Math.sign(q - end)) * bActive` (else `0, 0`). Expand `:183-184` outward around `.5 * unitRad`:
+     `lo = Math.min(q - .5 * unitRad + negRad, end + endNeg) - margin;`
+     `hi = Math.max(q + .5 * unitRad + posRad, end + endPos) + margin;`
+3. Evaluate `world = frames(evalAngles)` and `basis` from `evalAngles`. (`recoverySweep` ignores `start_box_rad`/`droop_active`.)
 
-| Case | Setup | Pass criteria |
-|---|---|---|
-| H-1 | 25° `shoulder_lift` lift | `settled_under_load` ≤ 4 s; error ≤ `B`; step 2 runs |
-| H-2 | Same lift, 30% cap | Refused ≤ 4 s naming output cap; `goal = measured` |
-| H-3 | Lift into foam block below cap (30 s) | Must refuse or trigger `SETTLE_WATCH_RELEASED` / `HOLD_NEAR_TABLE` within 30 s; release ≤ 2 s after trigger; temp rise < 5 °C |
-| H-4 | Stop while settled in mid-air | `releaseOrAlert` writes `goal=measured`, watch disarms, no push |
-| H-5 | 20° `shoulder_lift` lower | Settles past `T` by ≤ `B`; no corridor/range error |
-| H-6 | Route start torque-on & torque-off | Both proceed with sag ≤ `B` |
-| H-7 | Elbow move while shoulder holds | Shoulder stays inside band; no false rise trigger during elbow move |
-| H-8 | Steady-drive plateau obstruction `< 60%` | Refused or released within 30 s per ceiling/gate |
-| H-9 | Settled under load → write `goal=measured` | Record sink `d_release` over 3 s; verify `d_release ≤ d_release_cap_j` |
-| H-10 | Idle Stop after settled route completes | Armed watch releases (clear) or holds+alerts (near table) |
+### 3.3 Runtime & Compile `start_box_rad` + Asymmetric `raw_extra_bounds` (`M1-v5`, `M2-v5`, `M3-v4`)
+- **Runtime armed-watch helper** for armed watch `w` on `k` (`q = raw[k]`, `bandTicks = droopBandTicks(k)`):
+  `minLegal = Math.max(w.target_raw, w.expected_raw ?? w.target_raw) - bandTicks;`
+  `maxLegal = Math.min(w.target_raw, w.expected_raw ?? w.target_raw) + bandTicks;`
+  `rawLo = Math.min(0, minLegal - q);` `rawHi = Math.max(0, maxLegal - q);`
+  `raw_extra_bounds[k] = [rawLo, rawHi];` (unclamped asymmetric interval, `rawLo <= 0 <= rawHi`)
+  `r1 = directions[k] * rawLo * BENCH_TICK_RAD; r2 = directions[k] * rawHi * BENCH_TICK_RAD;`
+  `start_box_rad[k] = [Math.min(r1, r2), Math.max(r1, r2)];`
+- **Compile preview (`pages-arm.js:850`, `M2-v5`)**:
+  - Maintain `movedDroopJoints = new Set()` per `label`. **Step `0` seeding**: if `!arm.holding` (so Step `1` will run `holdCurrentPose` + `500 ms` sag wait), seed `movedDroopJoints` with ALL joints where `droopBandDeg(j) > 0`; if `arm.holding`, seed Step `0` with any active `arm.watches` bounds around `arm.initial[k]` (plus `movedDroopJoints` excluding already-overwritten targets on later steps).
+  - For each `k` in `movedDroopJoints` without explicit per-watch override: `start_box_rad[k] = [-droopBandDeg(k) * BENCH_DEG_RAD, droopBandDeg(k) * BENCH_DEG_RAD]` and `raw_extra_bounds[k] = [-droopBandTicks(k), droopBandTicks(k)]`.
+  - Pass `{ start_box_rad, raw_extra_bounds, droop_active: true }` to `arm.bench.checkEdge(expected[label], targets, undefined, previewOpts)`, then add commanded joints with `droopBandDeg(j) > 0` to `movedDroopJoints`.
 
-## 6. Questions for the human
+### 3.4 `bench-runtime.js` & `bench-planner.js:86-98` (`H1-v4`, `M1-v5`, `M2`)
+- **`benchRawCorridorAllows(raw, joint, to, units, calibration, extraBounds = null)` (`bench-planner.js:86-98`)**:
+  `const baseDrift = Math.floor((.5 + 1e-9) / units[j]);`
+  `const [extraLo, extraHi] = extraBounds?.[j] ?? [0, 0];`
+  `let lo = raw[j] - baseDrift + extraLo, hi = raw[j] + baseDrift + extraHi;`
+- **`benchGroupBounds(arm, raw, targets, geometry, registration, angles, budget = 192, options = {})` (`bench-runtime.js:177-210`)**:
+  - `:182` `const baseDrift = Math.floor((.5 + 1e-9) / scale), [extraLo, extraHi] = options?.raw_extra_bounds?.[j] ?? [0, 0];`
+    check `Math.min(raw[j] - baseDrift + extraLo, to) - margin < range_min || Math.max(raw[j] + baseDrift + extraHi, to) + margin > range_max`.
+  - `:187` `[negRad, posRad] = options?.start_box_rad?.[j] ?? [0, 0]`; `bActive = (active && options?.droop_active) ? droopBandDeg(j) * BENCH_DEG_RAD : 0`; `endNeg = Math.min(0, Math.sign(a[j] - b[j])) * bActive`; `endPos = Math.max(0, Math.sign(a[j] - b[j])) * bActive`;
+    `box[j] = [Math.min(a[j] - fresh + negRad, b[j] + endNeg) - path, Math.max(a[j] + fresh + posRad, b[j] + endPos) + path];`.
+- **`checkExpected(actual, expected, allowedDeg = null)` (`bench-runtime.js:94-99`)**: checks `Math.abs(actual[j] - expected[j]) * arm.scale(j) > (allowedDeg?.[j] ?? 0.5) + 1e-9` (strict `0.5` when `allowedDeg` omitted; armed watches pass `Math.max(0.5, w.band_deg)` = `1.0°`).
+- **`checkEdge(raw, targets, step, options = {})` (`bench-runtime.js:100-120`)**: plumbs `options` to `benchGroupBounds`, `benchRawCorridorAllows(..., options.raw_extra_bounds)`, `checkExpected(raw, step.expected_raw, step ? null : options.allowed_deg)`, and `geometry.sweep(..., options)`.
 
-1. **G0/G1 hardware survey:** Confirm keeping jumper leads (`keep jumper`) and authorize running the G0 register audit + G1 pose/creep/release-sink survey on the classroom arm (and who operates the arm).
-2. **Bands, voltage & ceiling:** Approve provisional `{shoulder_lift: 3°, elbow_flex: 1.5°, wrist_flex: 0°}`, `6.0 V` median / `5.5 V` hard under-load floors for jumper wires, and `60%` ceiling?
-3. **Near-table refusal trade-off (from G2):** G2 passes `student_300` (`5.6% <= 10%` at `budget=512`) and gives `0%` penalty on non-gravity routes, **but** widening `{3°, 1.5°}` reduces `gripper_link` clearance by **`30.0 mm`** (refusing gravity routes below ~57 mm above the table). Is refusing near-table gravity routes in preview acceptable, or should bands be tightened (e.g. via higher P/I or hardware change)?
-4. **Phase 1b fallback:** If G1 shows >20% of gravity steps lack ≥3 ticks pre-move lag, approve a separate Phase 1b geometric fallback design?
-5. **Hidden tab / Return to rest:** When the browser tab is hidden while `settleWatch` is armed, should Studio automatically relax clear joints (`releaseOrAlert`) or only alert? And should Return to rest move into Phase 1 or remain Phase 2?
+---
+
+## 4. Runtime Arrival, Watches, Holding Verification & Protection
+
+### 4.1 Arrival, Step 2+ `fromFresh`, Watch Cleanup & `releaseOrAlert` (`C1-v4`, `H1-v5`, `H2-v5`, `H3-v5`, `L1-v5`)
+Classic constants in `pages-serial.js` (keeping `moveTogether` `holdMS` `500..5000` check at `:467-470` intact):
+
+```js
+const SETTLE = Object.freeze({
+  min_wait_ms: 350, banded_hold_ms: 500, creep_window_ms: 1500,
+  creep_min_ticks: 2, release_wait_ms: 500, drive_rise_pct: 3.0,
+  overload_ms: 1500, undervoltage_ms: 1000,
+});
+```
+
+- **Arrival (`moveTogether:577-613`)**:
+  - Strict exit (`|p - T| <= tolerance`, always active when `!criteria.droop_bands` or `droopBandTicks(j) === 0`): existing `settledSince` + `holdMS` (`500 ms`).
+  - Banded exit (`criteria.droop_bands` present, `!recovery`, `bandTicks = droopBandTicks(j) > 0`, `tolerance < |p - T| <= bandTicks`): requires `now - start >= SETTLE.min_wait_ms` (`350 ms`), no inward error reduction `>= SETTLE.creep_min_ticks` (`2` ticks vs `axis.creepRefError`, updated ONLY when `error <= axis.creepRefError - 2`) within trailing `1500 ms`, AND if `this.telemetryHistory[j].drive_pct.length > 0`, `drive_med` within `<= +SETTLE.drive_rise_pct` (`+3.0%`) of its value at `bandedSettledSince` (bypassing the drive-rise check ONLY when no finite `drive_pct` samples have arrived, `L1-v5`); settles once `observedThrough - bandedSettledSince >= 500 ms`.
+  - **`C1-v4` safety rule**: **`axis.lastProgress` (3 s stall timer at `:596`) resets ONLY on position progress toward `T_j` (`(progressing && error <= tolerance) || error < axis.bestError`), NEVER on rising `drive_med`!** Rising `drive_med > +3.0%` only clears `bandedSettledSince`.
+- **Scoped `isMovingOrFar` & Watch Cleanup (`H2-v5`)**:
+  - `isMovingOrFar(j, activeTargets)` returns `true` ONLY for `Object.hasOwn(activeTargets, j)` OR (`this.watches[j]?.state && this.watches[j].state !== "idle"` && (`this.watches[j].state === "moving"` || `Math.abs(this.current[j] - this.watches[j].target_raw) > this.watches[j].band_ticks` || (this.watches[j].expected_raw !== undefined && `Math.abs(this.current[j] - this.watches[j].expected_raw) > this.watches[j].band_ticks`))).
+  - Add `clearWatches(state = "idle", { clearAlert = false } = {})` on `BrowserFollower`. Call `arm.clearWatches("idle", { clearAlert: true })` in **`release-torque` (`pages-arm.js:1367`, before writing `torque = 0` at `:1372`)** and in **`BrowserFollower.close()` (`pages-serial.js:631`)**.
+  - In `moveTogether` `catch` (`:616-625`): compute `freezeJoints = issued ? [...new Set([...Object.keys(targets), ...SERIAL_JOINTS.filter(j => this.isMovingOrFar(j, targets))])] : watch?.issued ? [watch.joint] : []`; call `await this.holdAfterFailure(freezeJoints, error)`. On success, set `this.watches[j] = { state: "idle" }` for every `j` in `freezeJoints` (preserving untouched within-band `"armed"` watches); if `holdAfterFailure` throws, set `this.watches[j] = { state: "faulted" }` for `freezeJoints`.
+- **Step 2+ `stationary` & `fromFresh` (`pages-serial.js:537-566`, `H1-v5`)**: When `criteria.droop_bands && !criteria.stationary_raw`: for any inactive joint `j` with `this.watches[j]?.state === "armed"`, check BOTH `stationary` (`expected[j]`, `:547`) AND `fromFresh` (`fresh[j]`, `:565`) at `Math.max(0.5, this.watches[j].band_deg)` (`1.0°`) so normal `I = 1` creep back toward `T_j` cannot abort Step 2+; unwatched inactive joints and strict callers stay at `0.5°`. Step 1 `:492-497` stays strict `0.5°`.
+- **Exception-safe `releaseOrAlert(mode, { scanError = null } = {})` (`mode: "poll" | "stop"`, `H3-v5`, `M4-v4`)**:
+  Zero automatic `torque_off`. Uses non-throwing helper `freezeHealthyWatches(armedJoints, sinkRaw)` which filters to joints where `!this.bus.failure`, `(this.bus.feedback?.[j]?.status ?? 0) === 0`, and `Number.isInteger(sinkRaw[j])` inside calibrated `[range_min, range_max]`, writes `SERIAL_REG.goal = sinkRaw[j]` and verifies readbacks inside `try/catch`, returning `null` or `holdErr` (never escaping into `pollLivePose`'s generic `catch`).
+  - If `"stop"` and `!this.hasArmedWatches()`, return `{ status: "idle" }`. If `"stop"` and watches are armed, run fresh entry scan (`try { this.current = await this.bus.positions({ allowFaults: true }); this.pushTelemetrySamples(SERIAL_JOINTS); } catch (err) { scanError = err; }`).
+  - `armedJoints = SERIAL_JOINTS.filter(j => this.watches[j]?.state === "armed")`.
+  - **Step 1 (`this.bus.failure`)**: build `alert` (`SETTLE_WATCH_CHECK_FAILED` + power-cutoff guidance), set `this.watchAlert = alert`, set all `armedJoints` `{ state: "faulted", alerted: true }`, return `{ status: "alerted", alert }`.
+  - **Step 2 (Hard status / range / invalid pos fault — 0 frames)**: `sinkRaw = { ...this.current, ...(scanError?.incomplete_scan?.actual_raw ?? {}) }`; check any `this.bus.feedback?.[j]?.status !== 0` or `validatePositions(sinkRaw)` error inside `try/catch`. On hard fault: `holdErr = await freezeHealthyWatches(armedJoints, sinkRaw)`, set `this.watchAlert = alert` (`SETTLE_WATCH_CHECK_FAILED`, appending power-cutoff notice if `holdErr`), mark all `armedJoints` `{ state: "faulted", alerted: true }`, return `{ status: "alerted", alert }`.
+  - **Step 3 (Transient `scanError` with `!bus.failure` and no hard fault)**: increment `this.incompleteWatchScans`. If `< 3`, return `{ status: "transient" }`. If `>= 3`, call `holdErr = await freezeHealthyWatches(armedJoints, sinkRaw)`, assign `this.watchAlert = alert` (`SETTLE_WATCH_CHECK_FAILED`), mark all `armedJoints` `{ state: "faulted", alerted: true }`, return `{ status: "alerted", alert }`. (Reset `incompleteWatchScans = 0` on clean scan.)
+  - **Step 4 (Clearance via exported `this.bench.pose(sinkRaw)` + droop + `N = 5` protection)**: call `poseBound = this.bench.pose(sinkRaw)` (`bench-runtime.js:168`, NOT private `angles()` or throwing `checkPose()`) inside `try/catch`; an unexpected exception becomes Step 2/3 `SETTLE_WATCH_CHECK_FAILED` + freeze + `"faulted"`. Evaluate ALL `armedJoints`: infer `w.s_eff = Math.sign(sinkRaw[j] - w.target_raw)` when `0`; collect `breaches` when `|sinkRaw[j] - w.target_raw| > w.band_ticks`, `w.expected_raw !== undefined && |sinkRaw[j] - w.expected_raw| > w.band_ticks`, `!poseBound.valid`, or `N = 5` protection tripped (`§4.4`). If `breaches.length`: `holdErr = await freezeHealthyWatches(armedJoints, sinkRaw)`, set `this.watchAlert = { code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: breaches[0].joint, message, at: Date.now() }` (including power-cutoff text if `holdErr`), mark ALL `armedJoints` `{ state: holdErr ? "faulted" : "idle", alerted: true }`, return `{ status: "alerted", alert }`.
+  - **Step 5 (Pass branches)**:
+    - `mode === "poll"`: return `{ status: "ok" }` (watches remain `"armed"`).
+    - `mode === "stop"`: `pBefore = { ...sinkRaw }`; `holdErr = await freezeHealthyWatches(armedJoints, pBefore)` (on `holdErr`, assign `this.watchAlert` `SETTLE_WATCH_CHECK_FAILED`, mark `"faulted"`, return `{ status: "alerted", alert }`); `await serialDelay(SETTLE.release_wait_ms)` (`500 ms`); run post-release scan `positions({ allowFaults: true })` + `pushTelemetrySamples(SERIAL_JOINTS)` inside `try/catch`; verify `!bus.failure`, all `status === 0`, `validatePositions(this.current)`, `N = 5` checks, `this.bench.pose(this.current).valid`, and `|this.current[j] - pBefore[j]| * scale(j) <= 0.5 + 1e-9` for every released joint; mark released watches `"idle"` (or `"faulted"` on bus/status/range fault); set `this.watchAlert` & return `{ status: "alerted", alert }` on failure, else `{ status: "released" }`.
+
+### 4.2 Watch Lifecycle, `allowFaults: true` Telemetry, Serialized `Stop` & Global UI (`H5-v5`, `M3-v5`, `M4-v5`)
+- **Synchronous `"moving"` transition**: before `await this.bus.write(SERIAL_REG.goal, targets, 2)` (`:520`), set `this.watches[j].state = "moving"` and clear `this.watchAlert`. Clean exit inside `(tolerance, bandTicks]` under `criteria.droop_bands` sets `"armed"`; `<= tolerance` sets `"idle"`.
+- **Telemetry polling & idle sampling (`pages-arm.js:1508-1525`, `M4-v5`)**:
+  - Push `arm.pushTelemetrySamples(SERIAL_JOINTS)` on **every** `telemetry` poll (both idle and armed, plus `read-pose`, `read-poses` `:1330`, `connectUSB`) so `N = 5` buffers stay warm continuously.
+  - When `arm.hasArmedWatches()` is true, poll using `positions({ allowFaults: true })`, pass any caught error via `releaseOrAlert("poll", { scanError })`, and collect non-null `alert`s into `alerts` without throwing out of `telemetry`.
+- **`BrowserFollower.snapshot()` (`pages-serial.js:271-277`)**: Expose `armed_watches` (`string[]`), `watch_alert` (`object | null`), and `telemetry_medians` (flat numeric per-joint `{ drive_count, drive_med, voltage_count, voltage_med, temp_count, temp_med }`). Leave `bus.feedback[j]` flat/numeric (`arm-config.js:254`).
+- **Serialized `Stop` & `try/finally { busy = false; }` (`M3-v5`)**:
+  - `action === "stop"` synchronously sets `stopRevision++`, `openOffer = offer = preview = undefined`, `motionRequest.stopRequested = true`, `stopFollowers()`.
+  - Share `drainPromise` across `request`'s `finally` (`:1566-1573`), checkpoints (`deploy:1286`, `move:1298`), and `action === "stop"`:
+    - When `busy === true`: set `pendingStopRelease = true` and `await drainPromise` (if already running or created around the busy operation's exit drain) before returning `{ arms: snapshots(), alerts }`.
+    - When `busy === false` and any arm has armed watches: acquire `busy = true` inside outer `try { await scan?.catch(() => {}); alerts = await drainArmedStopReleases(); } finally { busy = false; }` and return `{ arms: snapshots(), alerts }`.
+    - Wrap `pendingStopRelease` drain inside `request`'s `finally` in an inner `try/finally` so `busy = false` ALWAYS executes even on drain error (`M3-v5`).
+- **UI surfacing, `#studio-watch-banner` & `visibilitychange` (`H5-v5`, `M3-v5`)**:
+  - Add global `<div id="studio-watch-banner" hidden>` (`index.html`, button `#stop-watch-hold` calling the same Stop handler). In `studio.js:268`, `hasArmedWatches = Object.values(armSnapshots).some(a => a.armed_watches?.length)`; set `get("stop-motion").disabled = !moving && !hasArmedWatches`; show `#studio-watch-banner` whenever **`hasArmedWatches && !moving`** regardless of `#replay.hidden` (so Setup stage transitions `studio-setup-workflow.js:166` and top tabs `studio.js:116` never hide Stop!), and re-parent it into `document.querySelector("dialog:modal")` when a modal is open (`studio.js:27-37` pattern).
+  - In `studio.js:581-593` (`hook("move")` `catch`): call `const t = await api("telemetry").catch(() => null); if (t?.arms) acceptArms(t.arms);` before `updateControls()`. In `hook("stop-motion")` & `#stop-watch-hold`: call `acceptArms(res.arms)`, show `res.alerts`, `updateControls()`. In `pollLivePose` (`studio.js:859-875`): surface `result.alerts` and deduplicated `arm.watch_alert` (`lastShownAlertAt`) BEFORE/OUTSIDE `if (armSnapshots === previous)` (`M3-v5`).
+  - In `hostedArm` (`pages-arm.js`): `if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => { if (document.hidden && ([...followers.values()].some(a => a.moving || a.hasArmedWatches()))) request("stop", { reason: "tab_hidden" }).catch(() => {}); });`.
+
+### 4.3 Torque-On `500 ms` Sag Wait & `sampleDroopState(hold, expected)` (`H4-v5`, `L3`)
+`holdCurrentPose` (`pages-serial.js:360-405`) stays strict through `:401` (`torque = 1` verified). **ONLY AFTER `:401`** and ONLY when passed `{ settleWaitMs: SETTLE.release_wait_ms, droopBands, expected }` from droop-enabled `moveTogether:499` (default `settleWaitMs = 0`, preserving strict callers & `tests/pages-serial.test.cjs:533-546`):
+1. Sleep `500 ms` in `100 ms` slices checking `if (this.stopped) throw new Error("Hold stopped.");`.
+2. Call `this.sampleDroopState(hold, expected, { droopBands })`:
+   - `raw = await this.bus.positions()`, update `this.current = raw`, call **`this.validatePositions(raw)`** immediately (`L3`), `this.pushTelemetrySamples(SERIAL_JOINTS)`, `this.bench.readSample(raw)`, `this.bench.checkPose(raw)`.
+   - For each `j` (`band = droopBands?.[j] ? droopBandDeg(j) : 0`, `maxAllowed = Math.max(0.5, band)`):
+     - `errHold = Math.abs(raw[j] - hold[j]) * this.scale(j);`
+     - `errExpected = expected ? Math.abs(raw[j] - expected[j]) * this.scale(j) : errHold;`
+     - Throw if `errHold > maxAllowed + 1e-9 || errExpected > maxAllowed + 1e-9`.
+     - If `band > 0 && (errHold > 0.5 + 1e-9 || errExpected > 0.5 + 1e-9)`, arm `this.watches[j]` (`{ state: "armed", target_raw: hold[j], expected_raw: expected?.[j] ?? hold[j], band_deg: band, band_ticks: droopBandTicks(j), s_eff: Math.sign(raw[j] - hold[j]), alerted: false }`), else `{ state: "idle" }`.
+3. `moveTogether:500` (`benchPrewrite`) then passes armed-watch `allowed_deg` / `start_box_rad` / `raw_extra_bounds`. `open-pose` stays strict `0.5°`.
+
+### 4.4 Per-Field `N = 5` History, `boundedSettling` & `assessMotorHealth` (`M2-v4`, `M4-v5`, `L1-v5`)
+- Store **per-field** circular arrays (`maxLen = 5`, finite numbers only, so missing synthetic fields like `drive_pct` in `tests/bench-usb-harness.cjs:32` never block `voltage_med` / `temp_med`) inside **`this.telemetryHistory[j] = { drive_pct: [], voltage: [], temperature: [], current_mA: [] }`** on **`BrowserFollower`** (leaving `bus.feedback[j]` flat/numeric for **`arm-config.js:254`**).
+- Fallback config: `const HEALTH_DEFAULTS = Object.freeze({ lowVoltage: 6.8, loadLowVoltage: 6.0, hotCelsius: 55, capMarginPercent: 2, fullDrivePercent: 98 });` via `typeof MOTOR_HEALTH !== "undefined" ? MOTOR_HEALTH : HEALTH_DEFAULTS`.
+- **Armed-watch / active-move trip rules (`field.length >= 5`)**:
+  - `temp_med >= health.hotCelsius` (`55 °C`) -> immediate abort / watch alert (`SETTLE_WATCH_DROOP_EXCEEDED`).
+  - `voltage_med < health.loadLowVoltage` (`6.0 V`) sustained `>= 1000 ms` during armed hold -> watch alert.
+  - **Stationary armed-watch overload only**:
+    `const motor = this.motorConfig?.motors?.[j];`
+    `const cap = motor ? Math.min(motor.power_on_cap, motor.active_cap) / 10 : 100;`
+    `const overloadPct = Math.min(60, Math.max(20, cap - health.capMarginPercent));`
+    `drive_med >= overloadPct` sustained `>= 1500 ms` -> `SETTLE_WATCH_DROOP_EXCEEDED` + `freezeHealthyWatches` (no `torque_off`).
+- **Single-packet cleanup**:
+  - `boundedSettling` (`pages-serial.js:591-595`): ALWAYS retain `!recovery && joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 && feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 && feedback.status === 0 && feedback.current_mA >= 0 && feedback.current_mA < 800` (`tests/pages-serial.test.cjs:417`), and evaluate `drive <= 30`, `7 <= voltage <= 8`, `temp < 50` using `med.drive_med` / `med.voltage_med` / `med.temp_med` whenever each per-field buffer count `>= 5` (raw `feedback` only while `< 5`).
+  - `assessMotorHealth(config, feedback = {}, { now, medians } = {})` (`motor-health.js:39-71`, called at **`studio.js:1361`** with `{ now: performance.now(), medians: initialized.telemetry_medians }`): emit `FAULT` bits immediately; when `medians !== undefined`, evaluate `HOT` ONLY when `medians[j]?.temp_count >= 5` (`temp_med >= hotCelsius`) and `LOW_VOLTAGE` ONLY when joints with `voltage_count >= 5` report `voltage_med < lowVoltage`; preserve raw fallback when `medians === undefined` for `tests/motor-health.test.cjs`.
+
+---
+
+## 5. Phase 0 Survey Results & Phase 1 Verification Plan
+
+### 5.1 Phase 0 Complete Summary (`G0` ✅ · `G1` ✅ · `G2` ✅)
+- **G0 (`so101-lab/logs/g0-audit-20261216-133154.json`, PASS)**: All 9 STS3215 protection registers verified across IDs 1–6 at `7.4–7.5 V` idle (`4.0–8.0 V`, `70 °C`, `Protective_Torque 20%`, `2000 ms` timers, `Unloading_Condition 0x2C`, arm caps `100%` / `3250 mA` / `80%`, gripper `50%` / `1625 mA` / `25%`).
+- **G1 (`so101-lab/logs/g1-survey-20261216-133636.json`, PASS)**:
+  - `shoulder_lift`: `p95_3s = 0.62°`, `p95_8s = 0.44°`, `max_creep = 1.34 t/s`, `p95_drive = 14.1%`, `min_v_p05 = 7.2 V`, `d_release = 0.00°` -> **`DROOP_BAND_DEG = 1.0°` (`11` ticks)**.
+  - `elbow_flex`: `p95_3s = 0.35°`, `p95_8s = 0.35°`, `max_creep = 0.13 t/s`, `p95_drive = 12.8%`, `min_v_p05 = 7.2 V`, `d_release = 0.00°` -> **`DROOP_BAND_DEG = 0.0°` (`0` ticks)**.
+  - `wrist_flex`: `p95_3s = 0.53°`, `p95_8s = 0.53°`, `max_creep = 0.0 t/s`, `p95_drive = 4.6%`, `min_v_p05 = 7.1 V`, `d_release = 0.00°` -> **`DROOP_BAND_DEG = 1.0°` (`11` ticks)**.
+  - Single-packet ADC glitches (`75–83 °C` temp spikes at `28–29 °C` median; `5.5 V` dips) observed live.
+- **G2 (`scripts/check-droop-band-refusals.cjs`, PASS)**:
+  - Conservative `{3.0°, 1.5°}` (`30.0 mm` gripper cost, `budget = 192`): `0/10` (`0%`) `codebook_examples`, `8/125` (`6.40%`, max `3.67 mm`) `student_300`, `2/4` (`50%`) `near_table_20`.
+  - Final `{1.0°, 0.0°, 1.0°}` (`10.3 mm` gripper cost, `budget = 192`): `cand_1_0_1_preview` -> **`0/10` (`0%`)** `codebook_examples`, **`1/125` (`0.8%`, 1 clearance, max `3.55 mm`)** `student_300`, **`0/4` (`0%`, max `1.66 mm`)** `near_table_20`; `cand_1_0_1_runtime2x` -> **`0/10` (`0%`)** `codebook_examples`, **`5/125` (`4.0%`, max `2.86 mm`)** `student_300`, **`0/4` (`0%`, max `1.72 mm`)** `near_table_20`.
+  - Note (`L3-v5`): `check-droop-band-refusals.cjs:101` uses `Math.ceil((0.5 + 1.0 - 1e-9) / s)` (`18` ticks) vs runtime `5 + 11 = 16` ticks (`Math.floor`), so runtime refusal rates are strictly `<=` G2's reported figures.
+
+### 5.2 Exact Touchpoints & Phase 1 Acceptance Tests
+- **Code touchpoints**: `so101-route-settings.js:1-2`; `bench-geometry.js:158-290`; `bench-planner.js:86-98`; `bench-runtime.js:94-120, 177-210`; `motor-health.js:39-71`; `arm-config.js:254`; `pages-serial.js:188-209, 271-277, 324, 331-405, 443-464, 466-637`; `pages-arm.js:229-268, 850, 1285-1322, 1330, 1367, 1431-1466, 1499-1573`; `studio.js:27-37, 116, 268, 487, 581-593, 615-620, 854-884, 1361`; `index.html:293-301, 704-718`; `tests/bench-usb-harness.cjs:7-13`.
+- **Phase 1 unit & browser tests**: cover `C1-v4`/`L1-v5` (`I = 1` obstruction + `drive_pct` missing bypass), `H1-v5` (Step 2+ `I = 1` creep inside `1.0°` without `fromFresh` false abort + strict `tests/pages-serial.test.cjs:391-459, 469, 490-546` non-regression), `H2-v5` (`release-torque`, `close()`, `moveTogether` catch cleanup), `H3-v5` (non-throwing `releaseOrAlert` + `pose()` + `"stop"` 500 ms re-read fault checks), `H4-v5` (`hold` vs `expected` in `sampleDroopState`), `H5-v5`/`M3-v5` (`#studio-watch-banner` visible across Setup/tab switches & modals + busy `Stop` / `finally` / alert refresh), `M1-v5`/`M2-v5` (asymmetric `raw_extra_bounds` + `!arm.holding` Step `0` `compile`), `M4-v5` (idle `telemetry` -> `assessMotorHealth` single-packet `83 °C`/`5.5 V` spike immunity), and live WebSerial `/dev/cu.usbmodem5B790152221` hardware gate.
