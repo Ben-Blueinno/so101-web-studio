@@ -1,8 +1,8 @@
 "use strict";
 
 const STUDIO_RELEASE = Object.freeze({
-  channel: "dev",
-  modes: Object.freeze(["single", "dual"]),
+  channel: "main",
+  modes: Object.freeze(["single"]),
 });
 
 const hostedArm = (() => {
