@@ -11,11 +11,34 @@ const programLibrary = get("program-library");
 let render, initialized, currentStep, previewId;
 let armSnapshots = {}, simulatedPoses = {}, missingFollowers = [];
 let animation = 0, settings, moving = false, calibrating = false, actionPending = false;
+const servoSummaries = {};
 let compiling = false;
 let simulating = false;
 let returningToRest = false;
+let setupWorkflow, setupMotion;
+let previewFollowers = [];
+let deploymentIssue = "";
 let routeStopped = false;
 let pythonEditor;
+const errorNotice = get("studio-error-notice");
+const errorMessage = get("studio-error-message");
+let errorNoticeDialog;
+function showStudioError(message) {
+  const modal = document.querySelector("dialog:modal");
+  if (modal) {
+    modal.append(errorNotice);
+    if (errorNoticeDialog !== modal) {
+      errorNoticeDialog = modal;
+      modal.addEventListener("close", () => {
+        if (errorNotice.parentElement === modal) document.body.append(errorNotice);
+        if (errorNoticeDialog === modal) errorNoticeDialog = undefined;
+      }, {once:true});
+    }
+  } else if (errorNotice.parentElement !== document.body) document.body.append(errorNotice);
+  errorNotice.hidden = false;
+  errorMessage.textContent = message;
+}
+get("studio-error-dismiss").onclick = () => { errorNotice.hidden = true; errorMessage.textContent = ""; };
 const modeSelector = get("robot-mode");
 const taskStages = new Map([...document.querySelectorAll("[data-task-stage]")].map(stage => [
   stage.dataset.taskStage, stage,
@@ -24,51 +47,84 @@ let activeMode = "single";
 let cleanProgram, guideDraw, guideFrame;
 
 async function api(action, data = {}) {
-  const result = await hostedArm.request(action, data);
+  if (action === "open-pose-prepare") rangeFaultUI.retry(data.label);
+  let result;
+  try { result = await hostedArm.request(action, data); }
+  catch (error) { rangeFaultUI.error(error); throw error; }
+  rangeFaultUI.result(action, result);
   if (result?.profiles) {
     settings = result;
     for (const card of armCards.values()) card.setSettings(result);
+    setupWorkflow?.observe();
   }
   return result;
 }
 
+function isCancelledUsbChoice(id, error) {
+  return (id === "connect-usb" || id === "cal-start" || id === "cal-apply") &&
+    (error.name === "NotFoundError" || error.message === "No USB port was selected.");
+}
 function hook(id, fn, status = programStatus) {
   get(id).onclick = async () => {
     try {
-      await fn();
+      return await fn();
     } catch (error) {
       status.textContent = error.message;
+      showStudioError(error.message);
+      return false;
     }
   };
 }
 
-function confirmAction(message, buttonText = "Continue") {
+let confirmationPoseGuide;
+function confirmAction(message, buttonText = "Continue", poseGuide, cancelText = "Cancel", title = "Confirm action") {
   const dialog = get("confirm-dialog");
   dialog.returnValue = "";
+  get("confirm-title").textContent = title;
   dialog.querySelector('button[value="confirm"]').textContent = buttonText;
+  dialog.querySelector('button[value="cancel"]').textContent = cancelText;
   get("confirm-message").textContent = message;
+  confirmationPoseGuide ??= createManualPoseGuide(get, "confirm-pose");
+  if (confirmationPoseGuide.show(poseGuide?.kind, poseGuide?.pose) === false && poseGuide?.kind === "measured")
+    throw new Error("The measured model could not be displayed. Open the preview with 3D graphics enabled before reviewing.");
   return new Promise(resolve => {
     dialog.addEventListener("close", () => resolve(dialog.returnValue === "confirm"), {once: true});
     dialog.showModal();
   });
 }
 
-const tabs = [...document.querySelectorAll('[role="tab"]')];
+const rangeFaultUI = createRangeFaultUI({
+  confirm: confirmAction,
+  canPrompt: () => !moving && !returningToRest && !calibrating && !actionPending
+    && !compiling && !simulating && !get("confirm-dialog").open,
+  navigate(label, view) {
+    selectView("setup");
+    setupWorkflow.visit(view === "calibration" ? "calibrate" : "connect", label);
+    if (view === "hardware") setupWorkflow.openMaintenance(label, "rest");
+  },
+});
+
+const tabs = [...document.querySelectorAll('[role="tab"]:not([hidden])')];
+const setupViews = {hardware:"connect", calibration:"calibrate", settings:"prepare", program:"program", deployment:"program"};
 function selectView(view) {
-  if (moving && !returningToRest && view !== "deployment") return;
+  const stage = setupViews[view];
+  if (setupWorkflow?.locked() && !(view === "deployment" && !get("setup").hidden)) return;
   closeStudioDropdown();
+  const target = stage ? "setup" : view;
   for (const tab of tabs) {
-    const current = tab.dataset.view === view;
+    const current = tab.dataset.view === target;
     get(tab.dataset.view).hidden = !current;
     tab.setAttribute("aria-selected", current);
     tab.tabIndex = current ? 0 : -1;
   }
-  get("codebook-switch").hidden = view !== "program";
-  if (view === "deployment") setCodebook(false);
-  if (view === "program" || view === "deployment") {
-    get(view).append(get("simulation-side-panel"));
+  if (stage && !(view === "deployment" && setupWorkflow?.locked())) setupWorkflow?.visit(stage);
+  if (view === "settings") setupWorkflow?.openMaintenance(setupWorkflow.selected(), "tuning");
+  if (view === "deployment") {
+    setCodebook(false);
+    expandEditor(false);
+    get("deployment-status").scrollIntoView({block:"nearest"});
   }
-  if (view === "program") pythonEditor?.refresh();
+  setupWorkflow?.sync();
   if (view === "getting-started") {
     initGuideDemo();
     resetGuideDemo();
@@ -93,7 +149,7 @@ for (const button of document.querySelectorAll("[data-open-tab]")) {
     const tab = get("tab-" + button.dataset.openTab);
     if (tab.disabled) return;
     selectView(tab.dataset.view);
-    tab.focus();
+    (tab.hidden ? get("setup-title") : tab).focus();
   };
 }
 
@@ -121,11 +177,11 @@ get("close-codebook").onclick = () => {
 
 document.addEventListener("click", event => {
   const button = event.target.closest("[data-help-view]");
-  if (!button) return;
+  if (!button || setupMotion) return;
     const view = button.dataset.helpView;
-    const titles = {hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
+    const titles = {program:"Program", deployment:"Deployment review", settings:"Motor tuning and arm profile", calibration:"Calibrate", verification: "Setup and test", hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
     const label = button.dataset.helpComponent ?? "";
-    const title = titles[view] ?? tabs.find(tab => tab.dataset.view === view).textContent;
+    const title = titles[view] ?? tabs.find(tab => tab.dataset.view === view)?.textContent ?? "Help";
     get("help-title").textContent = title + (label ? " · Arm " + label : "");
     get("help-content").replaceChildren(get("help-" + view).content.cloneNode(true));
     for (const item of get("help-content").querySelectorAll("[data-mode]")) {
@@ -188,17 +244,19 @@ function initGuideDemo() {
 }
 
 function updateControls() {
-  for (const tab of tabs) tab.disabled = moving && !returningToRest && tab.dataset.view !== "deployment";
+  for (const tab of tabs) tab.disabled = Boolean(setupWorkflow?.locked()) && tab.dataset.view !== "setup";
+  const unreviewed = setupWorkflow?.unreviewed(previewFollowers) ?? [];
   get("deploy").hidden = !previewId || compiling || simulating;
-  get("deploy").disabled = !previewId || missingFollowers.length > 0 || (!initialized && !Object.keys(armSnapshots).length)
+  get("deploy").disabled = !previewId || unreviewed.length > 0 || missingFollowers.length > 0 || (!initialized && !Object.keys(armSnapshots).length)
     || Boolean(currentStep) || moving || actionPending || compiling || simulating || calibrating;
   get("deploy").title = missingFollowers.length
     ? `Connect ${missingFollowers.join(" and ")} and preview again to prepare deployment`
-    : "Prepare deployment";
+    : unreviewed.length ? "Review calibration for " + unreviewed.join(" and ") : "Prepare deployment";
   if (!currentStep && !moving && !actionPending) {
-    deploymentStatus.textContent = previewId && missingFollowers.length ? `Connect ${missingFollowers.map(label => "follower " + label).join(" and ")} and preview again.`
-      : !previewId ? "Preview your program in Simulation to prepare a route."
-      : "In Simulation, select Prepare deployment beside Play to review the joint targets.";
+    deploymentStatus.textContent = deploymentIssue || (previewId && missingFollowers.length ? `Connect ${missingFollowers.map(label => "follower " + label).join(" and ")} and preview again.`
+      : unreviewed.length ? "Review calibration for " + unreviewed.join(" and ") + " before deploying."
+      : !previewId ? "Simulate your program to prepare a route."
+      : "Select Prepare deployment beside Play to review the joint targets.");
   }
   get("preview").disabled = !render || compiling || moving || Boolean(currentStep) || actionPending;
   const modeLocked = compiling || simulating || moving || calibrating || Boolean(currentStep) || actionPending;
@@ -209,10 +267,15 @@ function updateControls() {
   get("move").disabled = moving || !currentStep || get("route-targets").hidden;
   get("stop-motion").disabled = !moving || !currentStep;
   get("discard").disabled = moving || !currentStep;
-  code.readOnly = Boolean(currentStep) || actionPending;
+  code.readOnly = Boolean(currentStep) || actionPending || moving || Boolean(setupMotion);
+  for (const button of document.querySelectorAll("[data-help-view]")) button.disabled = Boolean(setupMotion);
+  get("program-editor").inert = Boolean(setupMotion);
+  get("codebook-panel").inert = Boolean(setupMotion);
+  for (const id of ["program-save", "program-files", "expand-editor", "codebook-switch"]) get(id).disabled = code.readOnly;
   if (pythonEditor && pythonEditor.getOption("readOnly") !== code.readOnly) pythonEditor.setOption("readOnly", code.readOnly);
   updateComponentCards();
   for (const card of armCards.values()) card.sync();
+  setupWorkflow?.sync();
 
 }
 
@@ -243,6 +306,7 @@ function resetPreview(resetModel = true) {
   animation++;
   simulating = false;
   previewId = undefined;
+  previewFollowers = [];
   missingFollowers = [];
   get("stop-preview").disabled = true;
   if (resetModel) {
@@ -275,6 +339,7 @@ hook("expand-editor", () => {
 });
 
 code.oninput = () => {
+  for (const card of armCards.values()) card.invalidateOpenPose?.();
   updateLineNumbers();
   const wasSimulating = simulating;
   resetPreview(false);
@@ -340,6 +405,7 @@ function animate(route, id, missing) {
     const live = liveModels();
     drawScene({...simulatedPoses, ...live});
     previewId = id;
+    previewFollowers = [...routedLabels];
     missingFollowers = missing;
     get("stop-preview").disabled = true;
     get("live-pose-status").hidden = !Object.keys(live).length;
@@ -390,6 +456,7 @@ function animate(route, id, missing) {
 
 hook("preview", async () => {
   if (currentStep) return;
+  deploymentIssue = "";
   expandEditor(false);
   resetPreview(false);
   compiling = true;
@@ -437,7 +504,7 @@ function showStep(step) {
       .map(action => action.follower ?? "A")));
     stepStatus.textContent = moving
       ? `Running step ${step.index + 1}/${step.count}.`
-      : `Follower ${[...labels].join(" and ")} will move. Check the full paths, including clearance between the arms. Keep hands clear before confirming.`;
+      : `Follower ${[...labels].join(" and ")} will move. Targets are sent directly at the servos’ configured speed. Check the full paths, including clearance between the arms. Keep hands clear before confirming.`;
     if (list.hidden && !moving) stepStatus.textContent = "Update and reconnect the Studio bridge to review and run a full route.";
   } else if (step?.done) {
     stepStatus.textContent = `Route complete. Verified ${step.count} of ${step.count} moves from encoder readings.`;
@@ -448,15 +515,28 @@ function showStep(step) {
 hook("deploy", async () => {
   updateControls();
   if (get("deploy").disabled) return;
-  actionPending = true;
   selectView("deployment");
+  actionPending = true;
+  const owner = setupMotion = {kind:"program", preparing:true};
   deploymentStatus.textContent = "Preparing route…";
   updateControls();
   try {
     get("move-result").textContent = "";
-    showStep(await api("deploy", {preview_id: previewId}));
-    deploymentStatus.textContent = "Route ready for review.";
+    const plan = await api("deploy", {preview_id: previewId});
+    if (owner.stopped) {
+      await api("discard");
+      deploymentIssue = "Deployment stopped. Simulate the route again before preparing deployment.";
+      resetPreview();
+      return;
+    }
+    showStep(plan);
+    deploymentStatus.textContent = "Route ready. Servo speed can differ from the preview.";
+  } catch (error) {
+    deploymentIssue = error.message + " Simulate the route again before preparing deployment.";
+    if (!owner.stopped) showStudioError(deploymentIssue);
+    resetPreview(false);
   } finally {
+    setupMotion = undefined;
     actionPending = false;
     updateControls();
   }
@@ -467,6 +547,7 @@ hook("move", async () => {
   actionPending = true;
   moving = true;
   routeStopped = false;
+  setupMotion = {kind:"program"};
   get("route-targets").hidden = true;
   get("move-result").textContent = "";
   const feedback = get("route-feedback");
@@ -502,8 +583,10 @@ hook("move", async () => {
     showStep({});
     resetPreview();
     stepStatus.textContent = error.message;
+    if (!routeStopped) showStudioError(error.message);
   } finally {
     feedback.hidden = true;
+    setupMotion = undefined;
     moving = false;
     actionPending = false;
     updateControls();
@@ -519,13 +602,19 @@ function showRouteFeedback(pose, live) {
   const readings = actions.map(({follower, joint}) => ({
     follower, joint, target: (follower ? armSnapshots[follower]?.pose : pose)?.[joint + ".pos"],
   }));
+  const drive = actions.flatMap(({follower, joint}) => {
+    const feedback = armSnapshots[follower ?? "A"]?.feedback?.[joint];
+    if (!feedback || performance.now() - feedback.sampled_at > 1500) return [];
+    return [`${follower ?? "A"} · ${JOINTS[joint]} · drive duty ${feedback.drive_pct.toFixed(1)}% · phase current ${feedback.current_mA.toFixed(0)}mA · ${feedback.voltage.toFixed(2)}V · ${feedback.temperature}°C · status 0x${feedback.status.toString(16)}`];
+  });
   get("route-feedback").textContent = live && readings.every(({target}) => Number.isFinite(target))
-    ? `Live encoder readings · ${readings.map(targetText).join(" · ")}`
+    ? `Live encoder readings · ${readings.map(targetText).join(" · ")}${drive.length ? " · " + drive.join(" · ") : ""}`
     : "Waiting for live encoder feedback…";
 }
 
 hook("stop-motion", async () => {
   routeStopped = true;
+  if (setupMotion) setupMotion.stopped = true;
   stepStatus.textContent = "Stopping route…";
   await api("stop");
 }, stepStatus);
@@ -637,9 +726,12 @@ function downloadPython(source, filename) {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-hook("program-download", () => {
+hook("program-download", async () => {
   const filename = get("program-name").value.replace(/[^\w-]/g, "-") || "my-route";
-  downloadPython(code.value, filename);
+  const result = await exportWithBenchReview(api, "export-configurations", {mode: activeMode}, confirmAction);
+  if (!result) return;
+  const {configurations} = result;
+  downloadPython(armConfigSource(code.value, configurations), filename);
 });
 const exportDialog = get("export-dialog");
 const exportStatus = get("export-status");
@@ -658,7 +750,9 @@ get("generate-function").onclick = async () => {
   get("copy-function").disabled = get("download-function").disabled = true;
   exportDialog.showModal();
   try {
-    const {code: generated} = await api("export-lerobot", {source, label: "A"});
+    const result = await exportWithBenchReview(api, "export-lerobot", {source, label: "A", mode: activeMode}, confirmAction);
+    if (!result) { if (isCurrent()) exportDialog.close(); return; }
+    const {code: generated} = result;
     if (!isCurrent()) return;
     exportCode.value = generated;
     exportFrame.hidden = false;
@@ -672,7 +766,7 @@ get("generate-function").onclick = async () => {
     exportEditor?.refresh();
     get("copy-function").disabled = get("download-function").disabled = false;
   } catch (error) {
-    if (isCurrent()) exportStatus.textContent = error.message;
+    if (isCurrent()) { exportStatus.textContent = error.message; showStudioError(error.message); }
   } finally {
     if (isCurrent()) exportLoading.hidden = true;
   }
@@ -708,24 +802,43 @@ get("program-file").onchange = async event => {
   event.target.value = "";
   if (!file) return;
   try {
-    if (file.size > 20000) throw new Error("This file is too large.");
+    if (file.size > 16020000) throw new Error("This file is too large.");
     let text = await file.text();
     if (/\.json$/i.test(file.name)) text = routeToPython(JSON.parse(text));
-    openCode(text, file.name.replace(/\.(py|json)$/i, ""));
+    const executable = armConfigExecutableSource(text);
+    const configurations = armConfigFromSource(text);
+    if (configurations) {
+      const labels = Object.keys(configurations).filter(label => configurations[label].bench_map);
+      const expected_bench_maps = {};
+      if (labels.length) {
+        const settings = await api("settings");
+        for (const label of labels) expected_bench_maps[label] = settings.bench_maps?.[label] ?? null;
+      }
+      const replacements = labels.filter(label => expected_bench_maps[label]);
+      if (replacements.length && !await confirmAction(`Replace the saved tabletop estimates for Arm ${replacements.join(" and Arm ")} with the imported unverified estimates?`, "Replace estimates")) return;
+      await api("config-import", {bundle: {schema_version: 1, arms: configurations},
+        replace: replacements.length > 0, expected_bench_maps});
+    }
+    openCode(executable, file.name.replace(/\.(py|json)$/i, ""));
   } catch (error) {
     programStatus.textContent = error.message;
+    showStudioError(error.message);
   }
 };
 
 function acceptArms(arms) {
   armSnapshots = arms;
+  setupWorkflow?.observe();
   initialized = arms.A;
   const labels = Object.keys(arms).sort();
   const status = labels.length ? `Connected · ${labels.join(" and ")}` : "Browser simulator";
   if (get("connection").textContent !== status) get("connection").textContent = status;
   for (const label of ["A", "B"]) {
     const indicator = get("usb-status-" + label);
-    const text = arms[label] ? (arms[label].at_rest ? "Connected · At rest" : "Connected · Away from rest") : "Disconnected";
+    const arm = arms[label];
+    const text = arm ? (arm.torque_state === "unknown" ? "Torque unknown · Keep supported"
+      : arm.torque_released === true && arm.torque_state === "off" && !arm.hold_unverified ? "Torque off"
+      : arm.holding && !arm.hold_unverified ? (arm.at_rest ? "Holding torque · At rest" : "Holding torque · Away from rest") : arm.torque_state === "on" ? "Torque enabled · Hold not verified" : "Torque unknown · Keep supported") : "Disconnected";
     if (indicator.textContent !== text) indicator.textContent = text;
   }
   updateControls();
@@ -749,8 +862,9 @@ async function pollLivePose() {
         else connected(result.arm);
         showRouteFeedback(result.arm?.pose, result.live);
         if (!simulating) {
-          const active = result.active ?? {[result.arm.label]: result.joints ?? (result.joint ? [result.joint] : [])};
+          const active = result.active ?? {[result.arm?.label ?? "A"]: result.joints ?? (result.joint ? [result.joint] : [])};
           drawScene({...simulatedPoses, ...liveModels()}, active, "physical");
+          setupWorkflow?.renderRest(setupMotion, armSnapshots, active, result.live);
         }
         status.hidden = simulating;
         const source = result.live ? "Live encoder pose" : "Last measured pose";
@@ -801,7 +915,7 @@ function updateComponentCards() {
     const card = get("component-" + label);
     card.hidden = !labels.includes(label);
     get("component-title-" + label).textContent = activeMode === "dual" ? (label === "A" ? "Right arm · A" : "Left arm · B") : "Arm A";
-    get("component-servo-" + label).textContent = "Servo settings · " + (armSnapshots[label] ? "Read from motors" : "Not checked");
+    get("component-servo-" + label).textContent = "Servo settings · " + (armSnapshots[label] ? servoSummaries[label] ?? "Read from motors" : "Not checked");
     const file = settings?.profiles[label]?.calibration_file;
     get("component-calibration-" + label).textContent = "Calibration file · " + (file ? file.split(/[/\\]/).at(-1) : "None selected");
     card.dataset.connected = Boolean(armSnapshots[label]);
@@ -825,14 +939,19 @@ const armCards = new Map();
 function createArmCards(label, data) {
   const armId = label;
   const get = id => document.getElementById(armId + "-" + id);
-  let initialized, settings = data;
+  let initialized, settings = data, lastCalibrationError = false;
   const armStatus = get("arm-status"), calStatusMessage = get("cal-status-message");
   const settingsStatus = get("settings-status"), calibrationLibrary = get("cal-library");
   const armApi = (action, data = {}) => api(action, {...data, label: armId});
+  const calibrationPoseGuide = createManualPoseGuide(get, "cal-pose");
   const armName = () => activeMode === "dual" ? (armId === "A" ? "Right arm · A" : "Left arm · B") : "Arm A";
   function hook(id, fn, status = armStatus) {
     get(id).onclick = async () => {
-      try { await fn(); } catch (error) { status.textContent = error.message; }
+      try { return await fn(); } catch (error) {
+        status.textContent = error.message;
+        if (!isCancelledUsbChoice(id, error)) showStudioError(`Arm ${label} · ${error.message}`);
+        return false;
+      }
     };
   }
   function connected(arm) {
@@ -854,46 +973,67 @@ function createArmCards(label, data) {
     }, status);
   }
   const armLabel = () => ({label: armId});
+  armAction("read-torque", async () => {
+    try {
+      const arm = await armApi("read-torque");
+      connected(arm);
+      armStatus.textContent = arm.torque_state === "off" ? "All six torque registers read off. Keep the arm supported."
+        : arm.torque_state === "on" ? "All six torque registers read on. Position holding is not verified; keep the arm supported."
+        : "Motor torque states are mixed or unknown. Keep the arm supported.";
+    } catch (error) { if (error.arm) connected(error.arm); throw error; }
+  });
   armAction("read-pose", async () => {
     connected(await armApi("read-pose"));
     resetPreview();
     previewStatus.textContent = "Preview updated from the arm. Run your program from this pose.";
     armStatus.textContent = "Read all six joints and updated the 3D starting pose.";
   });
+  armAction("hold-pose", async () => {
+    if (!await confirmAction(`Hold the current pose of ${armName()}? Keep the arm supported while current encoder goals are written, checked, and torque is enabled on all six motors. Torque can settle the arm. Remove supports from the movement path only after hold is verified.`, "Enable holding torque", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
+    connected(await armApi("hold-pose", {confirmed: true}));
+    armStatus.textContent = "Holding torque verified on all six motors. Check the arm holds its pose, then clear supports from the full test path before saving rest or moving.";
+  });
   armAction("save-rest", async () => {
-    if (!await confirmAction(`Save the current position of ${armName()} as its rest pose?`)) return;
+    if (!await confirmAction(`Save the current position of ${armName()} as its rest pose?`, "Save rest", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     connected(await armApi("save-rest"));
     armStatus.textContent = "Saved the current position as rest for this follower.";
   });
   armAction("return-rest", async () => {
-    const plan = await armApi("prepare-rest");
-    connected(plan.arm);
-    if (!plan.token) {
-      armStatus.textContent = "The arm is already at rest.";
-      return;
-    }
-    const order = plan.joints.map(joint => JOINTS[joint]).join(", ");
-    if (!await confirmAction(`${armName()} will move to its rest pose, one joint at a time: ${order}. Confirm the entire path is clear before continuing.`)) {
-      armStatus.textContent = "Return to rest cancelled.";
-      return;
-    }
-    returningToRest = moving = true;
-    resetPreview();
-    armStatus.textContent = "Returning to rest…";
+    const owner = setupMotion = {label, kind:"rest"};
+    setupWorkflow?.renderRest(owner, armSnapshots, {}, false);
+    updateControls();
     try {
-      connected(await armApi("return-rest", {token: plan.token}));
+      const plan = await armApi("prepare-rest");
+      if (owner.stopped) { armStatus.textContent = "Return to rest stopped. Review a fresh return before moving."; return; }
+      connected(plan.arm);
+      if (!plan.token) {
+        armStatus.textContent = "The arm is already at rest.";
+        return;
+      }
+      const order = plan.steps ? plan.steps.map((step, index) => `${index + 1}. ${JOINTS[step.joint]} → ${step.target.toFixed(2)}${step.joint === "gripper" ? "%" : "°"} (raw ${step.raw_target})`).join("\n") : plan.joints.map(joint => JOINTS[joint]).join(", ");
+      if (!await confirmAction(`${armName()} will move to its rest pose, one joint at a time in steps of at most 3° / 3 percentage points:\n${order}\nConfirm the entire path is clear before continuing.`)) {
+        armStatus.textContent = "Return to rest cancelled.";
+        return;
+      }
+      if (owner.stopped) return;
+      returningToRest = moving = true;
+      resetPreview();
+      armStatus.textContent = "Returning to rest…";
+      connected(await armApi("return-rest", {token: plan.token, confirmed: true}));
       drawScene(liveModels());
       armStatus.textContent = "The arm reached its rest pose. Preview your route again before deployment.";
     } finally {
       returningToRest = moving = false;
+      setupMotion = undefined;
     }
   });
   hook("stop-rest", async () => {
+    if (setupMotion) setupMotion.stopped = true;
     await armApi("stop");
     armStatus.textContent = "Stop requested.";
   }, armStatus);
   armAction("disconnect", async () => {
-    if (!await confirmAction(`Support ${armName()} before disconnecting. Continue?`)) return;
+    if (!await confirmAction(`Support ${armName()} before disconnecting. Continue?`, "Disconnect", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     const result = await armApi("disconnect");
     if (result?.arms) acceptArms(result.arms);
     else connected();
@@ -911,11 +1051,13 @@ function createArmCards(label, data) {
     get("cal-text").focus();
   }, calStatusMessage);
   armAction("cal-apply", async () => {
-    if (!await confirmAction(`Restore the assigned calibration file to ${armName()}? Support this arm before continuing because torque will be released.`)) return;
+    if (!await confirmAction(`Restore the assigned calibration file to ${armName()}? Support this arm before continuing because torque will be released.`, "Restore calibration", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
     calStatusMessage.textContent = (await armApi("cal-apply", {...armLabel(), confirmed: true})).message;
+    setupWorkflow?.calibrated(label);
   }, calStatusMessage);
   armAction("cal-start", async () => {
-    if (!await confirmAction(`Calibrate ${armName()}? Support this arm. Calibration releases torque and requires moving its joints by hand.`)) return;
+    if (!await confirmAction(`Calibrate ${armName()}? Support this arm. Calibration releases torque and requires moving its joints by hand. Match the midpoint reference after torque is off.`, "Start calibration", {kind: "midpoint"})) return;
+    lastCalibrationError = false;
     await armApi("cal-start", {...armLabel(), confirmed: true});
     calibrating = true;
     updateControls();
@@ -934,6 +1076,9 @@ function createArmCards(label, data) {
     try {
       const {phase, message, sample, file} = await armApi("cal-status");
       calStatusMessage.textContent = message;
+      if (phase === "error" && !lastCalibrationError) showStudioError(`Arm ${label} · ${message}`);
+      lastCalibrationError = phase === "error";
+      calibrationPoseGuide.show(["midpoint", "range"].includes(phase) ? phase : null);
       get("arm-sample").textContent = sample;
       calibrating = !["done", "error", "idle"].includes(phase);
       get("cal-controls").hidden = !calibrating;
@@ -943,10 +1088,13 @@ function createArmCards(label, data) {
       updateControls();
       if (phase === "done" && hostedArm.mode !== "bridge") {
         showSettings(await armApi("settings"), file ?? calibrationLibrary.value);
+        setupWorkflow?.calibrated(label);
         updateControls();
       }
     } catch (error) {
       calStatusMessage.textContent = error.message;
+      if (!lastCalibrationError) showStudioError(`Arm ${label} · ${error.message}`);
+      lastCalibrationError = true;
     }
     if (calibrating) setTimeout(pollCalibration, 400);
   }
@@ -995,7 +1143,7 @@ function createArmCards(label, data) {
     get("cal-name").placeholder = "follower-" + label.toLowerCase();
     get("connection-instructions").textContent = "";
     get("calibration-instructions").textContent = Object.keys(armSnapshots).length
-      ? "Disconnect the arms in Robot to change calibration."
+      ? "Support and disconnect all connected arms before changing calibration."
       : "";
   }
   async function saveFollowerFields(label, fields) {
@@ -1010,6 +1158,7 @@ function createArmCards(label, data) {
     selectStudioValue(calibrationLibrary, selection || "");
     get("cal-view").disabled = !calibrationLibrary.value;
     showArmSetup();
+    tuningUI.update(data);
   }
   hook("profile-save", async () => {
     const values = Object.fromEntries(Object.entries(profileFields).map(([f, id]) => [f, get(id).value]));
@@ -1045,13 +1194,15 @@ function createArmCards(label, data) {
     const file = event.target.files[0];
     event.target.value = "";
     if (!file) return;
-    if (file.size > 16384) {
-      calFilesStatus.textContent = "Calibration file is too large.";
-      return;
+    try {
+      if (file.size > 16384) throw new Error("Calibration file is too large.");
+      get("cal-text").value = await file.text();
+      get("cal-name").value = file.name.replace(/\.json$/i, "");
+      calFilesStatus.textContent = "Save calibration to create a managed copy.";
+    } catch (error) {
+      calFilesStatus.textContent = error.message;
+      showStudioError(`Arm ${label} · ${error.message}`);
     }
-    get("cal-text").value = await file.text();
-    get("cal-name").value = file.name.replace(/\.json$/i, "");
-    calFilesStatus.textContent = "Save calibration to create a managed copy.";
   };
   hook("cal-new", () => {
     get("cal-text").value = "";
@@ -1083,16 +1234,94 @@ function createArmCards(label, data) {
     calFilesStatus.textContent = "Calibration copy archived.";
   }, calFilesStatus);
 
-  armAction("connect-usb", async () => {
-    const result = await hostedArm.connectUSB(label, activeMode);
+  async function connectArm() {
+    rangeFaultUI.retry(label);
+    setupWorkflow?.retry(label);
+    let result;
+    try { result = await hostedArm.connectUSB(label, activeMode); }
+    catch (error) { rangeFaultUI.error(error); setupWorkflow?.failedConnection(label, error); throw error; }
+    rangeFaultUI.result("connect", result);
     showSettings(await armApi("settings"));
     populateProfile();
     connected(result);
     resetPreview();
     armStatus.textContent = `Follower ${result.label} connected. Preview your route before deploying.`;
+  }
+  armAction("connect-usb", connectArm);
+
+
+  get("verification-title").textContent = `Arm ${label} · Setup and test`;
+  const verificationUI = createArmVerificationUI({label, get, api: armApi,
+    onError(message) { showStudioError(`Arm ${label} · ${message}`); },
+    onChange: () => setupWorkflow?.sync(),
+    setBusy(value, action) {
+      if (value && ["verification-preview","verification-run"].includes(action)) setupMotion = {label, kind:"test"};
+      if (!value && setupMotion?.kind === "test") setupMotion = undefined;
+      actionPending = value; updateControls();
+    },
+    setOpenPoseBusy(value) {
+      setupMotion = value ? {label, kind:"reach"} : undefined;
+      actionPending = value; updateControls();
+    },
+    onArm: connected,
+    onOpenPoseRunStart: () => resetPreview(false),
+    async prepare(target) {
+      if (target === "connect") return connectArm();
+      if (target === "hold") {
+        if (!await confirmAction(`Support Arm ${label}. Enable holding torque at its current position? Keep supporting it until hold is verified, then remove supports from the movement path.`, "Hold current pose", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
+        connected(await armApi("hold-pose", {confirmed: true}));
+        resetPreview();
+        return;
+      }
+      if (target === "save-rest") {
+        connected(await armApi("read-pose"));
+        if (!await confirmAction(`Save Arm ${label}'s current open pose as rest? The arm must hold this pose with the bench and supports clear of the movement path.`, "Save rest", {kind: "support", pose: armSnapshots[label]?.model_pose})) return;
+        connected(await armApi("save-rest", {first_open_rest:true}));
+        resetPreview();
+        return;
+      }
+      selectView(target === "tuning" ? "settings" : "hardware");
+      if (target === "rest") {
+        get("component-controls").hidden = false;
+        document.getElementById("component-controls-trigger-" + label).setAttribute("aria-expanded", "true");
+        get("return-rest").focus();
+      } else get("tuning-read").focus();
+    },
+    navigate(target) {
+      setupWorkflow.navigateVerification(label, target);
+    }});
+  let benchViewer, benchVisible = false;
+  const benchMap = createBenchMapUI({label, get, api:armApi,
+    onError(message) { showStudioError(`Arm ${label} · Tabletop mapping: ${message}`); },
+    viewer(estimate) {
+      if (!benchVisible) return;
+      try {
+        benchViewer ||= createViewer(get("bench-viewer"), SO101_MODEL, null);
+        benchViewer.scene([{label, pose:armSnapshots[label]?.model_pose ?? {}}]);
+        benchViewer.benchEstimate(estimate);
+      } catch (error) { get("bench-status").textContent = error.message; }
+    },
+    onChange(value) { actionPending = value; updateControls(); },
+    onSkip() { document.getElementById("setup-next").click(); },
   });
-
-
+  benchMap.visible = visible => {
+    if (visible === benchVisible) return;
+    benchVisible = visible;
+    if (visible) benchMap.open(); else benchViewer?.benchEstimate(null);
+  };
+  const torqueReleaseUI = createTorqueReleaseUI({label,
+    buttons: [get("release-torque"), get("verification-release-torque")],
+    statuses: [get("torque-release-status"), get("verification-release-status")],
+    api: armApi, confirm: confirmAction,
+    setBusy(value) { actionPending = value; updateControls(); },
+    onError(message) { showStudioError(`Arm ${label} · ${message}`); },
+    onArm: connected,
+    onReleaseStart() { verificationUI.invalidatePreparedMovements(); resetPreview(false); },
+  });
+  verificationUI.refresh().catch(error => { get("verification-status").textContent = error.message; });
+  const tuningUI = createArmTuningUI({label: armId, get, api: armApi, onSettings: showSettings,
+    onError(message) { showStudioError(`Arm ${label} · ${message}`); },
+    setBusy(value) { actionPending = value; updateControls(); }});
   for (const trigger of document.querySelectorAll('[id^="' + armId + '-"][data-studio-menu]')) {
     attachStudioDropdown(trigger, document.getElementById(trigger.getAttribute("aria-controls")));
   }
@@ -1108,23 +1337,34 @@ function createArmCards(label, data) {
     initialized = armSnapshots[armId];
     const locked = compiling || simulating || moving || calibrating || actionPending || Boolean(currentStep);
     const anyConnected = Object.keys(armSnapshots).length > 0;
-    for (const id of ["connect-usb", "read-pose", "disconnect", "save-rest", "return-rest"]) {
+    for (const id of ["connect-usb", "read-pose", "read-torque", "hold-pose", "disconnect", "save-rest", "return-rest"]) {
       get(id).disabled = locked || (id === "connect-usb" ? Boolean(initialized) || !hostedArm.supportsUSB : !initialized);
     }
     for (const id of ["cal-read", "cal-apply", "cal-start", "cal-default", "cal-use", "cal-save", "cal-archive", "profile-save", "profile-remove"]) {
       get(id).disabled = locked || anyConnected || (id === "cal-apply" && !assignedCalibration());
     }
+    benchMap.sync(locked, Boolean(initialized), settings);
+    tuningUI.sync(locked, Boolean(initialized));
+    verificationUI.sync(locked, Boolean(initialized));
+    torqueReleaseUI.sync(locked, Boolean(initialized), initialized);
     get("profile-id").disabled = locked;
     for (const joint of Object.keys(JOINTS)) get("direction-" + joint).disabled = locked;
+    get("hold-pose").disabled ||= Boolean(initialized?.holding);
     get("rest-actions").hidden = !initialized && !returningToRest;
     get("stop-rest").hidden = !returningToRest || !initialized;
     get("pose-sample").textContent = initialized ? Object.entries(initialized.pose).map(([key, value]) =>
       JOINTS[key.replace(".pos", "")] + " " + value.toFixed(2) + (key === "gripper.pos" ? "%" : "°")).join("\n") : "";
     get("component-controls-close").disabled = locked;
-    get("servo-settings").textContent = initialized ? "Read from motors" : "Not checked";
+    // Idle feedback only: supply sag during motion is explained on failures instead.
+    const measuredConfig = settings?.measured_configs?.[armId];
+    const health = initialized && measuredConfig && typeof assessMotorHealth === "function"
+      ? assessMotorHealth(measuredConfig, moving || initialized.moving ? {} : initialized.feedback, {now: performance.now()}) : [];
+    tuningUI.showHealth?.(health);
+    servoSummaries[label] = initialized ? (measuredConfig && typeof summarizeMotorHealth === "function" ? summarizeMotorHealth(health) : "Read from motors") : "Not checked";
+    get("servo-settings").textContent = servoSummaries[label];
     showArmSetup();
   }
-  return {sync, setSettings: showSettings, controls: get("component-controls"),
+  return {sync, benchMap, verification:verificationUI, invalidateReviewed: () => verificationUI.invalidatePreparedMovements(), setSettings: showSettings, invalidateOpenPose: () => verificationUI.invalidateOpenPose(), controls: get("component-controls"),
     calibration: document.getElementById("arm-calibration-" + armId),
     profile: document.getElementById("arm-settings-" + armId)};
 }
@@ -1144,8 +1384,7 @@ function showMode() {
     ? "Two SO-101 arms in the XLeRobot layout. Drag or use arrow keys to orbit."
     : "One SO-101 arm. Drag or use arrow keys to orbit.");
   get("viewer").setAttribute("aria-label", get("guide-model").getAttribute("aria-label"));
-  get("guide-connect-step").textContent = dual ? "Connect A and B. Open Pose and rest." : "Connect A. Open Pose and rest.";
-  get("guide-calibrate-step").textContent = dual ? "Set up each arm and its Files." : "Set up A and its Files.";
+  get("guide-calibrate-step").textContent = dual ? "Connect, reach open pose and test each arm." : "Connect, reach open pose and test A.";
   get("guide-simulate-step").textContent = dual ? "Use A. and B. keys. Preview and save." : "Use A. keys. Preview and save.";
   get("development-status").hidden = STUDIO_RELEASE.channel !== "dev";
   get("component-B").hidden = !dual;
@@ -1175,7 +1414,7 @@ async function chooseMode(id) {
   }
   if (modeSelector.disabled) return;
   if (id === "single" && armSnapshots.B) {
-    get("mode-message").textContent = "Disconnect follower B in Robot before switching to follower A only.";
+    get("mode-message").textContent = "Support and disconnect follower B before switching to follower A only.";
     return;
   }
   if (id === "dual" && hostedArm.mode === "bridge") {
@@ -1184,7 +1423,7 @@ async function chooseMode(id) {
   }
   if (code.value !== cleanProgram.text || get("program-name").value !== cleanProgram.name) {
     const proceed = await confirmAction(
-      "You have unsaved changes. Switching mode replaces the editor with the new starter. To keep your changes, cancel and save in Simulation.",
+      "You have unsaved changes. Switching mode replaces the editor with the new starter. To keep your changes, cancel and save in Program.",
       "Switch mode",
     );
     if (!proceed) return;
@@ -1216,7 +1455,7 @@ for (const [id, stage] of taskStages) {
   modeSelector.add(option);
   stage.querySelector("[data-stage-action]").onclick = () => {
     if (!stage.dataset.requires) {
-      selectView("getting-started");
+      selectView("setup");
       get("robot-mode-trigger").focus();
     }
     return chooseMode(id);
@@ -1250,11 +1489,13 @@ async function boot() {
   } catch {
     programStatus.textContent = "Browser storage is unavailable. You can download your program.";
   }
+  setupWorkflow = createStudioSetupWorkflow();
+  setupWorkflow.observe();
   render = createViewer(get("viewer"), SO101_MODEL);
   showMode();
   drawPose({});
   const views = {"#codebook": "program", "#simulation": "program", "#coming-soon": "roadmap", "#about": "about"};
-  selectView(views[location.hash] ?? "getting-started");
+  selectView(views[location.hash] ?? "setup");
   if (location.hash === "#codebook") setCodebook(true);
   pollLivePose();
 
@@ -1344,7 +1585,7 @@ function startLimitPreview(payload) {
 for (const trigger of document.querySelectorAll("[data-studio-menu]")) {
   attachStudioDropdown(trigger, get(trigger.getAttribute("aria-controls")));
 }
-for (const select of document.querySelectorAll("select")) {
+for (const select of document.querySelectorAll("select:not(#setup-arm)")) {
   attachStudioSelect(select);
 }
 

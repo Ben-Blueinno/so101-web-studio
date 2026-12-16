@@ -1,0 +1,244 @@
+{
+  "schema_version": 1,
+  "algorithm_version": "first-use-v1",
+  "configuration": {
+    "schema_version": 1,
+    "robot_model": "so101_follower",
+    "calibration": {
+      "shoulder_pan": {
+        "id": 1,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 100,
+        "range_max": 4000
+      },
+      "shoulder_lift": {
+        "id": 2,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 100,
+        "range_max": 4000
+      },
+      "elbow_flex": {
+        "id": 3,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 100,
+        "range_max": 4000
+      },
+      "wrist_flex": {
+        "id": 4,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 100,
+        "range_max": 4000
+      },
+      "wrist_roll": {
+        "id": 5,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 100,
+        "range_max": 4000
+      },
+      "gripper": {
+        "id": 6,
+        "drive_mode": 0,
+        "homing_offset": 0,
+        "range_min": 100,
+        "range_max": 4000
+      }
+    },
+    "motors": {
+      "shoulder_pan": {
+        "p": 16,
+        "i": 0,
+        "d": 32,
+        "power_on_cap": 1000,
+        "active_cap": 1000
+      },
+      "shoulder_lift": {
+        "p": 16,
+        "i": 0,
+        "d": 32,
+        "power_on_cap": 1000,
+        "active_cap": 1000
+      },
+      "elbow_flex": {
+        "p": 16,
+        "i": 0,
+        "d": 32,
+        "power_on_cap": 1000,
+        "active_cap": 1000
+      },
+      "wrist_flex": {
+        "p": 16,
+        "i": 0,
+        "d": 32,
+        "power_on_cap": 1000,
+        "active_cap": 1000
+      },
+      "wrist_roll": {
+        "p": 16,
+        "i": 0,
+        "d": 32,
+        "power_on_cap": 1000,
+        "active_cap": 1000
+      },
+      "gripper": {
+        "p": 16,
+        "i": 0,
+        "d": 32,
+        "power_on_cap": 1000,
+        "active_cap": 1000
+      }
+    },
+    "directions": {
+      "shoulder_pan": 1,
+      "shoulder_lift": 1,
+      "elbow_flex": 1,
+      "wrist_flex": 1,
+      "wrist_roll": 1,
+      "gripper": 1
+    },
+    "rest_raw": {
+      "shoulder_pan": 2000,
+      "shoulder_lift": 2000,
+      "elbow_flex": 2000,
+      "wrist_flex": 2000,
+      "wrist_roll": 2000,
+      "gripper": 2000
+    }
+  },
+  "settings": {
+    "schema_version": 1,
+    "joints": [
+      "elbow_flex"
+    ],
+    "limits": {
+      "elbow_flex": [
+        -7.395604395604396,
+        -1.395604395604396
+      ]
+    },
+    "amplitude": 3,
+    "tolerance": 0.5,
+    "hold_ms": 500,
+    "step_size": 3,
+    "endpoint_inset": 0.5
+  },
+  "plan": {
+    "schema_version": 1,
+    "settings": {
+      "schema_version": 1,
+      "joints": [
+        "elbow_flex"
+      ],
+      "limits": {
+        "elbow_flex": [
+          -7.395604395604396,
+          -1.395604395604396
+        ]
+      },
+      "amplitude": 3,
+      "tolerance": 0.5,
+      "hold_ms": 500,
+      "step_size": 3,
+      "endpoint_inset": 0.5
+    },
+    "steps": [
+      {
+        "joint": "elbow_flex",
+        "raw_target": 1972,
+        "target": -6.857142857142858,
+        "phase": "excursion",
+        "excursion_id": 0,
+        "return_boundary": false
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 2000,
+        "target": -4.395604395604396,
+        "phase": "return",
+        "excursion_id": 0,
+        "return_boundary": true
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 2028,
+        "target": -1.9340659340659343,
+        "phase": "excursion",
+        "excursion_id": 1,
+        "return_boundary": false
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 2000,
+        "target": -4.395604395604396,
+        "phase": "return",
+        "excursion_id": 1,
+        "return_boundary": true
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 1986,
+        "target": -5.626373626373627,
+        "phase": "excursion",
+        "excursion_id": 2,
+        "return_boundary": false
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 2000,
+        "target": -4.395604395604396,
+        "phase": "return",
+        "excursion_id": 2,
+        "return_boundary": true
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 2014,
+        "target": -3.164835164835165,
+        "phase": "excursion",
+        "excursion_id": 3,
+        "return_boundary": false
+      },
+      {
+        "joint": "elbow_flex",
+        "raw_target": 2000,
+        "target": -4.395604395604396,
+        "phase": "return",
+        "excursion_id": 3,
+        "return_boundary": true
+      }
+    ],
+    "total_count": 8,
+    "limits": {
+      "elbow_flex": [
+        -7.395604395604396,
+        -1.395604395604396
+      ]
+    }
+  },
+  "started_at": 1000,
+  "ended_at": 1000,
+  "outcome": "failed",
+  "steps": [],
+  "failed_step": null,
+  "unrun_count": 8,
+  "final_pose": {
+    "shoulder_pan": 2000,
+    "shoulder_lift": 2000,
+    "elbow_flex": 2020,
+    "wrist_flex": 2000,
+    "wrist_roll": 2000,
+    "gripper": 2000
+  },
+  "at_rest": false,
+  "error": "All six joints must be within the verification tolerance of saved rest.",
+  "final_snapshot": {
+    "motion_goals": {},
+    "motion_trace": [],
+    "holding": true,
+    "at_rest": false
+  }
+}

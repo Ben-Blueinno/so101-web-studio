@@ -26,12 +26,12 @@ const hostedPython = (() => {
     return runtime;
   }
 
-  function run(source, exportFunction) {
+  function run(source, exportFunction, configurations = {}) {
     worker ??= startWorker();
     const id = ++nextId;
     return new Promise((resolve, reject) => {
       requests.set(id, {resolve, reject});
-      worker.postMessage({id, source, exportFunction});
+      worker.postMessage({id, source, exportFunction, configurations});
     });
   }
 
@@ -41,6 +41,6 @@ const hostedPython = (() => {
     robot.send_action({"A.wrist_roll.pos": 0})
 `,
     parse: source => run(source, false),
-    exportFunction: source => run(source, true),
+    exportFunction: (source, configurations) => run(source, true, configurations),
   };
 })();
