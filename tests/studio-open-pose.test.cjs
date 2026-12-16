@@ -314,3 +314,26 @@ test('preparation failure retains a not-live warning for any earlier viewer imag
   assert.match(f.get('open-pose-status').textContent,/encoder read failed/i);
   assert.match(f.get('open-pose-status').textContent,/viewer.*earlier pose.*not live/i);
 });
+
+test('model-limit diagnostics report benchLimits and benchJawAngles converted to viewer percent when configured', async () => {
+  const f=fixture();
+  Object.assign(f.prepared,{token:null,plan:{outcome:'no_checked_route',reason:'shoulder_lift outside registered model limits, gripper outside registered model limits',steps:[]},
+    model_poses:[{shoulder_lift:-85.0,gripper:-6.0}],bench:{model_match:'unverified',reasons:['shoulder_lift outside registered model limits','gripper outside registered model limits']},
+    registration:{tracking_rad:{shoulder_lift:Math.PI/360,gripper:Math.PI/360}}});
+  const nodes=new Map(),calls=[],errors=[];
+  const get=id=>{if(!nodes.has(id))nodes.set(id,{hidden:false,disabled:false,textContent:'',setAttribute(){}});return nodes.get(id);};
+  const ctx=vm.createContext({JOINTS:{elbow_flex:'Elbow flex',shoulder_lift:'Shoulder lift',gripper:'Gripper'},
+    SO101_ROUTE_SETTINGS:{limits:{shoulder_lift:[-59.89,140.1],gripper:[0,100]},benchLimits:{shoulder_lift:[-79.89,160.11],gripper:[0,100]},
+      gripperAngles:[-0.174533,1.74533],benchJawAngles:[-0.261799,2.530727]},setTimeout(fn,ms){fn();return 0;},clearTimeout(){}});
+  vm.runInContext(fs.readFileSync(__dirname+'/../studio-open-pose.js','utf8')+'\nthis.create=createOpenPoseUI;',ctx);
+  const ui=ctx.create({label:'A',get,api:async()=>f.prepared,setBusy(){},render(){},onError:m=>errors.push(m),confirm:async()=>false});
+  ui.sync(false,true);
+  await get('reach-open-pose').onclick();
+  const status=get('open-pose-status').textContent;
+  assert.match(status,/Shoulder lift:.*-85\.00°.*-79\.89 to 160\.11°/);
+  assert.match(status,/Gripper:.*-6\.00%.*-4\.55 to 140\.91%/);
+  assert.match(status,/0\.45 percentage points uncertainty/);
+  const diag=JSON.parse(get('verification-feedback').textContent).model_limit_diagnostics;
+  assert.deepEqual(diag[0].limits,[-79.89,160.11]);
+  assert.ok(Math.abs(diag[1].limits[0]-(-4.54545))<0.01 && Math.abs(diag[1].limits[1]-140.90909)<0.01);
+});

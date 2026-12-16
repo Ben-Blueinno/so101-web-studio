@@ -10,7 +10,8 @@ const api = Function(sources.filter(p => fs.existsSync(path.join(root, p))).map(
   fs.readFileSync(path.join(root, p), "utf8")).join("\n") + `
   return {model:SO101_MODEL, settings:SO101_ROUTE_SETTINGS, geo:createBenchGeometry(SO101_MODEL,SO101_ROUTE_SETTINGS), transform, multiply, rotate,
     map:benchRawPose, defaults: typeof defaultBenchRegistration === "function" && defaultBenchRegistration,
-    build: typeof buildBenchPlan === "function" && buildBenchPlan, validate: typeof validateBenchPlan === "function" && validateBenchPlan};
+    build: typeof buildBenchPlan === "function" && buildBenchPlan, validate: typeof validateBenchPlan === "function" && validateBenchPlan,
+    corridor: typeof benchRawCorridorAllows === "function" && benchRawCorridorAllows};
 `)();
 const joints = Object.keys(fixture.calibration);
 const goal = Object.fromEntries(joints.map(j => [j, 2047]));
@@ -91,15 +92,15 @@ function build(start, target, reg, options) {
 }
 
 test("reported model-limit refusal retains full-precision projection despite positive nominal clearance", async () => {
-  // Synthetic bounds include the supplied sample; the recorded fixture has narrower limits.
+  // Synthetic bounds include a shoulder angle outside the physical bench envelope.
   const calibration=structuredClone(cfg.calibration);
-  calibration.shoulder_lift.range_min=806;
+  calibration.shoulder_lift.range_min=600;
   calibration.elbow_flex.range_max=3119;
   const config={calibration,directions:cfg.directions};
-  const start={shoulder_pan:1873,shoulder_lift:806,elbow_flex:3119,wrist_flex:2376,wrist_roll:2138,gripper:1953};
+  const start={shoulder_pan:1873,shoulder_lift:600,elbow_flex:3114,wrist_flex:2376,wrist_roll:2138,gripper:1953};
   const reg=registration(), mapped=api.geo.rawPose(start,calibration,cfg.directions,reg);
   const pose=api.geo.pose(mapped.angles_rad,reg);
-  assert.ok(Math.abs(mapped.model_pose.shoulder_lift - (-68.99185543974347)) < 1e-10);
+  assert.ok(Math.abs(mapped.model_pose.shoulder_lift - (-87.10174554963358)) < 1e-10);
   assert.ok(Math.abs(pose.nominal_minimum_m - .01840018785401105) < 1e-10);
   assert.deepEqual(pose.reasons,["shoulder_lift outside registered model limits"]);
   const plan=await api.build(config,start,goal,reg,api.geo);
@@ -360,4 +361,101 @@ test("the fingerprinted geometry retains its raw-angle mapping when source setti
   } finally {
     api.settings.gripperAngles.splice(0,2,...limits);
   }
+});
+
+test("defaultBenchRegistration anchors 1:1 jaw from calibrated closed stop with integer and span guards", () => {
+  const tick = 2 * Math.PI / 4095;
+  const [gLo] = api.settings.gripperAngles;
+  const dec16Cal = {
+    shoulder_pan: {id:1,drive_mode:0,homing_offset:0,range_min:683,range_max:3411},
+    shoulder_lift: {id:2,drive_mode:0,homing_offset:0,range_min:843,range_max:3250},
+    elbow_flex: {id:3,drive_mode:0,homing_offset:0,range_min:942,range_max:3152},
+    wrist_flex: {id:4,drive_mode:0,homing_offset:0,range_min:893,range_max:3201},
+    wrist_roll: {id:5,drive_mode:0,homing_offset:0,range_min:0,range_max:4095},
+    gripper: {id:6,drive_mode:0,homing_offset:0,range_min:1326,range_max:2849},
+  };
+  const pos = api.defaults(api.model, api.settings, dec16Cal, cfg.directions);
+  assert.equal(pos.jaw_reference_source, "calibrated_closed_stop");
+  assert.ok(Math.abs(pos.jaw_at_2047_rad - (gLo + (2047 - 1326) * tick)) < 1e-12);
+  const negDirs = {...cfg.directions, gripper: -1};
+  const neg = api.defaults(api.model, api.settings, dec16Cal, negDirs);
+  assert.equal(neg.jaw_reference_source, "calibrated_closed_stop");
+  assert.ok(Math.abs(neg.jaw_at_2047_rad - (gLo + (2849 - 2047) * tick)) < 1e-12);
+  assert.ok(Math.abs(api.geo.rawPose({...goal, gripper: 2849}, dec16Cal, negDirs, neg).angles_rad.gripper - gLo) < 1e-12);
+  assert.ok(Math.abs(api.geo.rawPose({...goal, gripper: 1326}, dec16Cal, negDirs, neg).angles_rad.gripper - (gLo + (2849 - 1326) * tick)) < 1e-12);
+  const badNull = structuredClone(dec16Cal);
+  badNull.gripper.range_min = null;
+  const fromNull = api.defaults(api.model, api.settings, badNull, cfg.directions);
+  assert.equal(fromNull.jaw_reference_source, "urdf_midpoint");
+  assert.equal(fromNull.jaw_at_2047_rad, (api.settings.gripperAngles[0] + api.settings.gripperAngles[1]) / 2);
+  const wideGrip = structuredClone(dec16Cal);
+  wideGrip.gripper = {id:6,drive_mode:0,homing_offset:0,range_min:100,range_max:4000};
+  const fallback = api.defaults(api.model, api.settings, wideGrip, cfg.directions);
+  assert.equal(fallback.jaw_reference_source, "urdf_midpoint_fallback");
+  assert.equal(fallback.jaw_at_2047_rad, (api.settings.gripperAngles[0] + api.settings.gripperAngles[1]) / 2);
+});
+
+test("real calibrated SO-101 resting poses at wide angles and near stops plan validated full-envelope routes", async () => {
+  const dec16Cal = {
+    shoulder_pan: {id:1,drive_mode:0,homing_offset:0,range_min:683,range_max:3411},
+    shoulder_lift: {id:2,drive_mode:0,homing_offset:0,range_min:843,range_max:3250},
+    elbow_flex: {id:3,drive_mode:0,homing_offset:0,range_min:942,range_max:3152},
+    wrist_flex: {id:4,drive_mode:0,homing_offset:0,range_min:893,range_max:3201},
+    wrist_roll: {id:5,drive_mode:0,homing_offset:0,range_min:0,range_max:4095},
+    gripper: {id:6,drive_mode:0,homing_offset:0,range_min:1326,range_max:2849},
+  };
+  const histCal = structuredClone(cfg.calibration);
+  histCal.shoulder_lift.range_min = 806;
+  histCal.elbow_flex.range_max = 3119;
+  const scenarios = [
+    {name: "Dec16 Attempt 5 closed jaw", cal: dec16Cal, dirs: cfg.directions,
+      start: {shoulder_pan:2084,shoulder_lift:867,elbow_flex:2617,wrist_flex:3136,wrist_roll:2049,gripper:1343}},
+    {name: "Dec16 Attempt 5 jaw at range_min", cal: dec16Cal, dirs: cfg.directions,
+      start: {shoulder_pan:2084,shoulder_lift:867,elbow_flex:2617,wrist_flex:3136,wrist_roll:2049,gripper:1326}},
+    {name: "Dec16 Attempt 5 wide open jaw", cal: dec16Cal, dirs: cfg.directions,
+      start: {shoulder_pan:2084,shoulder_lift:867,elbow_flex:2617,wrist_flex:3136,wrist_roll:2049,gripper:2849}},
+    {name: "Dec16 Attempt 5 reversed gripper closed at max", cal: dec16Cal, dirs: {...cfg.directions, gripper: -1},
+      start: {shoulder_pan:2084,shoulder_lift:867,elbow_flex:2617,wrist_flex:3136,wrist_roll:2049,gripper:2849}},
+    {name: "Dec16 Attempt 5 wrist_roll at 0", cal: dec16Cal, dirs: cfg.directions,
+      start: {shoulder_pan:2084,shoulder_lift:867,elbow_flex:2617,wrist_flex:3136,wrist_roll:0,gripper:1343}},
+    {name: "Dec2 Follower A", cal: cfg.calibration, dirs: cfg.directions,
+      start: {shoulder_pan:1498,shoulder_lift:984,elbow_flex:3096,wrist_flex:1311,wrist_roll:2559,gripper:2666}},
+    {name: "Historical shoulder_lift 806", cal: histCal, dirs: cfg.directions,
+      start: {shoulder_pan:1873,shoulder_lift:806,elbow_flex:3119,wrist_flex:2376,wrist_roll:2138,gripper:1953}},
+  ];
+  for (const s of scenarios) {
+    const reg = api.defaults(api.model, api.settings, s.cal, s.dirs);
+    const config = {calibration: s.cal, directions: s.dirs};
+    const plan = await api.build(config, s.start, goal, reg, api.geo);
+    assert.equal(plan.outcome, "checked", `${s.name}: ${plan.reason}`);
+    assert.equal(plan.full_envelope_certified, true, s.name);
+    assert.ok(plan.minimum_clearance_m >= .010, s.name);
+    const replay = await api.validate(config, s.start, goal, reg, api.geo, plan);
+    assert.equal(replay.valid, true, `${s.name}: ${replay.reason}`);
+  }
+});
+
+test("outward motion toward a calibrated stop, zero-move near a stop, and gross miscalibration still fail closed", async () => {
+  const dec16Cal = {
+    shoulder_pan: {id:1,drive_mode:0,homing_offset:0,range_min:683,range_max:3411},
+    shoulder_lift: {id:2,drive_mode:0,homing_offset:0,range_min:843,range_max:3250},
+    elbow_flex: {id:3,drive_mode:0,homing_offset:0,range_min:942,range_max:3152},
+    wrist_flex: {id:4,drive_mode:0,homing_offset:0,range_min:893,range_max:3201},
+    wrist_roll: {id:5,drive_mode:0,homing_offset:0,range_min:0,range_max:4095},
+    gripper: {id:6,drive_mode:0,homing_offset:0,range_min:1326,range_max:2849},
+  };
+  const units = Object.fromEntries(joints.map(j => [j, j === "gripper" ? 100 / (dec16Cal[j].range_max - dec16Cal[j].range_min) : 360 / 4095]));
+  const nearMin = {...goal, shoulder_lift: 850};
+  assert.equal(api.corridor(nearMin, "shoulder_lift", 850, units, dec16Cal), false, "zero-move near stop must fail symmetric check");
+  assert.equal(api.corridor(nearMin, "shoulder_lift", 870, units, dec16Cal), true, "strictly inward move is permitted");
+  assert.equal(api.corridor(goal, "shoulder_lift", goal.shoulder_lift, units, dec16Cal), true, "zero-move at midpoint is permitted");
+  const reg = api.defaults(api.model, api.settings, dec16Cal, cfg.directions);
+  const outward = await api.build({calibration: dec16Cal, directions: cfg.directions}, {...goal, shoulder_lift: 920}, {...goal, shoulder_lift: 850}, reg, api.geo, {max_checks: 64});
+  assert.equal(outward.outcome, "no_checked_route");
+  assert.ok(outward.blocked_checks.calibrated_raw_corridor > 0);
+  const badCal = structuredClone(dec16Cal);
+  badCal.shoulder_lift.range_min = 500;
+  const gross = await api.build({calibration: badCal, directions: cfg.directions}, {...goal, shoulder_lift: 511}, goal, reg, api.geo);
+  assert.equal(gross.outcome, "no_checked_route");
+  assert.equal(gross.reason, "shoulder_lift outside registered model limits");
 });

@@ -363,37 +363,58 @@ class BrowserFollower {
     if (this.stopped) throw new Error("Hold stopped.");
     // Goals must not be changed while torque is already on: that can move the
     // arm immediately. Require a complete all-off register scan first.
-    this.torqueState = "unknown"; this.holdUnverified = true; this.torqueReleased = false;
-    const torque = [];
-    for (const joint of SERIAL_JOINTS) torque.push((await this.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0]);
-    if (!torque.every(value => value === 0)) throw new Error("Torque is not verified off on all motors. Support the arm and release torque before enabling hold.");
-    this.torqueState = "off"; this.torqueReleased = true; this.holdUnverified = false;
+    const requireTorqueOff = async () => {
+      this.torqueState = "unknown"; this.holdUnverified = true; this.torqueReleased = false;
+      const torque = [];
+      for (const joint of SERIAL_JOINTS) torque.push((await this.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0]);
+      if (!torque.every(value => value === 0)) throw new Error("Torque is not verified off on all motors. Support the arm and release torque before enabling hold.");
+      this.torqueState = "off"; this.torqueReleased = true; this.holdUnverified = false;
+    };
+    const preloadGoals = async target => {
+      if (holdingEvidence) holdingEvidence.stationary_preload = {status:"attempted", targets_raw:{...target}};
+      await this.bus.write(SERIAL_REG.goal, target, 2);
+      if (holdingEvidence) holdingEvidence.stationary_preload.status = "sent";
+      for (const [joint, id] of Object.entries(SERVO_ID)) {
+        const goal = word(await this.bus.read(id, SERIAL_REG.goal, 2));
+        if (goal !== target[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
+      }
+    };
+    await requireTorqueOff();
     if (this.stopped) throw new Error("Hold stopped.");
-    const hold = {...this.current};
-    this.torqueReleased = false;
-    this.torqueState = "unknown";
-    this.holdUnverified = true;
-    if (holdingEvidence) holdingEvidence.stationary_preload = {status:"attempted", targets_raw:{...hold}};
-    await this.bus.write(SERIAL_REG.goal, hold, 2);
-    if (holdingEvidence) holdingEvidence.stationary_preload.status = "sent";
-    for (const [joint, id] of Object.entries(SERVO_ID)) {
-      const goal = word(await this.bus.read(id, SERIAL_REG.goal, 2));
-      if (goal !== hold[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
+    let hold = {...this.current};
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await preloadGoals(hold);
+      if (this.stopped) return;
+      let checkingJitterCorridor = false;
+      try {
+        await this.benchPrewrite(identity, raw => {
+          check(raw);
+          const changed = Object.fromEntries(SERIAL_JOINTS.filter(j=>raw[j]!==hold[j]).map(j=>[j,hold[j]]));
+          if (Object.keys(changed).length) {
+            this.bench.requireMatch();
+            this.bench.checkExpected(raw,hold);
+            // Existing goals were read back exactly. Even small observed jitter
+            // can imply a correction at torque-on. Require its whole ordinary
+            // envelope, including all asynchronous orders for multiple axes.
+            checkingJitterCorridor = true;
+            this.bench.checkEdge(raw,changed);
+            checkingJitterCorridor = false;
+          }
+        });
+        break;
+      } catch (error) {
+        if (attempt === 0 && checkingJitterCorridor && /movement corridor outside raw calibration/.test(error.message)) {
+          await requireTorqueOff();
+          if (this.stopped) throw new Error("Hold stopped.");
+          hold = {...this.current};
+          continue;
+        }
+        throw error;
+      }
     }
     if (this.stopped) return;
-    await this.benchPrewrite(identity, raw => {
-      check(raw);
-      const changed = Object.fromEntries(SERIAL_JOINTS.filter(j=>raw[j]!==hold[j]).map(j=>[j,hold[j]]));
-      if (Object.keys(changed).length) {
-        this.bench.requireMatch();
-        this.bench.checkExpected(raw,hold);
-        // Existing goals were read back exactly. Even small observed jitter
-        // can imply a correction at torque-on. Require its whole ordinary
-        // envelope, including all asynchronous orders for multiple axes.
-        this.bench.checkEdge(raw,changed);
-      }
-    });
-    if (this.stopped) return;
+    this.torqueReleased = false;
+    this.torqueState = "unknown";
     this.holdUnverified = true;
     await this.bus.write(SERIAL_REG.torque, Object.fromEntries(SERIAL_JOINTS.map(joint => [joint, 1])), 1);
     for (const joint of SERIAL_JOINTS) {
@@ -451,8 +472,15 @@ class BrowserFollower {
         this.motionFailure.abort_hold_raw = {...this.current};
         this.motionFailure.abort_read_at = performance.now();
       }
-      this.validatePositions(this.current);
-      const hold = Object.fromEntries(joints.map(joint => [joint, this.current[joint]]));
+      const hold = {};
+      for (const joint of joints) {
+        const value = this.current?.[joint];
+        if (!Number.isInteger(value) || value < 0 || value > 4095) {
+          throw new Error(`${JOINTS[joint] ?? joint} has no valid holding encoder value.`);
+        }
+        const {range_min, range_max} = this.calibration[joint];
+        hold[joint] = Math.max(range_min, Math.min(range_max, value));
+      }
       await this.bus.write(SERIAL_REG.goal, hold, 2);
       for (const [joint, target] of Object.entries(hold)) {
         const goal = word(await this.bus.read(SERVO_ID[joint], SERIAL_REG.goal, 2));

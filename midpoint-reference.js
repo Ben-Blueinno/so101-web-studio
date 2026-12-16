@@ -20,6 +20,6 @@ function checkMidpointReference(raw, calibration) {
   return {joints, unreached, matched: !unreached.length};
 }
 
-function midpointReferenceModel(raw, calibration, directions, registration = defaultBenchRegistration(SO101_MODEL, SO101_ROUTE_SETTINGS)) {
+function midpointReferenceModel(raw, calibration, directions, registration = defaultBenchRegistration(SO101_MODEL, SO101_ROUTE_SETTINGS, calibration, directions)) {
   return benchRawPose(raw, calibration, directions, registration, SO101_ROUTE_SETTINGS, true).model_pose;
 }

@@ -9,7 +9,7 @@ function getStudioBenchGeometry() {
 }
 function createBenchRuntime(arm) {
   const geometry = getStudioBenchGeometry();
-  const registration = benchFreeze(defaultBenchRegistration(SO101_MODEL, SO101_ROUTE_SETTINGS));
+  const registration = benchFreeze(defaultBenchRegistration(SO101_MODEL, SO101_ROUTE_SETTINGS, arm.calibration, arm.directions));
   const envelope = () => ({calibration:arm.calibration, registration});
   const angles = raw => geometry.rawPose(raw, arm.calibration, arm.directions, registration).angles_rad;
   const model = raw => geometry.diagnosticPose(raw, arm.calibration, arm.directions, registration).model_pose;
@@ -29,7 +29,8 @@ function createBenchRuntime(arm) {
     }
     return {...cache.value, reasons:[...cache.value.reasons], mounting:registration.mounting, bench_z_m:geometry.bench_z_m,
       model_match:matchedNow() ? "confirmed" : "unverified",
-      jaw_at_2047_rad:registration.jaw_at_2047_rad, jaw_rad_per_motor_rad:registration.jaw_rad_per_motor_rad};
+      jaw_at_2047_rad:registration.jaw_at_2047_rad, jaw_rad_per_motor_rad:registration.jaw_rad_per_motor_rad,
+      jaw_reference_source:registration.jaw_reference_source};
   }
   function requireMatch() {
     if (!matchedNow()) throw new Error("Compare the measured Reach open pose preview with the physical arm and confirm the model match first.");
@@ -103,17 +104,17 @@ function createBenchRuntime(arm) {
     const units = Object.fromEntries(SERIAL_JOINTS.map(j => [j,arm.scale(j)]));
     if (entries.length > 1) return benchGroupBounds(arm, raw, targets, geometry, registration, angles);
     const [[j,to]] = entries, recovery = step?.kind === "lift_away";
-    if (!benchRawCorridorAllows(raw,j,to,units,arm.calibration)) throw new Error(j + ": movement corridor outside raw calibration.");
     if (step) {
       if (step.joint !== j || step.raw_target !== to || !Object.isFrozen(step)) throw new Error("Invalid checked bench step.");
       checkExpected(raw,step.expected_raw);
       if (Math.abs(to-raw[j])*units[j] > step.max_fresh_units + 1e-9) throw new Error("Fresh movement exceeds the reviewed step ceiling.");
     }
-    const from = angles(raw), end = angles({...raw,[j]:to})[j];
     if (recovery && Math.sign(to-step.expected_raw[j])*(to-raw[j]) <= 0) {
       checkPose(raw,true);
       return {no_write:true};
     }
+    if (!benchRawCorridorAllows(raw,j,to,units,arm.calibration)) throw new Error(j + ": movement corridor outside raw calibration.");
+    const from = angles(raw), end = angles({...raw,[j]:to})[j];
     const b = recovery ? geometry.recoverySweep(from,j,end,registration,envelope()) : geometry.sweep(from,j,end,registration,envelope());
     if (!b.valid) throw new Error("Unproved bench step (" + j + "): " + b.reasons.join(", "));
     return b;
@@ -175,17 +176,27 @@ function createBenchRuntime(arm) {
 // receives the sum of ancestor lever-arm chord bounds. Bisection only tightens
 // a sufficient bound; exhaustion never counts as success.
 function benchGroupBounds(arm, raw, targets, geometry, registration, angles, budget = 192) {
-  const a = angles(raw), b = angles({...raw,...targets}), box = {};
+  const a = angles(raw), b = angles({...raw,...targets}), box = {}, limitBox = {};
   for (const j of SERIAL_JOINTS) {
     const active = Object.hasOwn(targets,j), scale = arm.scale(j);
     const tick = BENCH_TICK_RAD * (j === "gripper" ? registration.jaw_rad_per_motor_rad : 1);
     const drift = Math.floor((.5 + 1e-9)/scale), margin = active ? Math.max(1,Math.floor(5/scale)) : 0;
     const to = active ? targets[j] : raw[j];
-    if (Math.min(raw[j]-drift,to)-margin < arm.calibration[j].range_min ||
-        Math.max(raw[j]+drift,to)+margin > arm.calibration[j].range_max) throw new Error(j + ": grouped movement corridor outside raw calibration.");
+    const {range_min, range_max} = arm.calibration[j];
+    if (raw[j] < range_min || raw[j] > range_max || to < range_min || to > range_max ||
+        (active && to >= raw[j] && Math.max(raw[j] + drift, to) + margin > range_max) ||
+        (active && to <= raw[j] && Math.min(raw[j] - drift, to) - margin < range_min)) {
+      throw new Error(j + ": grouped movement corridor outside raw calibration.");
+    }
     const fresh = .5*tick/scale, path = active ? Math.max(5*tick/scale,tick) : 0;
     box[j] = [Math.min(a[j]-fresh,b[j])-path, Math.max(a[j]+fresh,b[j])+path];
+    limitBox[j] = active && b[j] > a[j] ? [a[j]-fresh, box[j][1]]
+      : active && b[j] < a[j] ? [box[j][0], a[j]+fresh]
+      : box[j];
   }
+  if (budget <= 0) throw new Error("Unproved simultaneous bench step within the box subdivision budget.");
+  const limitReasons = geometry.checkLimits(limitBox, registration);
+  if (limitReasons.length) throw new Error("Unproved simultaneous bench step: " + limitReasons.join(", "));
   let minimum_m = Infinity, closest_link;
   const pending = [box];
   while (pending.length) {
@@ -197,12 +208,12 @@ function benchGroupBounds(arm, raw, targets, geometry, registration, angles, bud
       tracking_rad[j] += (hi-lo)/2;
       if (hi-lo > width) { width=hi-lo; longest=j; }
     }
-    const bound = geometry.pose(center,{...registration,tracking_rad});
+    const bound = geometry.clearancePose(center,{...registration,tracking_rad});
     if (bound.valid) {
       if (bound.minimum_m < minimum_m) { minimum_m=bound.minimum_m; closest_link=bound.closest_link; }
       continue;
     }
-    if (!geometry.pose(center,registration).valid || width < 1e-6) throw new Error("Unproved simultaneous bench step: " + bound.reasons.join(", "));
+    if (!geometry.clearancePose(center,registration).valid || width < 1e-6) throw new Error("Unproved simultaneous bench step: " + bound.reasons.join(", "));
     const [lo,hi] = part[longest], mid = center[longest];
     pending.push({...part,[longest]:[lo,mid]}, {...part,[longest]:[mid,hi]});
   }
