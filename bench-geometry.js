@@ -43,7 +43,25 @@ function benchRawPose(raw, calibration, directions, registration, settings = SO1
   return {angles_rad, model_pose};
 }
 
-function createBenchGeometry(model, routeSettings) {
+var benchRegisteredJointEffects, createBenchGeometry;
+(() => {
+  const effectsByMethod = new WeakMap();
+  benchRegisteredJointEffects = function benchRegisteredJointEffects(kernel) {
+    if (!kernel || typeof kernel !== "object") return {registered: false, mismatch: false, effects: undefined};
+    let found = false, effects;
+    for (const key of ["rawPose", "pose", "sweep", "recoverySweep", "fingerprint"]) {
+      const fn = kernel[key];
+      if (typeof fn === "function" && effectsByMethod.has(fn)) {
+        const current = effectsByMethod.get(fn);
+        if (found && current !== effects) return {registered: true, mismatch: true, effects: undefined};
+        found = true;
+        effects = current;
+      }
+    }
+    return {registered: found, mismatch: false, effects};
+  };
+
+  createBenchGeometry = function createBenchGeometry(model, routeSettings) {
   const identity = transform([0, 0, 0], [0, 0, 0]);
   const unit = model.meshUnit;
   if (!Number.isFinite(unit) || unit <= 0) throw new Error("Invalid mesh unit.");
@@ -304,15 +322,47 @@ function createBenchGeometry(model, routeSettings) {
     return digest ??= crypto.subtle.digest("SHA-256", new TextEncoder().encode(geometrySource))
       .then(bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join(""));
   }
-  return Object.freeze({bench_z_m, fingerprint, linkPoint, checkLimits,
-    rawPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings),
+  const totalAxisErr = joints.reduce((s, j) => s + Math.abs(Math.hypot(...j.axis) - 1), 0);
+  const jointEffects = Object.freeze(Object.fromEntries(joints.map(j => {
+    const desc = [...links.values()].filter(l => l.levers.has(j.name));
+    const maxZ = Object.create(null);
+    let tilt = null, axisErr = 0;
+    if (j.parent === "base_link") {
+      const [ax, ay, az] = j.axis, m = j.origin;
+      axisErr = Math.abs(Math.hypot(ax, ay, az) - 1);
+      const wx = m[0]*ax + m[4]*ay + m[8]*az, wy = m[1]*ax + m[5]*ay + m[9]*az;
+      tilt = Math.hypot(wx, wy);
+    }
+    const nearZ = tilt !== null && tilt < 1e-4;
+    for (const l of desc) {
+      const leverBound = l.levers.get(j.name) * (1 + 5 * totalAxisErr);
+      maxZ[l.name] = nearZ && Number.isFinite(leverBound)
+        ? 2 * leverBound * (tilt / (1 - axisErr) + 3 * axisErr) + 1e-11 * Math.max(1, leverBound)
+        : Infinity;
+    }
+    return [j.name, Object.freeze({
+      descendants: Object.freeze(desc.map(l => l.name)),
+      maxZDeltaByLink: Object.freeze(maxZ),
+      nearZInvariant: nearZ
+    })];
+  })));
+  const rawPose = (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings);
+  const pose = (angles, profile) => evaluate(angles, profile, null);
+  const recoverySweep = (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true);
+  const sweep = (angles, joint, end, profile, envelope) => {
+    if (typeof joint !== "string") throw new Error("Invalid sweep joint.");
+    return evaluate(angles, profile, joint, end, envelope);
+  };
+  for (const fn of [rawPose, pose, sweep, recoverySweep, fingerprint]) {
+    effectsByMethod.set(fn, jointEffects);
+  }
+  return Object.freeze({bench_z_m, fingerprint, linkPoint, checkLimits, jointEffects,
+    rawPose,
     diagnosticPose: (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings, true),
     observeRecovery: (start, joint, end, profile, envelope, actual) => evaluate(start, profile, joint, end, envelope, true, actual),
-    pose: (angles, profile) => evaluate(angles, profile, null),
+    pose,
     clearancePose: (angles, profile) => evaluate(angles, profile, null, undefined, undefined, false, undefined, false),
-    recoverySweep: (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true),
-    sweep: (angles, joint, end, profile, envelope) => {
-      if (typeof joint !== "string") throw new Error("Invalid sweep joint.");
-      return evaluate(angles, profile, joint, end, envelope);
-    }});
-}
+    recoverySweep,
+    sweep});
+  };
+})();

@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, "..");
 const sources = ["so101-route-settings.js", "so101-tabletop-model.js", "so101-viewer.js", "bench-geometry.js", "bench-planner.js"];
 const api = Function(sources.filter(p => fs.existsSync(path.join(root, p))).map(p =>
   fs.readFileSync(path.join(root, p), "utf8")).join("\n") + `
-  return {model:SO101_MODEL, settings:SO101_ROUTE_SETTINGS, geo:createBenchGeometry(SO101_MODEL,SO101_ROUTE_SETTINGS), transform, multiply, rotate,
+  return {model:SO101_MODEL, settings:SO101_ROUTE_SETTINGS, createGeometry:createBenchGeometry, geo:createBenchGeometry(SO101_MODEL,SO101_ROUTE_SETTINGS), transform, multiply, rotate,
     map:benchRawPose, defaults: typeof defaultBenchRegistration === "function" && defaultBenchRegistration,
     build: typeof buildBenchPlan === "function" && buildBenchPlan, validate: typeof validateBenchPlan === "function" && validateBenchPlan,
     corridor: typeof benchRawCorridorAllows === "function" && benchRawCorridorAllows};
@@ -287,7 +287,8 @@ test("validation binds its starting offer and every planning input across yields
     p => { p.start.shoulder_pan++; },
     p => { p.goal.gripper++; },
     p => { p.reg.tracking_rad.gripper *= 2; },
-    p => { p.geometry.sweep = () => { throw new Error("geometry changed"); }; }
+    p => { p.geometry.sweep = () => { throw new Error("geometry changed"); }; },
+    p => { p.geometry.jointEffects = undefined; }
   ]) {
     const inputs = structuredClone({cfg,start,goal,reg});
     inputs.geometry = {...api.geo};
@@ -458,4 +459,294 @@ test("outward motion toward a calibrated stop, zero-move near a stop, and gross 
   const gross = await api.build({calibration: badCal, directions: cfg.directions}, {...goal, shoulder_lift: 511}, goal, reg, api.geo);
   assert.equal(gross.outcome, "no_checked_route");
   assert.equal(gross.reason, "shoulder_lift outside registered model limits");
+});
+
+test("live folded SO-101 resting pose and extreme 6-joint corners plan and validate within default budget", async () => {
+  const dec17Cal = {
+    shoulder_pan: {id:1,drive_mode:0,homing_offset:0,range_min:683,range_max:3411},
+    shoulder_lift: {id:2,drive_mode:0,homing_offset:0,range_min:820,range_max:3250},
+    elbow_flex: {id:3,drive_mode:0,homing_offset:0,range_min:920,range_max:3152},
+    wrist_flex: {id:4,drive_mode:0,homing_offset:0,range_min:893,range_max:3201},
+    wrist_roll: {id:5,drive_mode:0,homing_offset:0,range_min:0,range_max:4095},
+    gripper: {id:6,drive_mode:0,homing_offset:0,range_min:1430,range_max:2900},
+  };
+  const config = {calibration: dec17Cal, directions: cfg.directions};
+  const reg = api.defaults(api.model, api.settings, dec17Cal, cfg.directions);
+
+  const liveStart = {shoulder_pan:2148,shoulder_lift:839,elbow_flex:3079,wrist_flex:2875,wrist_roll:2048,gripper:1434};
+  const liveTarget = {...goal, wrist_roll: 2048};
+  const livePlan = await api.build(config, liveStart, liveTarget, reg, api.geo);
+  assert.equal(livePlan.outcome, "checked", livePlan.reason);
+  assert.ok(livePlan.search_checks < 500, `expected < 500 checks, got ${livePlan.search_checks}`);
+  assert.equal(livePlan.steps[0].kind, "lift_away");
+  assert.equal(livePlan.steps.at(-1).kind, "ordinary");
+  const liveReplay = await api.validate(config, liveStart, liveTarget, reg, api.geo, livePlan);
+  assert.equal(liveReplay.valid, true, liveReplay.reason);
+
+  const cornerStart = {shoulder_pan:683,shoulder_lift:839,elbow_flex:3079,wrist_flex:2875,wrist_roll:0,gripper:1430};
+  const cornerPlan = await api.build(config, cornerStart, goal, reg, api.geo);
+  assert.equal(cornerPlan.outcome, "checked", cornerPlan.reason);
+  const cornerReplay = await api.validate(config, cornerStart, goal, reg, api.geo, cornerPlan);
+  assert.equal(cornerReplay.valid, true, cornerReplay.reason);
+});
+
+test("real SO-101 jaw-only blockage unlocks via ordinary gripper step without lift_away", async () => {
+  const dec17Cal = {
+    shoulder_pan: {id:1,drive_mode:0,homing_offset:0,range_min:683,range_max:3411},
+    shoulder_lift: {id:2,drive_mode:0,homing_offset:0,range_min:820,range_max:3250},
+    elbow_flex: {id:3,drive_mode:0,homing_offset:0,range_min:920,range_max:3152},
+    wrist_flex: {id:4,drive_mode:0,homing_offset:0,range_min:893,range_max:3201},
+    wrist_roll: {id:5,drive_mode:0,homing_offset:0,range_min:0,range_max:4095},
+    gripper: {id:6,drive_mode:0,homing_offset:0,range_min:1430,range_max:2900},
+  };
+  const config = {calibration: dec17Cal, directions: cfg.directions};
+  const reg = api.defaults(api.model, api.settings, dec17Cal, cfg.directions);
+  const start = {shoulder_pan:2148,shoulder_lift:839,elbow_flex:2984,wrist_flex:2875,wrist_roll:1060,gripper:1434};
+  const plan = await api.build(config, start, goal, reg, api.geo);
+  assert.equal(plan.outcome, "checked", plan.reason);
+  assert.equal(plan.full_envelope_certified, true);
+  assert.equal(plan.steps[0].joint, "gripper");
+  const replay = await api.validate(config, start, goal, reg, api.geo, plan);
+  assert.equal(replay.valid, true, replay.reason);
+});
+
+test("adversarial completeness edge cases preserve ordinary-first routes", async () => {
+  const reg = registration();
+  const goalLiftRad = angles(goal, reg).shoulder_lift;
+  const e2075 = {...goal, elbow_flex: 2075};
+  const e2075Rad = angles(e2075, reg).elbow_flex;
+  const sUpRad = angles({...e2075, shoulder_lift: 2075}, reg).shoulder_lift;
+
+  // 1. coreAtGoal detour trap
+  const wrapCoreAtGoal = {
+    ...api.geo,
+    pose: (a, r) => {
+      const p = api.geo.pose(a, r);
+      const boost = Math.abs(a.shoulder_lift - goalLiftRad) * 0.05;
+      return {...p, per_link: {...p.per_link,
+        gripper_link: {...p.per_link.gripper_link, nominal_minimum_m: p.per_link.gripper_link.nominal_minimum_m + boost},
+        moving_jaw_so101_v1_link: {...p.per_link.moving_jaw_so101_v1_link, nominal_minimum_m: p.per_link.moving_jaw_so101_v1_link.nominal_minimum_m + boost}}};
+    },
+    sweep: (a, j, end, r, env) => {
+      const s = api.geo.sweep(a, j, end, r, env);
+      if (j === "gripper" && Math.abs(a.shoulder_lift - goalLiftRad) < 1e-6) {
+        return {...s, valid: false, minimum_m: 0.008, closest_link: "moving_jaw_so101_v1_link",
+          reasons: ["below 10 mm ordinary clearance"],
+          per_link: {...s.per_link, moving_jaw_so101_v1_link: {...s.per_link.moving_jaw_so101_v1_link, minimum_m: 0.008}}};
+      }
+      return s;
+    }
+  };
+  const startA = {...goal, gripper: 2010};
+  const planA = await api.build(cfg, startA, goal, reg, wrapCoreAtGoal);
+  assert.equal(planA.outcome, "checked", planA.reason);
+  assert.ok(planA.steps.every(s => s.kind === "ordinary"));
+  assert.ok(planA.steps.some(s => s.joint === "shoulder_lift" && s.raw_target !== 2047));
+  assert.equal((await api.validate(cfg, startA, goal, reg, wrapCoreAtGoal, planA)).valid, true);
+
+  // 2. B <-> A 2-cycle deferral where gripper only succeeds at A (elbow=2019)
+  const radE2019 = angles({...goal, elbow_flex: 2019}, reg).elbow_flex;
+  const wrapCycle = {
+    ...api.geo,
+    pose: (a, r) => {
+      const p = api.geo.pose(a, r);
+      const bump = Math.abs(a.elbow_flex - radE2019) < 0.01 ? -0.005 : 0;
+      return {...p, per_link: {...p.per_link,
+        gripper_link: {...p.per_link.gripper_link, nominal_minimum_m: p.per_link.gripper_link.nominal_minimum_m + bump},
+        moving_jaw_so101_v1_link: {...p.per_link.moving_jaw_so101_v1_link, nominal_minimum_m: p.per_link.moving_jaw_so101_v1_link.nominal_minimum_m + bump}}};
+    },
+    sweep: (a, j, end, r, env) => {
+      const s = api.geo.sweep(a, j, end, r, env);
+      if (j === "gripper" && Math.abs(a.elbow_flex - radE2019) >= 0.01) {
+        return {...s, valid: false, minimum_m: 0.008, closest_link: "moving_jaw_so101_v1_link",
+          reasons: ["below 10 mm ordinary clearance"],
+          per_link: {...s.per_link, moving_jaw_so101_v1_link: {...s.per_link.moving_jaw_so101_v1_link, minimum_m: 0.008}}};
+      }
+      return s;
+    }
+  };
+  const startB = {...e2075, gripper: 2010};
+  const planB = await api.build(cfg, startB, goal, reg, wrapCycle);
+  assert.equal(planB.outcome, "checked", planB.reason);
+  assert.ok(planB.steps.every(s => s.kind === "ordinary"));
+  assert.equal((await api.validate(cfg, startB, goal, reg, wrapCycle, planB)).valid, true);
+
+  // 3. Detour flip by gripper lowering current.pose
+  const gGoalRad = angles(goal, reg).gripper;
+  const wrapGripFlip = {
+    ...api.geo,
+    pose: (a, r) => {
+      const p = api.geo.pose(a, r);
+      if (Math.abs(a.elbow_flex - e2075Rad) >= 0.01) return p;
+      const lifted = Math.abs(a.shoulder_lift - sUpRad) < 0.01;
+      const gMoved = Math.abs(a.gripper - gGoalRad) < 0.01;
+      const gClear = lifted ? 0.019 : 0.020;
+      const jClear = gMoved ? (lifted ? 0.017 : 0.015) : 0.025;
+      return {...p, per_link: {...p.per_link,
+        gripper_link: {...p.per_link.gripper_link, nominal_minimum_m: gClear},
+        moving_jaw_so101_v1_link: {...p.per_link.moving_jaw_so101_v1_link, nominal_minimum_m: jClear}}};
+    },
+    sweep: (a, j, end, r, env) => {
+      const s = api.geo.sweep(a, j, end, r, env);
+      const atStartE = Math.abs(a.elbow_flex - e2075Rad) < 0.01;
+      const lifted = Math.abs(a.shoulder_lift - sUpRad) < 0.01;
+      if (atStartE && !lifted && (j === "elbow_flex" || (j === "shoulder_lift" && end < a.shoulder_lift))) {
+        return {...s, valid: false, minimum_m: 0.005, closest_link: "gripper_link",
+          reasons: ["below 10 mm ordinary clearance"],
+          per_link: {...s.per_link, gripper_link: {...s.per_link.gripper_link, minimum_m: 0.005}}};
+      }
+      return s;
+    }
+  };
+  const startC1 = {...e2075, gripper: 2010};
+  const planC1 = await api.build(cfg, startC1, goal, reg, wrapGripFlip);
+  assert.equal(planC1.outcome, "checked", planC1.reason);
+  assert.ok(planC1.steps.every(s => s.kind === "ordinary"));
+  assert.equal((await api.validate(cfg, startC1, goal, reg, wrapGripFlip, planC1)).valid, true);
+
+  // 4. Detour flip by shoulder_pan with cap < gap < 2 * cap
+  const panGoalRad = angles(goal, reg).shoulder_pan;
+  const wrapPanFlip = {
+    ...api.geo,
+    pose: (a, r) => {
+      const p = api.geo.pose(a, r);
+      if (Math.abs(a.elbow_flex - e2075Rad) >= 0.01) return p;
+      const lifted = Math.abs(a.shoulder_lift - sUpRad) < 0.01;
+      const panMoved = Math.abs(a.shoulder_pan - panGoalRad) < 0.01;
+      const clr = panMoved ? (lifted ? 0.020002 : 0.020001) : (lifted ? 0.020000 : 0.020003);
+      return {...p, per_link: {...p.per_link,
+        gripper_link: {...p.per_link.gripper_link, nominal_minimum_m: clr},
+        moving_jaw_so101_v1_link: {...p.per_link.moving_jaw_so101_v1_link, nominal_minimum_m: clr + 0.010}}};
+    },
+    sweep: (a, j, end, r, env) => {
+      const s = api.geo.sweep(a, j, end, r, env);
+      const atStartE = Math.abs(a.elbow_flex - e2075Rad) < 0.01;
+      const lifted = Math.abs(a.shoulder_lift - sUpRad) < 0.01;
+      if (atStartE && !lifted && (j === "elbow_flex" || (j === "shoulder_lift" && end < a.shoulder_lift))) {
+        return {...s, valid: false, minimum_m: 0.005, closest_link: "gripper_link",
+          reasons: ["below 10 mm ordinary clearance"],
+          per_link: {...s.per_link, gripper_link: {...s.per_link.gripper_link, minimum_m: 0.005}}};
+      }
+      return s;
+    }
+  };
+  const startC2 = {...e2075, shoulder_pan: 2019};
+  const planC2 = await api.build(cfg, startC2, goal, reg, wrapPanFlip);
+  assert.equal(planC2.outcome, "checked", planC2.reason);
+  assert.ok(planC2.steps.every(s => s.kind === "ordinary"));
+  assert.equal((await api.validate(cfg, startC2, goal, reg, wrapPanFlip, planC2)).valid, true);
+
+  // 5. lift_away landing directly on goal still finishes with ordinary detour + return
+  const start5 = {...goal, elbow_flex: 2052};
+  const start5Rad = angles(start5, reg).elbow_flex;
+  const goalElbowRad = angles(goal, reg).elbow_flex;
+  const wrapLiftGoal = {
+    ...api.geo,
+    pose: (a, r) => {
+      const p = api.geo.pose(a, r);
+      if (Math.abs(a.elbow_flex - start5Rad) < 1e-6) {
+        return {...p, valid: false, minimum_m: 0.005, nominal_minimum_m: 0.005, reasons: ["below 10 mm ordinary clearance"],
+          per_link: {...p.per_link, gripper_link: {...p.per_link.gripper_link, minimum_m: 0.005, nominal_minimum_m: 0.005}}};
+      }
+      const boost = Math.abs(a.shoulder_lift - goalLiftRad) * 0.05;
+      return {...p, per_link: {...p.per_link,
+        gripper_link: {...p.per_link.gripper_link, nominal_minimum_m: p.per_link.gripper_link.nominal_minimum_m + boost},
+        moving_jaw_so101_v1_link: {...p.per_link.moving_jaw_so101_v1_link, nominal_minimum_m: p.per_link.moving_jaw_so101_v1_link.nominal_minimum_m + boost}}};
+    },
+    recoverySweep: (a, j, end, r, env) => {
+      const s = api.geo.recoverySweep(a, j, end, r, env);
+      if (j === "elbow_flex" && Math.abs(a.elbow_flex - start5Rad) < 1e-6 && Math.abs(end - goalElbowRad) < 1e-6) {
+        return {...s, valid: true, reasons: []};
+      }
+      return {...s, valid: false, reasons: ["blocked"]};
+    }
+  };
+  const plan5 = await api.build(cfg, start5, goal, reg, wrapLiftGoal);
+  assert.equal(plan5.outcome, "checked", plan5.reason);
+  assert.equal(plan5.steps[0].kind, "lift_away");
+  assert.equal(plan5.steps[0].raw_target, 2047);
+  assert.equal(plan5.steps.at(-1).kind, "ordinary");
+  assert.ok(plan5.steps.length >= 3);
+  assert.equal((await api.validate(cfg, start5, goal, reg, wrapLiftGoal, plan5)).valid, true);
+});
+
+test("jointEffects rejects forged, mixed, mutable, accessor, and malformed wrappers while undefined degrades safely", async () => {
+  const reg = registration();
+  const start = {...goal, shoulder_pan: 1947};
+  const validPlan = await api.build(cfg, start, goal, reg, api.geo);
+  assert.equal(validPlan.outcome, "checked", validPlan.reason);
+
+  // Replacing jointEffects across yield fails with /changed/i
+  const yieldWrap = {...api.geo};
+  let swapped = false;
+  const yieldChecked = await api.validate(cfg, start, goal, reg, yieldWrap, validPlan, {
+    yield_every: 1,
+    yield_control() { if (!swapped) { yieldWrap.jointEffects = undefined; swapped = true; } }
+  });
+  assert.equal(yieldChecked.valid, false);
+  assert.match(yieldChecked.reason, /changed/i);
+
+  // Forged jointEffects on registered geometry, pass-through sweep/fingerprint, and mixed instances
+  const forged = Object.freeze(Object.fromEntries(joints.map(j => [
+    j, Object.freeze({descendants: Object.freeze([]), maxZDeltaByLink: Object.freeze({}), nearZInvariant: true})
+  ])));
+  const geo2 = api.createGeometry(api.model, api.settings);
+  for (const badGeo of [
+    {...api.geo, jointEffects: forged},
+    {...api.geo, sweep: (...a) => api.geo.sweep(...a), fingerprint: () => api.geo.fingerprint(), jointEffects: forged},
+    {...api.geo, fingerprint: geo2.fingerprint},
+  ]) {
+    const built = await api.build(cfg, goal, goal, reg, badGeo);
+    assert.equal(built.outcome, "no_checked_route");
+    assert.match(built.reason, /forged|mismatched/i);
+    const validated = await api.validate(cfg, start, goal, reg, badGeo, validPlan);
+    assert.equal(validated.valid, false);
+    assert.match(validated.reason, /forged|mismatched/i);
+  }
+
+  // Unfrozen, null-corrupted, getter-based, empty-accessor, duplicate-descendant, extra non-enumerable keys
+  const baseCustom = {
+    rawPose: (...a) => api.geo.rawPose(...a),
+    pose: (...a) => api.geo.pose(...a),
+    sweep: (...a) => api.geo.sweep(...a),
+    recoverySweep: (...a) => api.geo.recoverySweep(...a),
+    fingerprint: async () => "custom-fp",
+  };
+  let flip = false;
+  const getterEntry = Object.freeze({
+    get nearZInvariant() { return (flip = !flip); },
+    descendants: Object.freeze([]),
+    maxZDeltaByLink: Object.freeze({})
+  });
+  const emptyAccessorMap = {};
+  Object.defineProperty(emptyAccessorMap, "moving_jaw_so101_v1_link", {get: undefined, set: undefined, configurable: false});
+  Object.freeze(emptyAccessorMap);
+  const nonEnumMap = Object.defineProperty({moving_jaw_so101_v1_link: Infinity}, "extra", {value: 1, enumerable: false});
+  Object.freeze(nonEnumMap);
+  const badCustomEffects = [
+    structuredClone(api.geo.jointEffects),
+    Object.freeze(JSON.parse(JSON.stringify(api.geo.jointEffects))),
+    Object.freeze(Object.fromEntries(joints.map(j => [j, getterEntry]))),
+    Object.freeze(Object.fromEntries(joints.map(j => [j, j === "gripper"
+      ? Object.freeze({descendants: Object.freeze(["moving_jaw_so101_v1_link"]), maxZDeltaByLink: emptyAccessorMap, nearZInvariant: false})
+      : api.geo.jointEffects[j]]))),
+    Object.freeze(Object.fromEntries(joints.map(j => [j, j === "gripper"
+      ? Object.freeze({descendants: Object.freeze(["moving_jaw_so101_v1_link", "moving_jaw_so101_v1_link"]),
+          maxZDeltaByLink: Object.freeze({moving_jaw_so101_v1_link: Infinity}), nearZInvariant: false})
+      : api.geo.jointEffects[j]]))),
+    Object.freeze(Object.fromEntries(joints.map(j => [j, j === "gripper"
+      ? Object.freeze({descendants: Object.freeze(["moving_jaw_so101_v1_link"]), maxZDeltaByLink: nonEnumMap, nearZInvariant: false})
+      : api.geo.jointEffects[j]]))),
+  ];
+  for (const jointEffects of badCustomEffects) {
+    const built = await api.build(cfg, goal, goal, reg, {...baseCustom, jointEffects});
+    assert.equal(built.outcome, "no_checked_route");
+    assert.match(built.reason, /invalid|mutable/i);
+  }
+
+  // jointEffects: undefined degrades safely to unpruned Tier 3 search
+  const noEffects = {...api.geo, jointEffects: undefined};
+  const planNoEffects = await api.build(cfg, start, goal, reg, noEffects);
+  assert.equal(planNoEffects.outcome, "checked", planNoEffects.reason);
+  assert.equal((await api.validate(cfg, start, goal, reg, noEffects, planNoEffects)).valid, true);
 });

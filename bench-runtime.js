@@ -119,51 +119,101 @@ function createBenchRuntime(arm) {
     if (!b.valid) throw new Error("Unproved bench step (" + j + "): " + b.reasons.join(", "));
     return b;
   }
-  function observeRecovery(start, actual, step) {
+  const watchState = new WeakMap();
+  function observeRecovery(start, actual, step, progressStart = start) {
     const j = step.joint;
-    const b = geometry.observeRecovery(angles(start),j,angles({...start,[j]:step.raw_target})[j],registration,envelope(),angles(actual));
-    let progressed = (actual[j]-start[j]) * (step.raw_target-start[j]) > 0;
+    if (progressStart !== start) {
+      const dir = Math.sign(step.raw_target - step.expected_raw[j]);
+      if (!progressStart || SERIAL_JOINTS.some(other => other !== j && progressStart[other] !== start[other]) ||
+          progressStart[j] !== step.expected_raw[j] ||
+          !(dir * (start[j] - progressStart[j]) > 0) || !(dir * (step.raw_target - start[j]) > 0)) {
+        throw new Error(j + ": invalid recovery progress baseline.");
+      }
+    }
+    const b = geometry.observeRecovery(angles(start), j, angles({...start, [j]: step.raw_target})[j], registration, envelope(), angles(actual));
+    const delta = (actual[j] - start[j]) * (step.raw_target - start[j]);
+    let progressed = delta > 0, worsened = false;
     for (const [link, region] of Object.entries(b.per_link)) {
       if (!region.low_vertices) continue;
       if (region.observed_gain_m < -b.full_envelope.per_link[link].tracking_error_m)
         throw new Error(link + ": measured contact recovery worsened beyond the declared uncertainty.");
+      if (region.observed_gain_m < -1e-12) worsened = true;
       progressed &&= region.observed_gain_m > 1e-12;
     }
-    return progressed;
+    if (progressed || progressStart === start) return progressed;
+    if (delta < 0 || worsened) return false;
+    const base = geometry.observeRecovery(angles(progressStart), j, angles({...progressStart, [j]: step.raw_target})[j], registration, envelope(), angles(actual));
+    let fromBase = (actual[j] - progressStart[j]) * (step.raw_target - progressStart[j]) > 0, baseLow = false;
+    for (const [link, region] of Object.entries(base.per_link)) {
+      if (!region.low_vertices) continue;
+      baseLow = true;
+      if (region.observed_gain_m < -base.full_envelope.per_link[link].tracking_error_m)
+        throw new Error(link + ": measured contact recovery worsened beyond the declared uncertainty.");
+      fromBase &&= region.observed_gain_m > 1e-12;
+    }
+    return fromBase && baseLow;
   }
-  function startRecoveryWatch(start, step, issued, window) {
-    const j = step.joint;
-    const tracked = [];
+  function startRecoveryWatch(start, step, issued, window, prior) {
+    const j = step.joint, dir = Math.sign(step.raw_target - step.expected_raw[j]);
+    const prev = watchState.get(prior);
+    const tracked = prev ? prev.tracked
+      .filter(axis => !(issued && axis.joint === j && axis.direction !== dir))
+      .map(axis => ({...axis})) : [];
+    const state = {issued: Boolean(issued), joint: j, direction: dir, tracked, last_waypoint: null, settled: false, last_waypoint_settled: false};
     function includeWaypoint(raw, waypoint) {
       const joint = waypoint.joint, direction = Math.sign(waypoint.raw_target - waypoint.expected_raw[joint]);
-      if (tracked.some(axis => axis.joint === joint && axis.direction === direction)) return;
+      state.last_waypoint = {joint, target: waypoint.raw_target, direction};
+      state.last_waypoint_settled = false;
+      const existing = tracked.find(axis => axis.joint === joint && axis.direction === direction);
+      if (existing) {
+        existing.peak = Math.max(existing.peak, direction * raw[joint]);
+        return;
+      }
       const radiansPerTick = BENCH_TICK_RAD * (joint === "gripper" ? registration.jaw_rad_per_motor_rad : 1);
-      tracked.push({joint, direction, radiansPerTick, peak:direction * raw[joint]});
+      tracked.push({joint, direction, radiansPerTick, peak: direction * raw[joint]});
     }
     includeWaypoint(start, step);
-    const watch = {joint:j, target:step.raw_target, issued, settled:false, window, includeWaypoint, observe(raw) {
-      readSample(raw, window);
-      checkPose(raw, true);
-      for (const axis of tracked) {
-        const position = axis.direction * raw[axis.joint];
-        if ((axis.peak - position) * axis.radiansPerTick > registration.tracking_rad[axis.joint])
-          throw new Error(axis.joint + ": separating motion reversed beyond the registered tracking uncertainty.");
-        axis.peak = Math.max(axis.peak, position);
-      }
-      const progressed = issued && observeRecovery(start, raw, step);
-      if (watch.settled) {
-        if (issued && !progressed) throw new Error("Recovery lost measured separating progress after arrival.");
-        const margin = Math.max(1, Math.floor(5 / arm.scale(j)));
-        if (raw[j] < Math.min(start[j], step.raw_target) - margin || raw[j] > Math.max(start[j], step.raw_target) + margin)
-          throw new Error(j + ": recovery left the reviewed movement path.");
-        for (const other of SERIAL_JOINTS) {
-          if (other !== j && Math.max(Math.abs(raw[other] - start[other]),
-              Math.abs(raw[other] - step.expected_raw[other])) * arm.scale(other) > .5 + 1e-9)
-            throw new Error(other + ": stationary joint left its recovery tolerance.");
+    const creditPrior = Boolean(issued && prev?.issued && prev.last_waypoint_settled &&
+      prev.joint === j && prev.direction === dir &&
+      prev.last_waypoint?.joint === j &&
+      prev.last_waypoint.target === step.expected_raw[j] &&
+      prev.last_waypoint.direction === dir &&
+      dir * (start[j] - step.expected_raw[j]) > 0 &&
+      dir * (step.raw_target - start[j]) > 0);
+    const progressStart = creditPrior ? {...start, [j]: step.expected_raw[j]} : start;
+    const watch = {
+      joint: j, target: step.raw_target, issued: Boolean(issued), window, includeWaypoint,
+      get settled() { return state.settled; },
+      set settled(value) {
+        const flag = Boolean(value);
+        state.settled = flag;
+        state.last_waypoint_settled = flag;
+      },
+      observe(raw) {
+        readSample(raw, window);
+        checkPose(raw, true);
+        for (const axis of tracked) {
+          const position = axis.direction * raw[axis.joint];
+          if ((axis.peak - position) * axis.radiansPerTick > registration.tracking_rad[axis.joint])
+            throw new Error(axis.joint + ": separating motion reversed beyond the registered tracking uncertainty.");
+          axis.peak = Math.max(axis.peak, position);
         }
+        const progressed = issued && observeRecovery(start, raw, step, progressStart);
+        if (state.settled) {
+          if (issued && !progressed) throw new Error("Recovery lost measured separating progress after arrival.");
+          const margin = Math.max(1, Math.floor(5 / arm.scale(j)));
+          if (raw[j] < Math.min(start[j], step.raw_target) - margin || raw[j] > Math.max(start[j], step.raw_target) + margin)
+            throw new Error(j + ": recovery left the reviewed movement path.");
+          for (const other of SERIAL_JOINTS) {
+            if (other !== j && Math.max(Math.abs(raw[other] - start[other]),
+                Math.abs(raw[other] - step.expected_raw[other])) * arm.scale(other) > .5 + 1e-9)
+              throw new Error(other + ": stationary joint left its recovery tolerance.");
+          }
+        }
+        return progressed;
       }
-      return progressed;
-    }};
+    };
+    watchState.set(watch, state);
     return watch;
   }
   return Object.freeze({geometry,registration,model,pose,status,requireMatch,startFeedbackWindow,readSample,checkPose,checkEdge,checkExpected,

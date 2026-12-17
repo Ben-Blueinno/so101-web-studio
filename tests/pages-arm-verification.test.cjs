@@ -210,7 +210,7 @@ test('actual generated near-maximum diagnostic report round-trips Python and sta
  const {configurations}=await f.api.request('export-configurations');const source=vm.runInContext('armConfigSource('+JSON.stringify(programSource)+','+JSON.stringify(configurations)+')',f.ctx);
  const restored=vm.runInContext('armConfigFromSource('+JSON.stringify(source)+')',f.ctx);assert.equal(restored.A.verification.report.steps.length,p.plan.total_count);
  const studio=fs.readFileSync(__dirname+'/../studio.js','utf8'),fileNode={};let imported,opened;
- Object.assign(f.ctx,{get:()=>fileNode,programStatus:{textContent:''},api:async(action,data)=>{assert.equal(action,'config-import');imported=data.bundle.arms;},openCode:text=>{opened=text;}});
+ Object.assign(f.ctx,{get:()=>fileNode,programStatus:{textContent:''},showStudioError:()=>{},api:async(action,data)=>{assert.equal(action,'config-import');imported=data.bundle.arms;},openCode:text=>{opened=text;}});
  vm.runInContext(studio.slice(studio.indexOf('get("program-file").onchange ='),studio.indexOf('function acceptArms(')),f.ctx);
  await fileNode.onchange({target:{files:[{name:'actual-report.py',size:Buffer.byteLength(source),text:async()=>source}]}});
  assert.ok(imported);assert.equal(opened,programSource);assert.equal(imported.A.verification.report.steps.length,p.plan.total_count);

@@ -45,7 +45,7 @@ function benchCanonical(value) {
 }
 
 function benchBudget(options) {
-  const {max_checks = 2500, yield_every = 4, signal,
+  const {max_checks = 4000, yield_every = 4, signal,
     yield_control = () => new Promise(resolve => setTimeout(resolve, 0))} = options ?? {};
   if (!Number.isSafeInteger(max_checks) || max_checks < 0 || !Number.isSafeInteger(yield_every) ||
       yield_every < 1 || typeof yield_control !== "function") throw new Error("Invalid search budget.");
@@ -61,6 +61,63 @@ function benchBudget(options) {
   }};
 }
 
+function readFrozenDataProp(obj, key) {
+  const d = Object.getOwnPropertyDescriptor(obj, key);
+  if (!d || !("value" in d) || d.writable !== false || d.configurable !== false) {
+    throw new Error("Invalid or mutable bench joint effects.");
+  }
+  return d.value;
+}
+
+function snapshotBenchJointEffects(effects) {
+  if (effects === undefined) return undefined;
+  if (!effects || typeof effects !== "object" || Array.isArray(effects) || !Object.isFrozen(effects)) {
+    throw new Error("Invalid or mutable bench joint effects.");
+  }
+  const snap = Object.create(null);
+  for (const joint of BENCH_GOAL_ORDER) {
+    const entry = readFrozenDataProp(effects, joint);
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) || !Object.isFrozen(entry)) {
+      throw new Error("Invalid or mutable bench joint effects.");
+    }
+    const nearZInvariant = readFrozenDataProp(entry, "nearZInvariant");
+    const descendants = readFrozenDataProp(entry, "descendants");
+    const maxZDeltaByLink = readFrozenDataProp(entry, "maxZDeltaByLink");
+    if (typeof nearZInvariant !== "boolean" || !Array.isArray(descendants) || !Object.isFrozen(descendants) ||
+        !maxZDeltaByLink || typeof maxZDeltaByLink !== "object" || Array.isArray(maxZDeltaByLink) ||
+        !Object.isFrozen(maxZDeltaByLink)) {
+      throw new Error("Invalid or mutable bench joint effects.");
+    }
+    const descCopy = [], seenLinks = new Set();
+    for (let i = 0; i < descendants.length; i++) {
+      const link = readFrozenDataProp(descendants, i);
+      if (typeof link !== "string" || seenLinks.has(link)) {
+        throw new Error("Invalid or mutable bench joint effects.");
+      }
+      seenLinks.add(link);
+      descCopy.push(link);
+    }
+    if (Object.getOwnPropertyNames(maxZDeltaByLink).length !== seenLinks.size) {
+      throw new Error("Invalid or mutable bench joint effects.");
+    }
+    const maxZCopy = Object.create(null);
+    for (const link of descCopy) {
+      const cap = readFrozenDataProp(maxZDeltaByLink, link);
+      if (typeof cap !== "number" || Number.isNaN(cap) || cap < 0 ||
+          (nearZInvariant ? !Number.isFinite(cap) : cap !== Infinity)) {
+        throw new Error("Invalid or mutable bench joint effects.");
+      }
+      maxZCopy[link] = cap;
+    }
+    snap[joint] = Object.freeze({
+      descendants: Object.freeze(descCopy),
+      maxZDeltaByLink: Object.freeze(maxZCopy),
+      nearZInvariant
+    });
+  }
+  return Object.freeze(snap);
+}
+
 async function benchProblem(configuration, startRaw, targetRaw, registration, geometry) {
   const inputIdentity = () => benchCanonical({calibration:configuration.calibration, directions:configuration.directions,
     reg:registration ?? {}, start:startRaw, goal:targetRaw});
@@ -69,7 +126,14 @@ async function benchProblem(configuration, startRaw, targetRaw, registration, ge
   // The kernel returned by createBenchGeometry is frozen and pure. Capture the
   // entry points too, so replacing a method on a wrapper cannot change replay.
   const kernel = {rawPose:geometry.rawPose, pose:geometry.pose, sweep:geometry.sweep, recoverySweep:geometry.recoverySweep,
-    fingerprint:geometry.fingerprint};
+    fingerprint:geometry.fingerprint, jointEffects:geometry.jointEffects};
+  const regEffects = typeof benchRegisteredJointEffects === "function"
+    ? benchRegisteredJointEffects(kernel)
+    : {registered: false, mismatch: false};
+  if (regEffects.mismatch || (regEffects.registered && kernel.jointEffects !== undefined && kernel.jointEffects !== regEffects.effects)) {
+    throw new Error("Forged or mismatched bench joint effects.");
+  }
+  const jointEffects = snapshotBenchJointEffects(kernel.jointEffects);
   function requireCurrentInputs() {
     if (inputIdentity() !== identity || Object.keys(kernel).some(k => kernel[k] !== geometry[k])) {
       throw new Error("Bench planning inputs changed during checking.");
@@ -95,7 +159,7 @@ async function benchProblem(configuration, startRaw, targetRaw, registration, ge
   }
   const fingerprint = benchCanonical({contract_version:1, calibration, directions, registration:reg,
     geometry_sha256: await kernel.fingerprint()});
-  return {start, goal, startPose, endPose, units, origin, calibration, reg, geometry:kernel, angles, requireCurrentInputs,
+  return {start, goal, startPose, endPose, units, origin, calibration, reg, geometry:kernel, jointEffects, angles, requireCurrentInputs,
     envelope:{calibration, registration:reg}, fingerprint};
 }
 
@@ -121,7 +185,7 @@ function benchRawCorridorAllows(raw, joint, to, units, calibration) {
 }
 
 // Both search and independent replay re-evaluate the edge from its start.
-function benchStep(problem, raw, joint, to, kind, blocked = () => null) {
+function benchStep(problem, raw, joint, to, kind, blocked = () => null, onBlockedBounds) {
   const {units, origin, angles, geometry, reg, envelope, calibration} = problem;
   if (!BENCH_GOAL_ORDER.includes(joint) || !["ordinary", "lift_away"].includes(kind)) return null;
   const {range_min, range_max} = calibration[joint];
@@ -139,7 +203,10 @@ function benchStep(problem, raw, joint, to, kind, blocked = () => null) {
   const bounds = kind === "ordinary"
     ? geometry.sweep(startAngles, joint, end, reg, envelope)
     : geometry.recoverySweep(startAngles, joint, end, reg, envelope);
-  if (!bounds.valid) return blocked(bounds.reasons.some(r => r.includes("model limits")) ? "model_limits" : "tabletop");
+  if (!bounds.valid) {
+    onBlockedBounds?.(bounds);
+    return blocked(bounds.reasons.some(r => r.includes("model limits")) ? "model_limits" : "tabletop");
+  }
   return {joint, raw_target:to, target:(to-origin[joint])*units[joint], expected_raw:{...raw},
     kind, max_fresh_units:hard, bounds};
 }
@@ -191,37 +258,282 @@ function benchSummary(steps, problem) {
 // before attempting another nominal edge. An exhausted budget aborts the
 // search at once, including when checking an ordinary branch.
 async function benchSearch(problem, budget, blocked) {
-  const visitKey = (raw, ordinary) => BENCH_GOAL_ORDER.map(j => raw[j]).join(",") + "/" + ordinary;
-  const seen = new Set();
-  const makeFrame = (raw, ordinary, pose) => {
-    seen.add(visitKey(raw, ordinary));
-    function *candidates() {
-      // Static full-envelope failure rules out every ordinary sweep, since
-      // every sweep includes its start and additional uncertainty.
-      if (pose.valid) for (const c of benchCandidates(problem, raw, "ordinary")) yield {...c, kind:"ordinary"};
-      if (!ordinary) for (const c of benchCandidates(problem, raw, "lift_away")) yield {...c, kind:"lift_away"};
-    }
-    return {raw, pose, candidates:candidates()};
+  const effects = problem.jointEffects ?? {};
+  const zInv = new Set(BENCH_GOAL_ORDER.filter(j => effects[j]?.nearZInvariant));
+  const leafJoints = new Set(BENCH_GOAL_ORDER.filter(j => !zInv.has(j) && !BENCH_LIFT_JOINTS.includes(j) && (effects[j]?.descendants?.length ?? 0) === 1));
+  const allDeferred = new Set([...zInv, ...leafJoints]);
+  const capOf = (j, linkName) => {
+    const m = effects[j]?.maxZDeltaByLink;
+    return m && Object.hasOwn(m, linkName) ? m[linkName] : 0;
   };
-  const stack = [makeFrame(problem.start, false, problem.startPose)], steps = [];
+  const sumCap = (jointSet, linkName) => {
+    let s = 0;
+    for (const j of jointSet) s += capOf(j, linkName);
+    return s;
+  };
+  const keyOf = (raw, ignored) => BENCH_GOAL_ORDER.map(j => ignored?.has(j) ? "*" : raw[j]).join(",");
+  // Global sound dead-cut caches: each tier only reads caches whose wildcard set is a superset of its own activeDeferred.
+  const deadCoreCut = new Set();
+  const deadNoZInv = new Set();
+  const deadFull = new Set();
+  const liftSeen = new Set();
+
+  function recordBoundTriggers(bounds, activeDeferred, triggerSet) {
+    let nonDeferredLimit = false, hasClearanceReason = false, unknownReason = false;
+    const deferredLimits = [];
+    if (!Array.isArray(bounds?.reasons) || !bounds.reasons.length) {
+      unknownReason = true;
+    } else {
+      for (const r of bounds.reasons) {
+        const m = typeof r === "string" && r.match(/^(\S+) outside registered model limits$/);
+        if (m && BENCH_GOAL_ORDER.includes(m[1])) {
+          if (activeDeferred.has(m[1])) deferredLimits.push(m[1]);
+          else nonDeferredLimit = true;
+        } else if (r === "below 10 mm ordinary clearance") {
+          hasClearanceReason = true;
+        } else {
+          unknownReason = true;
+        }
+      }
+    }
+    if (nonDeferredLimit) return;
+    for (const dj of deferredLimits) triggerSet.add(dj);
+    if (unknownReason || !bounds?.per_link || typeof bounds.per_link !== "object") {
+      for (const dj of activeDeferred) triggerSet.add(dj);
+      return;
+    }
+    const entries = Object.entries(bounds.per_link);
+    const lowEntries = entries.filter(([, v]) => Number.isFinite(v?.minimum_m) && v.minimum_m < .010);
+    if (hasClearanceReason && (entries.some(([, v]) => !Number.isFinite(v?.minimum_m)) || !lowEntries.length)) {
+      for (const dj of activeDeferred) triggerSet.add(dj);
+      return;
+    }
+    if (!lowEntries.length) return;
+    if (lowEntries.some(([name, v]) => v.minimum_m + sumCap(activeDeferred, name) < .010)) return;
+    for (const [name] of lowEntries) {
+      const inf = [...activeDeferred].filter(dj => !Number.isFinite(capOf(dj, name)));
+      if (inf.length) {
+        for (const dj of inf) triggerSet.add(dj);
+      } else {
+        for (const dj of activeDeferred) if (capOf(dj, name) > 0) triggerSet.add(dj);
+      }
+    }
+  }
+
+  function recordDetourTriggers(curPose, nxtPose, activeDeferred, triggerSet) {
+    const activeLeaf = [...activeDeferred].filter(j => leafJoints.has(j));
+    const activeZ = [...activeDeferred].filter(j => zInv.has(j));
+    const curG = curPose.per_link?.gripper_link?.nominal_minimum_m;
+    const curJ = curPose.per_link?.moving_jaw_so101_v1_link?.nominal_minimum_m;
+    const nxtG = nxtPose.per_link?.gripper_link?.nominal_minimum_m;
+    const nxtJ = nxtPose.per_link?.moving_jaw_so101_v1_link?.nominal_minimum_m;
+    if (![curG, curJ, nxtG, nxtJ].every(Number.isFinite)) {
+      for (const dj of activeDeferred) triggerSet.add(dj);
+      return;
+    }
+    const jMeta = curPose.per_link.moving_jaw_so101_v1_link;
+    const jawMinValid = .010 + jMeta.mesh_error_m + jMeta.plane_error_m + jMeta.tracking_error_m;
+    const zCapG = activeZ.reduce((s, j) => s + capOf(j, "gripper_link"), 0);
+    const zCapJ = activeZ.reduce((s, j) => s + capOf(j, "moving_jaw_so101_v1_link"), 0);
+    let leafCanFlip = false;
+    if (activeLeaf.length) {
+      const affectsGripper = activeLeaf.some(j => effects[j]?.descendants?.includes("gripper_link"));
+      const affectsJaw = activeLeaf.some(j => effects[j]?.descendants?.includes("moving_jaw_so101_v1_link"));
+      leafCanFlip = affectsGripper || (affectsJaw && (!Number.isFinite(jawMinValid) || nxtG + zCapG > Math.min(curG - zCapG, jawMinValid)));
+      if (leafCanFlip) for (const lj of activeLeaf) triggerSet.add(lj);
+    }
+    if (activeZ.length) {
+      const zCanFlipAlone = Math.min(nxtG + zCapG, nxtJ + zCapJ) > Math.min(curG - zCapG, curJ - zCapJ);
+      const zHelpsLeaf = leafCanFlip && (!Number.isFinite(jawMinValid) || nxtG <= Math.min(curG, jawMinValid) + 1e-12);
+      if (zCanFlipAlone || zHelpsLeaf) for (const zj of activeZ) triggerSet.add(zj);
+    }
+  }
+
+  async function tryGreedyDeferredFinish(raw, activeDeferred) {
+    const cur = {...raw}, finSteps = [], extraTriggers = new Set();
+    const order = [...BENCH_GOAL_ORDER.filter(j => activeDeferred.has(j) && leafJoints.has(j)),
+                   ...BENCH_GOAL_ORDER.filter(j => activeDeferred.has(j) && zInv.has(j))];
+    for (const joint of order) {
+      const inc = Math.floor(2.5 / problem.units[joint]);
+      while (cur[joint] !== problem.goal[joint]) {
+        const diff = problem.goal[joint] - cur[joint];
+        if (!inc) return {ok: false, failedJoint: joint, extraTriggers};
+        const to = cur[joint] + Math.sign(diff) * Math.min(inc, Math.abs(diff));
+        await budget.consume();
+        const step = benchStep(problem, cur, joint, to, "ordinary", blocked, bounds => {
+          recordBoundTriggers(bounds, activeDeferred, extraTriggers);
+        });
+        if (!step) return {ok: false, failedJoint: joint, extraTriggers};
+        cur[joint] = to;
+        finSteps.push(step);
+      }
+    }
+    return {ok: true, steps: finSteps};
+  }
+
+  async function ordinaryPass(startRaw, startPose, requireStep, activeDeferred, cutCache, cutIgnored, readCuts) {
+    const activeJoints = BENCH_GOAL_ORDER.filter(j => !activeDeferred.has(j));
+    const isNonDeferredAtGoal = raw => activeJoints.every(j => raw[j] === problem.goal[j]);
+    const goalActiveKey = keyOf(problem.goal, activeDeferred);
+    const localSeen = new Set();
+    const onStack = new Set();
+    const localClosed = new Map();
+    const passTriggered = new Set();
+    const makeFrame = (raw, pose, depth) => {
+      const isLiftGoalRoot = depth === 0 && requireStep && benchSameRaw(raw, problem.goal);
+      const k = keyOf(raw) + (isLiftGoalRoot ? "/0" : "/1");
+      localSeen.add(k);
+      onStack.add(k);
+      const frame = {key: k, raw, pose, isLiftGoalRoot, triggered: new Set(), open: false};
+      if (!pose.valid) {
+        recordBoundTriggers(pose, activeDeferred, frame.triggered);
+        if (frame.triggered.size) {
+          for (const dj of frame.triggered) passTriggered.add(dj);
+          frame.open = true;
+        }
+      }
+      function *candidates() {
+        // Static full-envelope failure rules out every ordinary sweep, since
+        // every sweep includes its start and additional uncertainty.
+        if (!pose.valid) return;
+        for (const c of benchCandidates(problem, raw, "ordinary")) {
+          if (!activeDeferred.has(c.joint)) yield c;
+        }
+      }
+      frame.candidates = candidates();
+      return frame;
+    };
+    const stack = [makeFrame(startRaw, startPose, 0)], steps = [];
+    while (stack.length) {
+      budget.requireRunning();
+      const current = stack.at(-1);
+      if (current.pose.valid && !current.isLiftGoalRoot && isNonDeferredAtGoal(current.raw)) {
+        if (!activeDeferred.size || benchSameRaw(current.raw, problem.goal)) {
+          return {found: steps};
+        }
+        const fin = await tryGreedyDeferredFinish(current.raw, activeDeferred);
+        if (fin.ok && (!requireStep || steps.length + fin.steps.length > 0)) {
+          return {found: [...steps, ...fin.steps]};
+        }
+        if (fin.failedJoint) passTriggered.add(fin.failedJoint);
+        else for (const dj of activeDeferred) passTriggered.add(dj);
+        for (const j of fin.extraTriggers ?? []) passTriggered.add(j);
+        return {found: null, triggered: passTriggered};
+      }
+      const candidate = current.candidates.next();
+      if (candidate.done) {
+        const finished = stack.pop();
+        onStack.delete(finished.key);
+        steps.pop();
+        for (const j of finished.triggered) passTriggered.add(j);
+        const closed = !finished.open && finished.triggered.size === 0;
+        localClosed.set(finished.key, closed);
+        if (closed && cutCache && !finished.isLiftGoalRoot && !isNonDeferredAtGoal(finished.raw)) {
+          cutCache.add(keyOf(finished.raw, cutIgnored));
+        }
+        if (stack.length) {
+          const parent = stack.at(-1);
+          if (!closed) parent.open = true;
+          for (const j of finished.triggered) parent.triggered.add(j);
+        }
+        continue;
+      }
+      const {joint, to, detour} = candidate.value;
+      const next = {...current.raw, [joint]: to};
+      let inDeadCut = false;
+      for (const [cache, ignored] of readCuts) {
+        if (cache.has(keyOf(next, ignored))) { inDeadCut = true; break; }
+      }
+      if (inDeadCut) continue;
+      const nk = keyOf(next) + "/1";
+      if (localSeen.has(nk)) {
+        if (onStack.has(nk) || !localClosed.get(nk)) current.open = true;
+        continue;
+      }
+      await budget.consume();
+      const step = benchStep(problem, current.raw, joint, to, "ordinary", blocked, bounds => {
+        if (activeDeferred.size) recordBoundTriggers(bounds, activeDeferred, current.triggered);
+      });
+      if (!step) {
+        for (const j of current.triggered) passTriggered.add(j);
+        continue;
+      }
+      const pose = problem.geometry.pose(problem.angles(next), problem.reg);
+      if (detour && benchDistalClearance(pose) <= benchDistalClearance(current.pose) + 1e-12) {
+        if (activeDeferred.size) recordDetourTriggers(current.pose, pose, activeDeferred, current.triggered);
+        for (const j of current.triggered) passTriggered.add(j);
+        continue;
+      }
+      stack.push(makeFrame(next, pose, stack.length));
+      steps.push(step);
+    }
+    if (passTriggered.size === 0 && cutCache) {
+      for (const k of localSeen) {
+        const [rawPart, tag] = k.split("/");
+        if (tag === "0") continue;
+        const cutKey = cutIgnored
+          ? BENCH_GOAL_ORDER.map((j, i) => cutIgnored.has(j) ? "*" : rawPart.split(",")[i]).join(",")
+          : rawPart;
+        if (cutIgnored ? cutKey === goalActiveKey : rawPart === keyOf(problem.goal)) continue;
+        cutCache.add(cutKey);
+      }
+    }
+    return {found: null, triggered: passTriggered};
+  }
+
+  async function findOrdinaryRoute(startRaw, startPose, requireStep) {
+    if (!startPose.valid) return null;
+    const startAtGoal = requireStep && benchSameRaw(startRaw, problem.goal);
+    if (!startAtGoal) {
+      if (allDeferred.size && deadCoreCut.has(keyOf(startRaw, allDeferred))) return null;
+      if (zInv.size && deadNoZInv.has(keyOf(startRaw, zInv))) return null;
+      if (deadFull.has(keyOf(startRaw))) return null;
+    }
+    let needZ = zInv.size === 0;
+    const cuts1 = allDeferred.size ? [[deadCoreCut, allDeferred]] : [];
+    const cuts2 = [...cuts1, ...(zInv.size ? [[deadNoZInv, zInv]] : [])];
+    const cuts3 = [...cuts2, [deadFull, null]];
+    if (allDeferred.size) {
+      const r1 = await ordinaryPass(startRaw, startPose, requireStep, allDeferred, deadCoreCut, allDeferred, cuts1);
+      if (r1.found) return r1.found;
+      if (r1.triggered.size === 0) return null;
+      needZ = [...zInv].some(j => r1.triggered.has(j));
+    }
+    if (!needZ && zInv.size) {
+      const r2 = await ordinaryPass(startRaw, startPose, requireStep, zInv, deadNoZInv, zInv, cuts2);
+      if (r2.found) return r2.found;
+      if (r2.triggered.size === 0) return null;
+    }
+    const r3 = await ordinaryPass(startRaw, startPose, requireStep, new Set(), deadFull, null, cuts3);
+    return r3.found;
+  }
+
+  const makeLiftFrame = (raw, pose) => {
+    liftSeen.add(keyOf(raw));
+    return {raw, pose, triedOrdinary: false, candidates: benchCandidates(problem, raw, "lift_away")};
+  };
+  const stack = [makeLiftFrame(problem.start, problem.startPose)], liftSteps = [];
   while (stack.length) {
     budget.requireRunning();
     const current = stack.at(-1);
-    if (benchSameRaw(current.raw, problem.goal) && (!steps.length || steps.at(-1).kind === "ordinary")) {
-      return steps;
+    if (!current.triedOrdinary) {
+      current.triedOrdinary = true;
+      if (current.pose.valid) {
+        const ord = await findOrdinaryRoute(current.raw, current.pose, liftSteps.length > 0);
+        if (ord) return [...liftSteps, ...ord];
+      }
     }
     const candidate = current.candidates.next();
-    if (candidate.done) { stack.pop(); steps.pop(); continue; }
-    const {joint, to, detour, kind} = candidate.value;
-    const next = {...current.raw, [joint]:to}, ordinary = kind === "ordinary";
-    if (seen.has(visitKey(next, ordinary))) continue;
+    if (candidate.done) { stack.pop(); liftSteps.pop(); continue; }
+    const {joint, to} = candidate.value;
+    const next = {...current.raw, [joint]: to};
+    if (liftSeen.has(keyOf(next))) continue;
     await budget.consume();
-    const step = benchStep(problem, current.raw, joint, to, kind, blocked);
+    const step = benchStep(problem, current.raw, joint, to, "lift_away", blocked);
     if (!step) continue;
     const pose = problem.geometry.pose(problem.angles(next), problem.reg);
-    if (detour && ordinary && benchDistalClearance(pose) <= benchDistalClearance(current.pose) + 1e-12) continue;
-    stack.push(makeFrame(next, ordinary, pose));
-    steps.push(step);
+    stack.push(makeLiftFrame(next, pose));
+    liftSteps.push(step);
   }
   throw new Error("No checked route found within the searched waypoints.");
 }

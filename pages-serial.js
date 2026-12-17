@@ -543,7 +543,7 @@ class BrowserFollower {
       // Like Bambot, send the complete reviewed target in one synchronized write.
       // The servo's configured speed/acceleration control the physical movement.
       if (!guard.no_write) {
-        recoveryState.watch = recovery ? this.bench.startRecoveryWatch(fresh, step, true, window) : undefined;
+        recoveryState.watch = recovery ? this.bench.startRecoveryWatch(fresh, step, true, window, recoveryState.watch) : undefined;
         issued = true;
         await this.bus.write(SERIAL_REG.goal, targets, 2);
       } else {

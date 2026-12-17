@@ -794,3 +794,178 @@ for (const persistent of [false, true]) {
     }
   });
 }
+
+test("recovery deadband hold completes when prior issued step overshot past next expected_raw, and still catches subsequent stalls", async () => {
+  const start = {...fixture.poses.reported_bench_contact};
+  // Scenario 1: Step 1 overshoots 3 ticks past 2469 to 2466; Step 2 (2469 -> 2464) stays in 2-tick deadband at 2466; Step 3 (2464 -> 2459) advances.
+  const fOk = setup(start, {
+    sample(pose, writes) {
+      const disp = writes.filter(w => displacement(w.reg, w.values));
+      if (disp.length === 1) pose.elbow_flex = start.elbow_flex - 8; // 2466 (3 ticks past 2469)
+      if (disp.length === 2) pose.elbow_flex = start.elbow_flex - 8; // held in 2-tick deadband at 2466
+    },
+  });
+  await fOk.connect();
+  const planOk = await fOk.request("open-pose-prepare");
+  const runOk = await fOk.run(planOk);
+  assert.equal(runOk.report.outcome, "completed", runOk.report.error);
+  assert.equal(runOk.report.steps[1].measured_raw.elbow_flex, start.elbow_flex - 8);
+  assert.equal(runOk.report.steps[2].measured_raw.elbow_flex, start.elbow_flex - 15);
+
+  // Scenario 2: Same deadband hold on Step 2, then stalled at 2466 during Step 3 -> MUST fail on Step 3.
+  const fStallNext = setup(start, {
+    sample(pose, writes) {
+      const disp = writes.filter(w => displacement(w.reg, w.values));
+      if (disp.length >= 1) pose.elbow_flex = start.elbow_flex - 8;
+    },
+  });
+  await fStallNext.connect();
+  const runStall = await fStallNext.run(await fStallNext.request("open-pose-prepare"));
+  assert.equal(runStall.report.outcome, "failed");
+  assert.equal(runStall.report.steps.length, 3);
+  assert.match(runStall.report.error, /progress|did not reach/i);
+});
+
+test("unissued no_write Step 1 cannot grant deadband credit to a stalled Step 2", async () => {
+  const start = {...fixture.poses.reported_bench_contact};
+  let seen50 = false;
+  const f = setup(start, {
+    delay(ms) { if (ms === 50) seen50 = true; return ms; },
+    sample(pose, writes) {
+      // Once holding torque enables (reg 40), drift 5 ticks (0.44 deg <= 0.5 deg) to trigger no_write on Step 1;
+      // inside Step 1's settling loop (50 ms delays), drift 1 more tick to 2468 (past Step 2 expected_raw 2469),
+      // then hold dead at 2468 during Step 2 (2469 -> 2464).
+      if (writes.some(w => w.reg === 40)) {
+        pose.elbow_flex = seen50 ? start.elbow_flex - 6 : start.elbow_flex - 5;
+      }
+    },
+  });
+  await f.connect();
+  const result = await f.run(await f.request("open-pose-prepare"));
+  assert.equal(result.report.outcome, "failed");
+  assert.equal(result.report.steps.length, 2);
+  assert.equal(result.report.steps[0].no_write, true);
+  assert.match(result.report.error, /progress|did not reach/i);
+});
+
+test("startRecoveryWatch and observeRecovery enforce baseline, cross-axis, direction, sag, and cumulative reversal invariants", () => {
+  const start = {...fixture.poses.reported_bench_contact};
+  const f = setup(start);
+  Object.assign(f.ctx, {start});
+  const step1 = Object.freeze({joint: "elbow_flex", expected_raw: start, raw_target: start.elbow_flex - 5, kind: "lift_away", max_fresh_units: 1});
+  const s2Exp = {...start, elbow_flex: start.elbow_flex - 5};
+  const step2 = Object.freeze({joint: "elbow_flex", expected_raw: s2Exp, raw_target: start.elbow_flex - 10, kind: "lift_away", max_fresh_units: 1});
+  const s3Exp = {...start, elbow_flex: start.elbow_flex - 10};
+  const step3 = Object.freeze({joint: "elbow_flex", expected_raw: s3Exp, raw_target: start.elbow_flex - 15, kind: "lift_away", max_fresh_units: 1});
+  const wristNoWriteStep = Object.freeze({joint: "wrist_flex", expected_raw: s2Exp, raw_target: start.wrist_flex + 5, kind: "lift_away", max_fresh_units: 1});
+  const wristNextStep = Object.freeze({joint: "wrist_flex", expected_raw: {...s2Exp, wrist_flex: start.wrist_flex + 5}, raw_target: start.wrist_flex + 10, kind: "lift_away", max_fresh_units: 1});
+  const oppDirNoWriteStep = Object.freeze({joint: "elbow_flex", expected_raw: s2Exp, raw_target: start.elbow_flex - 4, kind: "lift_away", max_fresh_units: 1});
+  const oppDirNextStep = Object.freeze({joint: "elbow_flex", expected_raw: {...s2Exp, elbow_flex: start.elbow_flex - 4}, raw_target: start.elbow_flex + 1, kind: "lift_away", max_fresh_units: 1});
+  Object.assign(f.ctx, {s2Exp, step1, step2, step3, wristNoWriteStep, wristNextStep, oppDirNoWriteStep, oppDirNextStep});
+
+  const out = vm.runInContext(`(() => {
+    const b = createBenchRuntime(new BrowserFollower(bus, 'A', ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, start));
+    b.confirmMatch();
+    const feed = pose => {
+      for (const j of SERIAL_JOINTS) bus.feedback[j] = {sampled_at: 0, position_raw: pose[j], status: 0, drive_pct: 10, current_mA: 120, voltage: 7.4, temperature: 32};
+    };
+    const res = {};
+
+    // 1. Cross-axis no_write cannot grant credit to wrist_flex
+    let p = {...start};
+    feed(p);
+    const wCross = b.startRecoveryWatch(p, step1, true);
+    p = {...start, elbow_flex: start.elbow_flex - 8};
+    feed(p);
+    res.crossAxisInit = wCross.observe(p);
+    wCross.settled = true;
+    p = {...s2Exp, wrist_flex: start.wrist_flex + 6};
+    feed(p);
+    wCross.includeWaypoint(p, wristNoWriteStep);
+    wCross.settled = true;
+    const wCrossNext = b.startRecoveryWatch(p, wristNextStep, true, undefined, wCross);
+    res.crossAxisHold = wCrossNext.observe(p);
+
+    // 2. Active-joint backward sag AND stationary-joint clearance sag are rejected even when base > 0
+    const freshDead = {...start, elbow_flex: start.elbow_flex - 9}; // 4 ticks past 2469
+    feed(freshDead);
+    const wBase = b.startRecoveryWatch(start, step1, true);
+    feed(freshDead);
+    wBase.observe(freshDead);
+    wBase.settled = true;
+    const wDead = b.startRecoveryWatch(freshDead, step2, true, undefined, wBase);
+    res.deadbandHold = wDead.observe(freshDead); // delta === 0 -> true
+    const activeSag = {...freshDead, elbow_flex: start.elbow_flex - 6}; // backward 3 ticks -> delta < 0
+    feed(activeSag);
+    res.activeSagHold = wDead.observe(activeSag);
+    const stationarySag = {...freshDead, shoulder_lift: start.shoulder_lift + 2}; // 0.18 deg stationary drop lowering gripper
+    feed(stationarySag);
+    res.stationarySagHold = wDead.observe(stationarySag);
+
+    // 3. Cumulative reversal > 0.5 deg across consecutive written steps throws
+    let peakMsg = "";
+    try {
+      feed(start);
+      const wRev1 = b.startRecoveryWatch(start, step1, true);
+      const peaked = {...start, elbow_flex: start.elbow_flex - 9}; // peak -9
+      feed(peaked);
+      wRev1.observe(peaked);
+      const retreatedBeforeWrite = {...start, elbow_flex: start.elbow_flex - 6}; // retreated 3 ticks (<= 5.68)
+      feed(retreatedBeforeWrite);
+      wRev1.observe(retreatedBeforeWrite);
+      wRev1.settled = true;
+      const wRev2 = b.startRecoveryWatch(retreatedBeforeWrite, step2, true, undefined, wRev1);
+      const retreatedMore = {...start, elbow_flex: start.elbow_flex - 3}; // retreated 6 ticks total (> 5.68)
+      feed(retreatedMore);
+      wRev2.observe(retreatedMore);
+    } catch (e) { peakMsg = e.message; }
+    res.cumulativeReversalMsg = peakMsg;
+
+    // 4. Same-axis no_write requires last_waypoint_settled before crediting subsequent written step
+    feed(start);
+    const wSame1 = b.startRecoveryWatch(start, step1, true);
+    const pPast2 = {...start, elbow_flex: start.elbow_flex - 11}; // past step2 (2464) by 1 tick
+    feed(pPast2);
+    wSame1.observe(pPast2);
+    wSame1.settled = true;
+    wSame1.includeWaypoint(pPast2, step2);
+    const wUnsettledSame = b.startRecoveryWatch(pPast2, step3, true, undefined, wSame1);
+    res.sameAxisUnsettled = wUnsettledSame.observe(pPast2);
+    wSame1.settled = true;
+    const wSettledSame = b.startRecoveryWatch(pPast2, step3, true, undefined, wSame1);
+    res.sameAxisSettled = wSettledSame.observe(pPast2);
+
+    // 5. Opposite-direction no_write does NOT grant credit (prev.direction !== dir)
+    feed(start);
+    const wOpp = b.startRecoveryWatch(start, step1, true);
+    feed({...start, elbow_flex: start.elbow_flex - 5});
+    wOpp.observe({...start, elbow_flex: start.elbow_flex - 5});
+    wOpp.settled = true;
+    const pOppPast = {...start, elbow_flex: start.elbow_flex - 3};
+    feed(pOppPast);
+    wOpp.includeWaypoint(pOppPast, oppDirNoWriteStep);
+    wOpp.settled = true;
+    const wOppNext = b.startRecoveryWatch(pOppPast, oppDirNextStep, true, undefined, wOpp);
+    res.oppositeDirNoWrite = wOppNext.observe(pOppPast);
+
+    // 6. Direct observeRecovery validates baseline even when actual progressed from start
+    let badBaseMsg = "";
+    try {
+      b.observeRecovery(freshDead, {...freshDead, elbow_flex: freshDead.elbow_flex - 1}, step2, {...s2Exp, shoulder_pan: s2Exp.shoulder_pan + 1});
+    } catch (e) { badBaseMsg = e.message; }
+    res.badBaselineMsg = badBaseMsg;
+
+    return res;
+  })()`, f.ctx);
+
+  assert.equal(out.crossAxisInit, true);
+  assert.equal(out.crossAxisHold, false);
+  assert.equal(out.deadbandHold, true);
+  assert.equal(out.activeSagHold, false);
+  assert.equal(out.stationarySagHold, false);
+  assert.match(out.cumulativeReversalMsg, /revers/i);
+  assert.equal(out.sameAxisUnsettled, false);
+  assert.equal(out.sameAxisSettled, true);
+  assert.equal(out.oppositeDirNoWrite, false);
+  assert.match(out.badBaselineMsg, /invalid recovery progress baseline/i);
+});
