@@ -143,7 +143,8 @@ const hostedArm = (() => {
     const label = data.label, arm = followers.get(label);
     if (!["A", "B"].includes(label) || !arm) throw new Error("Connect this arm by USB before reaching the open pose.");
     if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
-    if (replay || calibrationSession || verificationRun || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or review unsafe motor/hold settings first.");
+    if (replay || calibrationSession || verificationRun || arm.tuningUnsafe) throw new Error("Finish the active route or review unsafe motor/hold settings first.");
+    if (arm.holdUnverified) throw new Error("Torque hold is not verified. Support the arm and release torque before preparing another movement.");
     const revision = openRevisions[label] ?? 0, setupRevision = verificationRevisions[label] ?? 0;
     const stopEpoch = stopRevision, profile = JSON.stringify(stored.profiles[label]);
     const unchanged = () => {
@@ -1158,7 +1159,7 @@ const hostedArm = (() => {
     if (arm.stopped) throw new Error("Hold stopped before torque enable. Keep supporting the arm.");
     if (SERIAL_JOINTS.some(joint => Math.abs(before[joint] - arm.current[joint]) * arm.scale(joint) > 0.5)) throw new Error("The supported pose is not stable. Keep supporting the arm and read again.");
     try { await arm.holdCurrentPose(identity, raw => { requireReviewedHold(raw); guard(raw); }, holdingEvidence); }
-    catch (error) { if (arm.holdUnverified) arm.tuningUnsafe = true; throw error; }
+    catch (error) { if (arm.holdUnverified && !error?.prewriteTorqueNotOff) arm.tuningUnsafe = true; throw error; }
     if (!arm.holding) throw new Error("Hold was not verified. Keep supporting the arm.");
     preview = offer = verificationOffer = undefined;
     return arm.snapshot();
@@ -1470,7 +1471,8 @@ const hostedArm = (() => {
       case "hold-pose": {
         if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
         if (!data.confirmed) throw new Error("Support the arm and confirm Hold current pose first.");
-        if (replay || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
+        if (replay || arm.tuningUnsafe) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
+        if (arm.holdUnverified) throw new Error("Torque hold is not verified. Support the arm and release torque before enabling torque.");
         return holdSupportedPose(arm, undefined, arm.benchConfig, raw=>arm.bench.checkPose(raw));
       }
       case "disconnect":

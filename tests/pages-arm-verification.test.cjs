@@ -443,6 +443,64 @@ test('open pose never writes new goals when torque is already on without a verif
  const read=bus.read;bus.read=async(id,reg,width)=>reg===40?[1]:read(id,reg,width);bus.writes.length=0;
  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});assert.equal(result.report.outcome,'failed');assert.match(result.report.error,/torque.*off/i);assert.equal(bus.writes.length,0);
 });
+test('prewrite torque-on or mixed state on open-pose-run and hold-pose does not latch tuningUnsafe and recovers after release-torque',async()=>{
+ for(const mode of ['on','mixed']){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];
+  const liveTorque=Object.fromEntries(joints.map((_,i)=>[i+1,mode==='mixed'&&i+1===3?0:1]));
+  const read=bus.read,write=bus.write;
+  bus.read=async(id,reg,width)=>reg===40?[liveTorque[id]]:read(id,reg,width);
+  bus.write=async(reg,values)=>{await write(reg,values);if(reg===40)for(const [j,v] of Object.entries(values))liveTorque[joints.indexOf(j)+1]=v;};
+  const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});bus.writes.length=0;
+  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});
+  assert.equal(result.report.outcome,'failed',mode);assert.match(result.report.error,/torque.*off/i,mode);assert.equal(bus.writes.length,0,mode);
+  assert.equal(result.arm.hold_unverified,true,mode);assert.equal(result.arm.torque_state,mode==='on'?'on':'unknown',mode);
+  assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.unsafe,false,mode);
+  await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/release torque/i);
+  await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),/release torque/i);
+  assert.equal(bus.writes.length,0,mode);
+  const released=await f.api.request('release-torque',{label:'A',confirmed:true});
+  assert.equal(released.torque_state,'off',mode);assert.equal(released.hold_unverified,false,mode);
+  assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.unsafe,false,mode);
+  const retry=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:retry.token});
+  const done=await f.api.request('open-pose-run',{label:'A',token:retry.token,confirmed:true});
+  assert.equal(done.report.outcome,'completed',mode);
+ }
+ for(const mode of ['on','mixed']){
+  const f=fixture(),buses=await openReady(f),bus=buses[0];
+  const liveTorque=Object.fromEntries(joints.map((_,i)=>[i+1,mode==='mixed'&&i+1===3?0:1]));
+  const read=bus.read,write=bus.write;
+  bus.read=async(id,reg,width)=>reg===40?[liveTorque[id]]:read(id,reg,width);
+  bus.write=async(reg,values)=>{await write(reg,values);if(reg===40)for(const [j,v] of Object.entries(values))liveTorque[joints.indexOf(j)+1]=v;};
+  bus.writes.length=0;
+  await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),/torque.*off/i);
+  assert.equal(bus.writes.length,0,mode);
+  const st=await f.api.request('verification-status',{label:'A'});
+  assert.equal(st.arm.hold_unverified,true,mode);assert.equal(st.arm.torque_state,mode==='on'?'on':'unknown',mode);
+  assert.equal(st.prerequisites.unsafe,false,mode);
+  await assert.rejects(f.api.request('open-pose-prepare',{label:'A'}),/release torque/i);
+  await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),/release torque/i);
+  assert.equal(bus.writes.length,0,mode);
+  const released=await f.api.request('release-torque',{label:'A',confirmed:true});
+  assert.equal(released.torque_state,'off',mode);assert.equal(released.hold_unverified,false,mode);
+  assert.equal((await f.api.request('verification-status',{label:'A'})).prerequisites.unsafe,false,mode);
+  const held=await f.api.request('hold-pose',{label:'A',confirmed:true});
+  assert.equal(held.holding,true,mode);assert.equal(held.hold_unverified,false,mode);
+ }
+});
+test('bus read error or corrupt torque byte during prewrite requireTorqueOff still latches tuningUnsafe',async()=>{
+ for(const mode of ['error','corrupt','short']){
+  const f=fixture(),buses=await openReady(f),bus=buses[0],read=bus.read;
+  bus.read=async(id,reg,width)=>{
+   if(reg===40&&id===3){if(mode==='error')throw Error('torque read failed');return mode==='corrupt'?[2]:[];}
+   return reg===40?[0]:read(id,reg,width);
+  };
+  bus.writes.length=0;
+  await assert.rejects(f.api.request('hold-pose',{label:'A',confirmed:true}),mode==='error'?/torque read failed/i:/torque.*off/i);
+  assert.equal(bus.writes.length,0,mode);
+  const st=await f.api.request('verification-status',{label:'A'});
+  assert.equal(st.arm.hold_unverified,true,mode);assert.equal(st.prerequisites.unsafe,true,mode);
+ }
+});
 test('failed open reach retains stationary drift evidence through abort and final reads',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];
  const prepared=await f.api.request('open-pose-prepare',{label:'A'});

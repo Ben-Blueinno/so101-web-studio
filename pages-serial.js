@@ -770,11 +770,17 @@ class BrowserFollower {
     if (this.stopped) throw new Error("Hold stopped.");
     // Goals must not be changed while torque is already on: that can move the
     // arm immediately. Require a complete all-off register scan first.
-    const requireTorqueOff = async () => {
+    const requireTorqueOff = async (allowPrewriteRecoverable = false) => {
       this.torqueState = "unknown"; this.holdUnverified = true; this.torqueReleased = false;
       const torque = [];
       for (const joint of SERIAL_JOINTS) torque.push((await this.bus.read(SERVO_ID[joint], SERIAL_REG.torque, 1))[0]);
-      if (!torque.every(value => value === 0)) throw new Error("Torque is not verified off on all motors. Support the arm and release torque before enabling hold.");
+      if (!torque.every(value => value === 0)) {
+        const cleanBool = torque.every(value => value === 0 || value === 1);
+        if (cleanBool && torque.every(value => value === 1)) this.torqueState = "on";
+        const error = new Error("Torque is not verified off on all motors. Support the arm and release torque before enabling hold.");
+        if (allowPrewriteRecoverable && cleanBool) error.prewriteTorqueNotOff = true;
+        throw error;
+      }
       this.torqueState = "off"; this.torqueReleased = true; this.holdUnverified = false;
     };
     const preloadGoals = async target => {
@@ -786,7 +792,7 @@ class BrowserFollower {
         if (goal !== target[joint]) throw new Error(`${JOINTS[joint]} did not accept its holding position.`);
       }
     };
-    await requireTorqueOff();
+    await requireTorqueOff(true);
     if (this.stopped) throw new Error("Hold stopped.");
     let hold = {...this.current};
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -811,7 +817,7 @@ class BrowserFollower {
         break;
       } catch (error) {
         if (attempt === 0 && checkingJitterCorridor && /movement corridor outside raw calibration/.test(error.message)) {
-          await requireTorqueOff();
+          await requireTorqueOff(false);
           if (this.stopped) throw new Error("Hold stopped.");
           hold = {...this.current};
           continue;
