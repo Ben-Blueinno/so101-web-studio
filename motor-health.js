@@ -36,7 +36,7 @@ function motorJointName(joint) {
 // `feedback` is the latest per-joint packet set. Pass it only while the arm is
 // idle: supply sag under load is expected and is explained on failures instead.
 // With `now`, packets older than staleFeedbackMs are ignored.
-function assessMotorHealth(config, feedback = {}, {now} = {}) {
+function assessMotorHealth(config, feedback = {}, {now, medians} = {}) {
   const findings = [];
   const motors = config?.motors ?? {};
   for (const [joint, motor] of Object.entries(motors)) {
@@ -55,16 +55,33 @@ function assessMotorHealth(config, feedback = {}, {now} = {}) {
   }
   const packets = Object.entries(feedback ?? {}).filter(([, packet]) => packet && Number.isFinite(packet.voltage) &&
     (now === undefined || !Number.isFinite(packet.sampled_at) || now - packet.sampled_at <= MOTOR_HEALTH.staleFeedbackMs));
+  const useMedians = medians !== undefined && medians !== null;
   for (const [joint, packet] of packets) {
     const faults = motorFaultNames(packet.status ?? 0);
     if (faults.length) findings.push({level: "warning", joint, code: "FAULT",
       message: `${motorJointName(joint)} reports a ${faults.join(" and ")} fault.`});
-    if (packet.temperature >= MOTOR_HEALTH.hotCelsius) findings.push({level: "warning", joint, code: "HOT",
-      message: `${motorJointName(joint)} is ${packet.temperature}°C. Let it cool before moving.`});
+    if (useMedians) {
+      const m = medians?.[joint];
+      if (m && m.temp_count >= 5 && Number.isFinite(m.temp_med) && m.temp_med >= MOTOR_HEALTH.hotCelsius) {
+        findings.push({level: "warning", joint, code: "HOT",
+          message: `${motorJointName(joint)} is ${m.temp_med.toFixed(0)}°C. Let it cool before moving.`});
+      }
+    } else if (packet.temperature >= MOTOR_HEALTH.hotCelsius) {
+      findings.push({level: "warning", joint, code: "HOT",
+        message: `${motorJointName(joint)} is ${packet.temperature}°C. Let it cool before moving.`});
+    }
   }
   if (packets.length) {
-    const lowest = Math.min(...packets.map(([, packet]) => packet.voltage));
-    if (lowest < MOTOR_HEALTH.lowVoltage) findings.push({level: "warning", joint: null, code: "LOW_VOLTAGE",
+    let lowest = Infinity;
+    if (useMedians) {
+      for (const [joint] of packets) {
+        const m = medians?.[joint];
+        if (m && m.voltage_count >= 5 && Number.isFinite(m.voltage_med)) lowest = Math.min(lowest, m.voltage_med);
+      }
+    } else {
+      lowest = Math.min(...packets.map(([, packet]) => packet.voltage));
+    }
+    if (Number.isFinite(lowest) && lowest < MOTOR_HEALTH.lowVoltage) findings.push({level: "warning", joint: null, code: "LOW_VOLTAGE",
       message: `Motor supply reads ${lowest.toFixed(1)} V while idle. Check the supply setting, power connections, and that the current limit is at least 5 A.`});
   }
   return findings;

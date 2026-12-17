@@ -30,9 +30,52 @@ const hostedArm = (() => {
   const benchDrafts = {}, benchRevisions = {}, benchReviewed = {};
 
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
+  let busyPromise = null, resolveBusy = null, busyAction = null, pendingStopRelease = false;
   const followers = new Map();
   let verificationOffer, verificationRun, motionRequest, referenceRead, stopRevision = 0;
   let openOffer, openRun;
+  function acquireBusy(action) {
+    pendingStopRelease = false;
+    busy = true;
+    busyAction = action;
+    let res;
+    busyPromise = new Promise(resolve => { res = resolve; });
+    resolveBusy = res;
+  }
+  async function drainArmedStopReleases() {
+    const alerts = [];
+    for (const arm of followers.values()) {
+      if (!arm.hasArmedWatches?.()) continue;
+      try {
+        const res = await arm.releaseOrAlert("stop");
+        if (res?.alert) alerts.push({label: arm.label, ...res.alert});
+      } catch (err) {
+        alerts.push({label: arm.label, code: "SETTLE_WATCH_CHECK_FAILED",
+          message: `Stop watch release failed: ${err.message}`, at: Date.now()});
+      }
+    }
+    return alerts;
+  }
+  async function releaseBusy(directAlerts = null) {
+    let alerts = directAlerts ?? [];
+    const done = resolveBusy;
+    try {
+      if (directAlerts === null && pendingStopRelease) {
+        pendingStopRelease = false;
+        busyAction = "stop";
+        if (scan) await scan.catch(() => {});
+        alerts = await drainArmedStopReleases();
+      }
+    } finally {
+      pendingStopRelease = false;
+      busy = false;
+      busyAction = null;
+      busyPromise = null;
+      resolveBusy = null;
+      done?.(alerts);
+    }
+    return alerts;
+  }
   const openReports = {}, openRevisions = {};
   const verifiedSession = {}, verificationRevisions = {};
   const detached = value => JSON.parse(JSON.stringify(value));
@@ -99,6 +142,7 @@ const hostedArm = (() => {
   async function openPoseAction(action, data) {
     const label = data.label, arm = followers.get(label);
     if (!["A", "B"].includes(label) || !arm) throw new Error("Connect this arm by USB before reaching the open pose.");
+    if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
     if (replay || calibrationSession || verificationRun || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or review unsafe motor/hold settings first.");
     const revision = openRevisions[label] ?? 0, setupRevision = verificationRevisions[label] ?? 0;
     const stopEpoch = stopRevision, profile = JSON.stringify(stored.profiles[label]);
@@ -353,6 +397,7 @@ const hostedArm = (() => {
     const fingerprint = verificationFingerprint(config, verificationIdentity(label));
     const criteria = validateVerificationSettings(entry.settings ?? defaultVerificationSettings(config), config);
     if (action === "verification-prepare") {
+      if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
       verificationOffer = undefined;
       if (!arm.holding) throw new Error("Support the arm and confirm Hold current pose in Prepare before clearing supports from the test path.");
       arm.current = await arm.bus.positions();
@@ -381,6 +426,7 @@ const hostedArm = (() => {
       throw new Error("Preview is missing or settings changed. Preview this arm again.");
     }
     if (action === "verification-previewed") { reviewed.previewed = true; return {previewed: true}; }
+    if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
     if (!reviewed.previewed) throw new Error("Complete this arm's preview before running.");
     if (data.confirmed !== true) throw new Error("Confirm the reviewed movement test first.");
     verificationOffer = undefined;
@@ -714,7 +760,7 @@ const hostedArm = (() => {
     }
     if (mode === "single" && followers.size) throw new Error("Disconnect the current follower before connecting another in this mode.");
     if (code || followers.has(label) || busy || replay || calibrationSession) throw new Error("Finish calibration or disconnect the active arm first.");
-    busy = true;
+    acquireBusy("connectUSB");
     let bus;
     try {
       const port = await portFor(label);
@@ -752,7 +798,7 @@ const hostedArm = (() => {
       if (bus) await bus.close().catch(() => {});
       throw error;
     } finally {
-      busy = false;
+      await releaseBusy();
     }
   }
 
@@ -838,18 +884,51 @@ const hostedArm = (() => {
       return step.actions ? {actions} : actions[0];
     });
     const missing = [...labels].filter(label => !followers.has(label));
-    const expected = {}, identities = {};
+    const expected = {}, identities = {}, movedDroopJoints = {}, watchOverrides = {};
+    const degRad = typeof BENCH_DEG_RAD === "number" ? BENCH_DEG_RAD : Math.PI / 180;
+    const droopDegFn = joint => typeof droopBandDeg === "function" ? droopBandDeg(joint) : 0;
+    const droopTicksFn = joint => typeof droopBandTicks === "function" ? droopBandTicks(joint) : 0;
     for (const label of labels) {
       const arm = followers.get(label);
       if (!arm) continue;
       expected[label] = {...arm.initial};
       identities[label] = arm.bench.configIdentity(await readArmConfig(arm.bus));
+      const moved = movedDroopJoints[label] = new Set();
+      if (!arm.holding) {
+        for (const j of SERIAL_JOINTS) {
+          if (droopDegFn(j) > 0) moved.add(j);
+        }
+      } else if (arm.hasArmedWatches?.()) {
+        watchOverrides[label] = arm.armedWatchOptions(arm.initial, {droopActive: true});
+        for (const j of arm.armedWatchJoints()) moved.add(j);
+      }
     }
     for (const [i,group] of groups.entries()) for (const [label,targets] of Object.entries(group)) {
       const arm = followers.get(label);
-      try { arm.bench.checkEdge(expected[label], targets); }
+      const moved = movedDroopJoints[label], over = watchOverrides[label];
+      const start_box_rad = {}, raw_extra_bounds = {};
+      for (const k of moved) {
+        if (over?.start_box_rad?.[k] && over?.raw_extra_bounds?.[k]) {
+          start_box_rad[k] = over.start_box_rad[k];
+          raw_extra_bounds[k] = over.raw_extra_bounds[k];
+        } else {
+          const bDeg = droopDegFn(k), bTicks = droopTicksFn(k);
+          if (bDeg > 0 && bTicks > 0) {
+            start_box_rad[k] = [-bDeg * degRad, bDeg * degRad];
+            raw_extra_bounds[k] = [-bTicks, bTicks];
+          }
+        }
+      }
+      try { arm.bench.checkEdge(expected[label], targets, undefined, {start_box_rad, raw_extra_bounds, droop_active: true}); }
       catch (error) { throw new Error("Follower " + label + ", step " + (i+1) + " bench check: " + error.message,{cause:error}); }
       Object.assign(expected[label],targets);
+      for (const j of Object.keys(targets)) {
+        if (over) {
+          delete over.start_box_rad[j];
+          delete over.raw_extra_bounds[j];
+        }
+        if (droopDegFn(j) > 0) moved.add(j);
+      }
     }
     if (stopRevision !== epoch) throw new Error("Route preview stopped.");
     preview = {targets: missing.length ? null : groups, labels: [...labels], identities, id:crypto.randomUUID()};
@@ -994,6 +1073,7 @@ const hostedArm = (() => {
       const arm = followers.get(label);
       try {
         arm.current = await arm.bus.positions();
+        arm.pushTelemetrySamples?.(SERIAL_JOINTS);
         arm.validatePositions(arm.current);
         arm.verifyStartingPose(expected[label], arm.current);
       } catch (error) {
@@ -1299,7 +1379,8 @@ const hostedArm = (() => {
         const results = await Promise.allSettled(group.map(async ([label, targets]) => {
           try {
             const arm = followers.get(label);
-            const readings = await arm.moveTogether(targets, replay.expected[label], {bench_config:replay.identities[label]});
+            const droopBands = typeof DROOP_BAND_DEG !== "undefined" ? DROOP_BAND_DEG : undefined;
+            const readings = await arm.moveTogether(targets, replay.expected[label], {bench_config:replay.identities[label], droop_bands: droopBands});
             Object.assign(replay.expected[label], targets);
             return readings.map(result => ({...result, follower: label}));
           } catch (error) {
@@ -1328,6 +1409,7 @@ const hostedArm = (() => {
       if (replay) throw new Error("Finish or discard the active replay first.");
       const results = await Promise.allSettled([...followers.values()].map(async arm => {
         arm.current = await arm.bus.positions();
+        arm.pushTelemetrySamples?.(SERIAL_JOINTS);
         arm.validatePositions(arm.current);
         arm.initial = arm.current;
       }));
@@ -1365,6 +1447,7 @@ const hostedArm = (() => {
         arm.torqueReleased = false;
         arm.torqueState = "unknown";
         arm.stopped = true;
+        arm.clearWatches?.("idle", {clearAlert: true});
         preview = offer = verificationOffer = openOffer = undefined;
         delete verifiedSession[arm.label];
         try {
@@ -1385,6 +1468,7 @@ const hostedArm = (() => {
         return arm.snapshot();
       }
       case "hold-pose": {
+        if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
         if (!data.confirmed) throw new Error("Support the arm and confirm Hold current pose first.");
         if (replay || arm.tuningUnsafe || arm.holdUnverified) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
         return holdSupportedPose(arm, undefined, arm.benchConfig, raw=>arm.bench.checkPose(raw));
@@ -1400,7 +1484,10 @@ const hostedArm = (() => {
       case "read-pose":
       case "save-rest":
       case "prepare-rest":
-        if (action === "prepare-rest") offer = undefined;
+        if (action === "prepare-rest") {
+          if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
+          offer = undefined;
+        }
         if (action === "prepare-rest" && arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay) throw new Error("Finish or discard the active replay first.");
         if (action === "save-rest") {
@@ -1408,6 +1495,7 @@ const hostedArm = (() => {
           return arm.snapshot();
         }
         arm.current = await arm.bus.positions();
+        arm.pushTelemetrySamples?.(SERIAL_JOINTS);
         arm.validatePositions(arm.current);
         if (action === "read-pose") {
           arm.initial = arm.current;
@@ -1429,6 +1517,7 @@ const hostedArm = (() => {
         }
         return arm.snapshot();
       case "return-rest": {
+        if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
         if (motionRequest.stopRequested) throw new Error("Rest return stopped.");
         if (arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay || !offer || offer.token !== data.token || offer.label !== arm.label) throw new Error("Review the return to rest again.");
@@ -1503,21 +1592,56 @@ const hostedArm = (() => {
       for (const label of ["A", "B"]) openRevisions[label] = (openRevisions[label] ?? 0) + 1;
       if (motionRequest) motionRequest.stopRequested = true;
       stopFollowers();
-      return {};
+      const hasArmed = [...followers.values()].some(arm => arm.hasArmedWatches?.());
+      if (busy && (busyAction === "move" || busyAction === "stop" || hasArmed)) {
+        if (busyAction !== "stop") pendingStopRelease = true;
+        const alerts = await busyPromise;
+        return {arms: snapshots(), alerts: alerts ?? []};
+      }
+      if (!busy && hasArmed) {
+        acquireBusy("stop");
+        let alerts = [];
+        try {
+          if (scan) await scan.catch(() => {});
+          alerts = await drainArmedStopReleases();
+        } finally {
+          await releaseBusy(alerts);
+        }
+        return {arms: snapshots(), alerts};
+      }
+      return {arms: snapshots(), alerts: []};
     }
     if (action === "telemetry") {
+      let alerts = [];
       const readings = live => ({
-        arm: follower?.snapshot(), arms: snapshots(), live,
+        arm: follower?.snapshot(), arms: snapshots(), live, alerts,
         active: Object.fromEntries([...followers].map(([label, arm]) => [label, arm.activeJoints ?? []])),
       });
       if (!followers.size) return readings(false);
       if (busy) return readings([...followers.values()].some(arm => arm.moving));
       if (scan) return readings(false);
       try {
+        const pollAlerts = [];
         const results = await (scan = Promise.allSettled([...followers.values()].map(async arm => {
+          if (arm.hasArmedWatches?.()) {
+            let scanErr = null;
+            try {
+              arm.current = await arm.bus.positions({allowFaults: true});
+              arm.pushTelemetrySamples?.(SERIAL_JOINTS);
+            } catch (err) {
+              scanErr = err;
+              if (arm.bus.feedback) arm.pushTelemetrySamples?.(Object.keys(arm.bus.feedback));
+            }
+            const res = await arm.releaseOrAlert("poll", {scanError: scanErr});
+            if (res?.alert) pollAlerts.push({label: arm.label, ...res.alert});
+            if (scanErr) throw scanErr;
+            return;
+          }
           arm.current = await arm.bus.positions();
+          arm.pushTelemetrySamples?.(SERIAL_JOINTS);
           arm.validatePositions(arm.current);
         })));
+        alerts = pollAlerts;
         return readings(results.every(result => result.status === "fulfilled"));
       } finally {
         scan = undefined;
@@ -1533,7 +1657,7 @@ const hostedArm = (() => {
     }
     if (action.startsWith("open-pose-") && requestedOpenRevision !== (openRevisions[data.label] ?? 0)) throw new Error("The open-pose operation was cancelled. Preview again.");
     if (busy) throw new Error("The USB connection is busy. Try again.");
-    busy = true;
+    acquireBusy(action);
     // Capture cancellation before scan/configuration/pose reads can yield. Only an
     // authorized request can clear a previous latch, never its own cancellation.
     if (["verification-run", "hold-pose", "return-rest", "open-pose-run"].includes(action)) {
@@ -1569,8 +1693,16 @@ const hostedArm = (() => {
       if (action === "verification-run") verificationRun = undefined;
       if (action === "open-pose-run") openRun = undefined;
       motionRequest = undefined;
-      busy = false;
+      await releaseBusy();
     }
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden && [...followers.values()].some(arm => arm.moving || arm.hasArmedWatches?.())) {
+        request("stop", {reason: "tab_hidden"}).catch(() => {});
+      }
+    });
   }
 
   return {

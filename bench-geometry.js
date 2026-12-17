@@ -190,9 +190,9 @@ var benchRegisteredJointEffects, createBenchGeometry;
     return a + Math.min(b*Math.cos(lo) + c*Math.sin(lo), b*Math.cos(hi) + c*Math.sin(hi));
   }
 
-  function evaluate(angles, profile, active, end, envelope, recovery = false, observedAngles, enforceLimits = true) {
+  function evaluate(angles, profile, active, end, envelope, recovery = false, observedAngles, enforceLimits = true, options = {}) {
     const sweeping = active !== null;
-    const reasons = [], drift = {};
+    const reasons = [], drift = {}, evalAngles = {...angles};
     const mount = allowance(profile?.mount_error_m, "mount_error_m");
     let nominalInterval, activeInterval, jawUnit;
     if (sweeping) {
@@ -205,39 +205,50 @@ var benchRegisteredJointEffects, createBenchGeometry;
       const q = angles?.[name];
       if (!Number.isFinite(q)) throw new Error(name + ": missing model angle.");
       drift[name] = allowance(profile?.tracking_rad?.[name], name + " tracking_rad");
-      let lo = q, hi = q;
-      if (sweeping) {
-        const unitRad = name === "gripper" ? jawUnit : BENCH_DEG_RAD;
-        if (name === active) {
-          nominalInterval = [Math.min(q, end), Math.max(q, end)];
-          // The controller takes another read before writing. Bound that fresh
-          // start by 0.5 units, and overshoot of fresh start/target by 5 units.
-          // Its pathMargin also has a minimum of one encoder tick.
-          const tickRad = name === "gripper" ? BENCH_TICK_RAD * envelope.registration.jaw_rad_per_motor_rad : BENCH_TICK_RAD;
-          const margin = Math.max(5 * unitRad, tickRad);
-          lo = Math.min(q - .5 * unitRad, end) - margin;
-          hi = Math.max(q + .5 * unitRad, end) + margin;
-          activeInterval = [lo, hi];
-        } else {
-          drift[name] += .5 * unitRad;
+      let negRad = 0, posRad = 0;
+      if (!recovery && options?.start_box_rad?.[name] !== undefined) {
+        const box = options.start_box_rad[name];
+        if (!Array.isArray(box) || box.length !== 2 || !Number.isFinite(box[0]) || !Number.isFinite(box[1]) ||
+            box[0] > 0 || box[1] < 0) {
+          throw new Error(name + ": invalid start box bounds.");
         }
+        [negRad, posRad] = box;
       }
-      if (enforceLimits) {
-        let limitLo = lo, limitHi = hi;
-        if (sweeping && name === active) {
-          const unitRad = name === "gripper" ? jawUnit : BENCH_DEG_RAD;
-          if (end > q) limitLo = q - .5 * unitRad;
-          else if (end < q) limitHi = q + .5 * unitRad;
-        }
-        if (limitLo - drift[name] < limits[0] || limitHi + drift[name] > limits[1]) {
-          reasons.push(name + " outside registered model limits");
-        }
+      let lo = q, hi = q;
+      const baseExtra = sweeping ? .5 * (name === "gripper" ? jawUnit : BENCH_DEG_RAD) : 0;
+      let limitLo, limitHi;
+      if (sweeping && name === active) {
+        const unitRad = name === "gripper" ? jawUnit : BENCH_DEG_RAD;
+        nominalInterval = [Math.min(q, end), Math.max(q, end)];
+        // The controller takes another read before writing. Bound that fresh
+        // start by 0.5 units, and overshoot of fresh start/target by 5 units.
+        // Its pathMargin also has a minimum of one encoder tick.
+        const tickRad = name === "gripper" ? BENCH_TICK_RAD * envelope.registration.jaw_rad_per_motor_rad : BENCH_TICK_RAD;
+        const margin = Math.max(5 * unitRad, tickRad);
+        const bActive = (!recovery && options?.droop_active && typeof droopBandDeg === "function")
+          ? droopBandDeg(name) * BENCH_DEG_RAD : 0;
+        const endNeg = Math.min(0, Math.sign(q - end)) * bActive;
+        const endPos = Math.max(0, Math.sign(q - end)) * bActive;
+        lo = Math.min(q - .5 * unitRad + negRad, end + endNeg) - margin;
+        hi = Math.max(q + .5 * unitRad + posRad, end + endPos) + margin;
+        activeInterval = [lo, hi];
+        limitLo = end > q ? Math.min(q - .5 * unitRad + negRad, end + endNeg) : lo;
+        limitHi = end < q ? Math.max(q + .5 * unitRad + posRad, end + endPos) : hi;
+      } else {
+        evalAngles[name] = q + (negRad + posRad) / 2;
+        drift[name] += baseExtra + (posRad - negRad) / 2;
+        lo = hi = evalAngles[name];
+        limitLo = lo;
+        limitHi = hi;
+      }
+      if (enforceLimits && (limitLo - drift[name] < limits[0] || limitHi + drift[name] > limits[1])) {
+        reasons.push(name + " outside registered model limits");
       }
     }
 
-    const world = frames(angles);
+    const world = frames(evalAngles);
     const observed = observedAngles && frames(observedAngles);
-    const basis = sweeping ? [0, Math.PI/2, Math.PI].map(q => frames({...angles, [active]: q})) : null;
+    const basis = sweeping ? [0, Math.PI/2, Math.PI].map(q => frames({...evalAngles, [active]: q})) : null;
     let minimum_m = Infinity, nominal_minimum_m = Infinity, closest_link;
     const per_link = {}, regions = {}, recoveryReasons = reasons.slice();
     let lowCount = 0;
@@ -347,11 +358,11 @@ var benchRegisteredJointEffects, createBenchGeometry;
     })];
   })));
   const rawPose = (raw, calibration, directions, registration) => benchRawPose(raw, calibration, directions, registration, mappingSettings);
-  const pose = (angles, profile) => evaluate(angles, profile, null);
+  const pose = (angles, profile, options) => evaluate(angles, profile, null, undefined, undefined, false, undefined, true, options);
   const recoverySweep = (angles, joint, end, profile, envelope) => evaluate(angles, profile, joint, end, envelope, true);
-  const sweep = (angles, joint, end, profile, envelope) => {
+  const sweep = (angles, joint, end, profile, envelope, options) => {
     if (typeof joint !== "string") throw new Error("Invalid sweep joint.");
-    return evaluate(angles, profile, joint, end, envelope);
+    return evaluate(angles, profile, joint, end, envelope, false, undefined, true, options);
   };
   for (const fn of [rawPose, pose, sweep, recoverySweep, fingerprint]) {
     effectsByMethod.set(fn, jointEffects);

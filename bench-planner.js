@@ -170,16 +170,25 @@ function benchSameRaw(a, b) {
 // Use the integer controller corridor: a fresh before-write read can drift
 // half a unit, and forward motion toward a stop reserves the 5-unit pathMargin
 // inside calibration. Strictly inward moves off a stop are allowed.
-function benchRawCorridorAllows(raw, joint, to, units, calibration) {
+function benchRawCorridorAllows(raw, joint, to, units, calibration, extraBounds = null) {
   for (const j of BENCH_GOAL_ORDER) {
     const {range_min, range_max} = calibration[j];
     if (raw[j] < range_min || raw[j] > range_max) return false;
+    const baseDrift = Math.floor((.5 + 1e-9) / units[j]);
+    let extraLo = 0, extraHi = 0;
+    const pair = extraBounds?.[j];
+    if (pair !== undefined) {
+      if (!Array.isArray(pair) || pair.length !== 2 || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1]) ||
+          pair[0] > 0 || pair[1] < 0) return false;
+      [extraLo, extraHi] = pair;
+    }
+    if ((extraLo < 0 && raw[j] - baseDrift + extraLo < range_min) ||
+        (extraHi > 0 && raw[j] + baseDrift + extraHi > range_max)) return false;
     if (j !== joint) continue;
     if (to < range_min || to > range_max) return false;
-    const drift = Math.floor((.5 + 1e-9) / units[j]);
     const margin = Math.max(1, Math.floor(5 / units[j]));
-    if (to >= raw[j] && Math.max(raw[j] + drift, to) + margin > range_max) return false;
-    if (to <= raw[j] && Math.min(raw[j] - drift, to) - margin < range_min) return false;
+    if (to >= raw[j] && Math.max(raw[j] + baseDrift + extraHi, to) + margin > range_max) return false;
+    if (to <= raw[j] && Math.min(raw[j] - baseDrift + extraLo, to) - margin < range_min) return false;
   }
   return true;
 }

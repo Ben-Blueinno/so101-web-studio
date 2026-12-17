@@ -181,6 +181,16 @@ summary { cursor: pointer; }
 .studio-error-notice p { color: var(--ink); margin: 0; overflow-wrap: anywhere; flex: 1; }
 .studio-error-notice button { min-width: 44px; padding: 4px; pointer-events: auto; }
 body.setup-moving .studio-error-notice button { pointer-events: none; }
+.studio-watch-banner {
+  position: fixed; z-index: 10; inset: max(12px, env(safe-area-inset-top)) auto auto max(12px, env(safe-area-inset-left));
+  display: flex; align-items: center; gap: 12px; width: min(480px, calc(100vw - 24px));
+  padding: 10px 12px 10px 16px; border: 1px solid var(--gold); border-radius: 12px;
+  background: var(--panel); box-shadow: 0 8px 28px rgb(0 0 0 / .28);
+  pointer-events: auto;
+}
+.studio-watch-banner[hidden] { display: none; }
+.studio-watch-banner p { color: var(--ink); margin: 0; overflow-wrap: anywhere; flex: 1; }
+.studio-watch-banner button { min-width: 88px; }
 #active-motor { font-weight: 650; color: var(--gold); }
 #active-motor[data-mode="physical"] { color: var(--live); }
 #replay { margin-top: 24px; border-top: 1px solid var(--edge); padding-top: 18px; }

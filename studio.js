@@ -20,6 +20,8 @@ let previewFollowers = [];
 let deploymentIssue = "";
 let routeStopped = false;
 let pythonEditor;
+let watchBannerDialog = null, stoppingWatchHold = false;
+const lastShownAlertAt = {};
 const errorNotice = get("studio-error-notice");
 const errorMessage = get("studio-error-message");
 let errorNoticeDialog;
@@ -45,6 +47,29 @@ const taskStages = new Map([...document.querySelectorAll("[data-task-stage]")].m
 ]));
 let activeMode = "single";
 let cleanProgram, guideDraw, guideFrame;
+
+function surfaceWatchAlerts(alerts, arms) {
+  const list = [];
+  if (Array.isArray(alerts)) {
+    for (const alert of alerts) {
+      if (alert?.message) list.push([alert.label ?? alert.joint ?? "A", alert]);
+    }
+  }
+  if (arms && typeof arms === "object") {
+    for (const [label, arm] of Object.entries(arms)) {
+      if (arm?.watch_alert?.message) list.push([label, arm.watch_alert]);
+    }
+  }
+  let shown = 0;
+  for (const [label, alert] of list) {
+    const key = `${alert.at ?? ""}:${alert.code ?? ""}:${alert.message}`;
+    if (lastShownAlertAt[label] === key) continue;
+    lastShownAlertAt[label] = key;
+    showStudioError(`Arm ${label} · ${alert.message}`);
+    shown++;
+  }
+  return shown;
+}
 
 async function api(action, data = {}) {
   if (action === "open-pose-prepare") rangeFaultUI.retry(data.label);
@@ -264,9 +289,36 @@ function updateControls() {
   for (const stage of taskStages.values()) {
     if (!stage.dataset.requires) stage.querySelector("[data-stage-action]").disabled = modeLocked;
   }
+  const hasArmedWatches = Object.values(armSnapshots).some(arm => arm?.armed_watches?.length);
   get("move").disabled = moving || !currentStep || get("route-targets").hidden;
-  get("stop-motion").disabled = !moving || !currentStep;
+  get("stop-motion").disabled = !hasArmedWatches && (!moving || !currentStep);
   get("discard").disabled = moving || !currentStep;
+  const watchBanner = get("studio-watch-banner");
+  if (watchBanner) {
+    const showBanner = Boolean(hasArmedWatches && !moving);
+    const watchMessage = get("studio-watch-message");
+    if (showBanner && watchMessage && !(typeof stoppingWatchHold !== "undefined" && stoppingWatchHold)) {
+      watchMessage.textContent = "Holding within gravity-droop band · Press Stop to freeze and clear watches.";
+    }
+    if (typeof document !== "undefined" && typeof document.querySelector === "function" &&
+        typeof document.body !== "undefined") {
+      const modal = document.querySelector("dialog:modal");
+      if (showBanner && modal && typeof modal.append === "function") {
+        if (watchBanner.parentElement !== modal) modal.append(watchBanner);
+        if (typeof watchBannerDialog !== "undefined" && watchBannerDialog !== modal &&
+            typeof modal.addEventListener === "function") {
+          watchBannerDialog = modal;
+          modal.addEventListener("close", () => {
+            if (watchBanner.parentElement === modal) document.body.append(watchBanner);
+            if (watchBannerDialog === modal) watchBannerDialog = null;
+          }, {once: true});
+        }
+      } else if (watchBanner.parentElement !== document.body && typeof document.body.append === "function") {
+        document.body.append(watchBanner);
+      }
+    }
+    watchBanner.hidden = !showBanner;
+  }
   code.readOnly = Boolean(currentStep) || actionPending || moving || Boolean(setupMotion);
   for (const button of document.querySelectorAll("[data-help-view]")) button.disabled = Boolean(setupMotion);
   get("program-editor").inert = Boolean(setupMotion);
@@ -579,11 +631,14 @@ hook("move", async () => {
       stepStatus.textContent = "Route stopped. Read the arm pose before preparing another route.";
     }
   } catch (error) {
+    const t = await api("telemetry").catch(() => null);
+    if (t?.arms) acceptArms(t.arms);
+    const shownAlerts = surfaceWatchAlerts(t?.alerts, t?.arms ?? armSnapshots);
     drawPose(initialized?.model_pose ?? {});
     showStep({});
     resetPreview();
     stepStatus.textContent = error.message;
-    if (!routeStopped) showStudioError(error.message);
+    if (!routeStopped && !shownAlerts) showStudioError(error.message);
   } finally {
     feedback.hidden = true;
     setupMotion = undefined;
@@ -612,12 +667,24 @@ function showRouteFeedback(pose, live) {
     : "Waiting for live encoder feedback…";
 }
 
-hook("stop-motion", async () => {
+async function handleStopMotion() {
   routeStopped = true;
   if (setupMotion) setupMotion.stopped = true;
-  stepStatus.textContent = "Stopping route…";
-  await api("stop");
-}, stepStatus);
+  if (currentStep) stepStatus.textContent = "Stopping route…";
+  const watchMessage = get("studio-watch-message");
+  if (watchMessage) watchMessage.textContent = "Stopping watch hold…";
+  stoppingWatchHold = true;
+  try {
+    const res = await api("stop");
+    if (res?.arms) acceptArms(res.arms);
+    surfaceWatchAlerts(res?.alerts, res?.arms);
+  } finally {
+    stoppingWatchHold = false;
+    updateControls();
+  }
+}
+hook("stop-motion", handleStopMotion, stepStatus);
+hook("stop-watch-hold", handleStopMotion);
 
 hook("discard", async () => {
   await api("discard");
@@ -857,6 +924,7 @@ async function pollLivePose() {
     if (Object.keys(armSnapshots).length) {
       const previous = armSnapshots;
       const result = await api("telemetry");
+      surfaceWatchAlerts(result.alerts, result.arms ?? (result.arm ? {[result.arm.label ?? "A"]: result.arm} : null));
       if (armSnapshots === previous && (result.arms || result.arm)) {
         if (result.arms) acceptArms(result.arms);
         else connected(result.arm);
@@ -1358,7 +1426,8 @@ function createArmCards(label, data) {
     // Idle feedback only: supply sag during motion is explained on failures instead.
     const measuredConfig = settings?.measured_configs?.[armId];
     const health = initialized && measuredConfig && typeof assessMotorHealth === "function"
-      ? assessMotorHealth(measuredConfig, moving || initialized.moving ? {} : initialized.feedback, {now: performance.now()}) : [];
+      ? assessMotorHealth(measuredConfig, moving || initialized.moving ? {} : initialized.feedback,
+        {now: performance.now(), medians: moving || initialized.moving ? {} : initialized.telemetry_medians}) : [];
     tuningUI.showHealth?.(health);
     servoSummaries[label] = initialized ? (measuredConfig && typeof summarizeMotorHealth === "function" ? summarizeMotorHealth(health) : "Read from motors") : "Not checked";
     get("servo-settings").textContent = servoSummaries[label];

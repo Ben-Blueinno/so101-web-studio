@@ -92,18 +92,23 @@ function createBenchRuntime(arm) {
       throw new Error("Bench configuration, directions, calibration or motor settings changed. Preview again.");
     if (requireOutput && Object.values(live.motors).some(m => !m.active_cap || !m.power_on_cap)) throw new Error("Motor output cap is zero. Review Settings.");
   }
-  function checkExpected(actual, expected) {
+  function checkExpected(actual, expected, allowedDeg = null) {
     for (const j of SERIAL_JOINTS) {
-      if (!Number.isInteger(expected?.[j]) || Math.abs(actual[j] - expected[j]) * arm.scale(j) > .5 + 1e-9)
-        throw new Error(j + ": the reviewed starting pose left its 0.5-unit tolerance.");
+      const limit = allowedDeg?.[j] !== undefined ? allowedDeg[j] : .5;
+      if (!Number.isFinite(limit) || limit < .5 || limit > 2) {
+        throw new Error(j + ": invalid expected pose tolerance.");
+      }
+      if (!Number.isInteger(expected?.[j]) || Math.abs(actual[j] - expected[j]) * arm.scale(j) > limit + 1e-9)
+        throw new Error(j + ": the reviewed starting pose left its " + limit + "-unit tolerance.");
     }
   }
-  function checkEdge(raw, targets, step) {
+  function checkEdge(raw, targets, step, options = {}) {
     const entries = Object.entries(targets);
     if (!entries.length) throw new Error("Empty bench movement.");
     const units = Object.fromEntries(SERIAL_JOINTS.map(j => [j,arm.scale(j)]));
-    if (entries.length > 1) return benchGroupBounds(arm, raw, targets, geometry, registration, angles);
+    if (entries.length > 1) return benchGroupBounds(arm, raw, targets, geometry, registration, angles, 192, options);
     const [[j,to]] = entries, recovery = step?.kind === "lift_away";
+    const edgeOpts = step ? undefined : options;
     if (step) {
       if (step.joint !== j || step.raw_target !== to || !Object.isFrozen(step)) throw new Error("Invalid checked bench step.");
       checkExpected(raw,step.expected_raw);
@@ -113,9 +118,9 @@ function createBenchRuntime(arm) {
       checkPose(raw,true);
       return {no_write:true};
     }
-    if (!benchRawCorridorAllows(raw,j,to,units,arm.calibration)) throw new Error(j + ": movement corridor outside raw calibration.");
+    if (!benchRawCorridorAllows(raw,j,to,units,arm.calibration,edgeOpts?.raw_extra_bounds)) throw new Error(j + ": movement corridor outside raw calibration.");
     const from = angles(raw), end = angles({...raw,[j]:to})[j];
-    const b = recovery ? geometry.recoverySweep(from,j,end,registration,envelope()) : geometry.sweep(from,j,end,registration,envelope());
+    const b = recovery ? geometry.recoverySweep(from,j,end,registration,envelope()) : geometry.sweep(from,j,end,registration,envelope(),edgeOpts);
     if (!b.valid) throw new Error("Unproved bench step (" + j + "): " + b.reasons.join(", "));
     return b;
   }
@@ -225,23 +230,47 @@ function createBenchRuntime(arm) {
 // half widths to the kernel's per-joint angular uncertainties. Each link then
 // receives the sum of ancestor lever-arm chord bounds. Bisection only tightens
 // a sufficient bound; exhaustion never counts as success.
-function benchGroupBounds(arm, raw, targets, geometry, registration, angles, budget = 192) {
+function benchGroupBounds(arm, raw, targets, geometry, registration, angles, budget = 192, options = {}) {
   const a = angles(raw), b = angles({...raw,...targets}), box = {}, limitBox = {};
   for (const j of SERIAL_JOINTS) {
     const active = Object.hasOwn(targets,j), scale = arm.scale(j);
     const tick = BENCH_TICK_RAD * (j === "gripper" ? registration.jaw_rad_per_motor_rad : 1);
     const drift = Math.floor((.5 + 1e-9)/scale), margin = active ? Math.max(1,Math.floor(5/scale)) : 0;
     const to = active ? targets[j] : raw[j];
+    const extraPair = options?.raw_extra_bounds?.[j];
+    let extraLo = 0, extraHi = 0;
+    if (extraPair !== undefined) {
+      if (!Array.isArray(extraPair) || extraPair.length !== 2 || !Number.isFinite(extraPair[0]) ||
+          !Number.isFinite(extraPair[1]) || extraPair[0] > 0 || extraPair[1] < 0) {
+        throw new Error(j + ": invalid raw extra bounds.");
+      }
+      [extraLo, extraHi] = extraPair;
+    }
+    const boxPair = options?.start_box_rad?.[j];
+    let negRad = 0, posRad = 0;
+    if (boxPair !== undefined) {
+      if (!Array.isArray(boxPair) || boxPair.length !== 2 || !Number.isFinite(boxPair[0]) ||
+          !Number.isFinite(boxPair[1]) || boxPair[0] > 0 || boxPair[1] < 0) {
+        throw new Error(j + ": invalid start box bounds.");
+      }
+      [negRad, posRad] = boxPair;
+    }
     const {range_min, range_max} = arm.calibration[j];
     if (raw[j] < range_min || raw[j] > range_max || to < range_min || to > range_max ||
-        (active && to >= raw[j] && Math.max(raw[j] + drift, to) + margin > range_max) ||
-        (active && to <= raw[j] && Math.min(raw[j] - drift, to) - margin < range_min)) {
+        (extraLo < 0 && raw[j] - drift + extraLo < range_min) ||
+        (extraHi > 0 && raw[j] + drift + extraHi > range_max) ||
+        (active && to >= raw[j] && Math.max(raw[j] + drift + extraHi, to) + margin > range_max) ||
+        (active && to <= raw[j] && Math.min(raw[j] - drift + extraLo, to) - margin < range_min)) {
       throw new Error(j + ": grouped movement corridor outside raw calibration.");
     }
     const fresh = .5*tick/scale, path = active ? Math.max(5*tick/scale,tick) : 0;
-    box[j] = [Math.min(a[j]-fresh,b[j])-path, Math.max(a[j]+fresh,b[j])+path];
-    limitBox[j] = active && b[j] > a[j] ? [a[j]-fresh, box[j][1]]
-      : active && b[j] < a[j] ? [box[j][0], a[j]+fresh]
+    const bActive = (active && options?.droop_active && typeof droopBandDeg === "function")
+      ? droopBandDeg(j) * BENCH_DEG_RAD : 0;
+    const endNeg = Math.min(0, Math.sign(a[j] - b[j])) * bActive;
+    const endPos = Math.max(0, Math.sign(a[j] - b[j])) * bActive;
+    box[j] = [Math.min(a[j]-fresh+negRad,b[j]+endNeg)-path, Math.max(a[j]+fresh+posRad,b[j]+endPos)+path];
+    limitBox[j] = active && b[j] > a[j] ? [Math.min(a[j]-fresh+negRad,b[j]+endNeg), box[j][1]]
+      : active && b[j] < a[j] ? [box[j][0], Math.max(a[j]+fresh+posRad,b[j]+endPos)]
       : box[j];
   }
   if (budget <= 0) throw new Error("Unproved simultaneous bench step within the box subdivision budget.");
