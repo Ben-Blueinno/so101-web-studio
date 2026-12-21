@@ -52,7 +52,7 @@ function surfaceWatchAlerts(alerts, arms) {
   const list = [];
   if (Array.isArray(alerts)) {
     for (const alert of alerts) {
-      if (alert?.message) list.push([alert.label ?? alert.joint ?? "A", alert]);
+      if (alert?.message) list.push([alert.label ?? "A", alert]);
     }
   }
   if (arms && typeof arms === "object") {
@@ -295,7 +295,7 @@ function updateControls() {
   get("discard").disabled = moving || !currentStep;
   const watchBanner = get("studio-watch-banner");
   if (watchBanner) {
-    const showBanner = Boolean(hasArmedWatches && !moving);
+    const showBanner = Boolean(hasArmedWatches && !moving && !(typeof setupMotion !== "undefined" && setupMotion));
     const watchMessage = get("studio-watch-message");
     if (showBanner && watchMessage && !(typeof stoppingWatchHold !== "undefined" && stoppingWatchHold)) {
       watchMessage.textContent = "Holding within gravity-droop band · Press Stop to freeze and clear watches.";
@@ -1321,6 +1321,7 @@ function createArmCards(label, data) {
   get("verification-title").textContent = `Arm ${label} · Setup and test`;
   const verificationUI = createArmVerificationUI({label, get, api: armApi,
     onError(message) { showStudioError(`Arm ${label} · ${message}`); },
+    onAlerts: surfaceWatchAlerts,
     onChange: () => setupWorkflow?.sync(),
     setBusy(value, action) {
       if (value && ["verification-preview","verification-run"].includes(action)) setupMotion = {label, kind:"test"};

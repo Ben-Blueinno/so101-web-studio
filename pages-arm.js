@@ -219,16 +219,18 @@ const hostedArm = (() => {
     };
     requireReviewedPose();
     const validation = await validateBenchPlan(configuration,reviewed.plan.start_raw,reviewed.plan.targets_raw,
-      bench.registration,bench.geometry,reviewed.plan,planningOptions);
+      bench.registration,bench.geometry,reviewed.plan,{...planningOptions, ...(typeof DROOP_BAND_DEG === "object" && DROOP_BAND_DEG ? {droop_bands: DROOP_BAND_DEG} : {})});
     unchanged();
     if (!validation.valid) throw new Error("Invalid reviewed bench route: " + validation.reason);
     const validated = validation.validated_plan;
     await bench.checkConfig(identity, Boolean(validated.steps.length));
     arm.current = await arm.bus.positions();
+    arm.pushTelemetrySamples?.(SERIAL_JOINTS);
     unchanged(); bench.readSample(arm.current); requireReviewedPose();
     if (validated.steps.length) {
       const first = validated.steps[0];
-      bench.checkEdge(arm.current,{[first.joint]:first.raw_target},first);
+      bench.checkEdge(arm.current,{[first.joint]:first.raw_target},first,
+        first.kind === "ordinary" && validated.droop_bands ? {droop_active: true} : undefined);
     } else bench.checkPose(arm.current);
     bench.confirmMatch();
     arm.resetMotionEvidence();
@@ -269,6 +271,7 @@ const hostedArm = (() => {
           goals[joint] = word(bytes);
         }
         arm.current = await arm.bus.positions();
+        arm.pushTelemetrySamples?.(SERIAL_JOINTS);
         unchanged(); arm.validatePositions(arm.current); bench.readSample(arm.current);
         requireReviewedPose("preparing_hold");
         const mismatch = SERIAL_JOINTS.find(joint =>
@@ -296,10 +299,12 @@ const hostedArm = (() => {
       }
       arm.holdUnverified = false;
       const first = validated.steps[0];
-      const guardHolding = raw => bench.checkEdge(raw,{[first.joint]:first.raw_target},first);
+      const guardHolding = raw => bench.checkEdge(raw,{[first.joint]:first.raw_target},first,
+        first.kind === "ordinary" && validated.droop_bands ? {droop_active: true} : undefined);
       await holdSupportedPose(arm, reviewed.plan.start_raw, identity, guardHolding, holdingEvidence);
       unchanged();
       arm.current = await arm.bus.positions();
+      arm.pushTelemetrySamples?.(SERIAL_JOINTS);
       unchanged(); bench.readSample(arm.current); requireReviewedPose("preparing_hold"); guardHolding(arm.current);
       run.phase = "holding_countdown";
       const deadline = Date.now() + 5000;
@@ -309,6 +314,7 @@ const hostedArm = (() => {
         await serialDelay(Math.min(500, deadline - Date.now()));
         unchanged();
         arm.current = await arm.bus.positions();
+        arm.pushTelemetrySamples?.(SERIAL_JOINTS);
         unchanged(); bench.readSample(arm.current); requireReviewedPose("holding_countdown"); guardHolding(arm.current);
       }
       run.warning = undefined;
@@ -1490,6 +1496,9 @@ const hostedArm = (() => {
           if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
           offer = undefined;
         }
+        if (action === "save-rest" && arm.hasArmedWatches?.()) {
+          throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
+        }
         if (action === "prepare-rest" && arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
         if (replay) throw new Error("Finish or discard the active replay first.");
         if (action === "save-rest") {
@@ -1530,7 +1539,7 @@ const hostedArm = (() => {
         if (arm.stopped) throw new Error("Rest return stopped.");
         arm.bench.requireMatch();
         await arm.bench.checkConfig(reviewed.identity);
-        const checked = await validateBenchPlan(reviewed.config,reviewed.start,reviewed.target,arm.bench.registration,arm.bench.geometry,reviewed.checked);
+        const checked = await validateBenchPlan(reviewed.config,reviewed.start,reviewed.target,arm.bench.registration,arm.bench.geometry,reviewed.checked,{droop_bands: false});
         if (!checked.valid) throw new Error("Rest route changed. " + checked.reason);
         const expected = {...reviewed.start};
         for (const step of checked.validated_plan.steps) {
@@ -1598,7 +1607,10 @@ const hostedArm = (() => {
       if (busy && (busyAction === "move" || busyAction === "stop" || hasArmed)) {
         if (busyAction !== "stop") pendingStopRelease = true;
         const alerts = await busyPromise;
-        return {arms: snapshots(), alerts: alerts ?? []};
+        return {arms: snapshots(), alerts: alerts ?? [], drained: true};
+      } else if (busy && busyAction === "open-pose-run") {
+        pendingStopRelease = true;
+        return {arms: snapshots(), alerts: [], drained: false};
       }
       if (!busy && hasArmed) {
         acquireBusy("stop");
@@ -1609,9 +1621,9 @@ const hostedArm = (() => {
         } finally {
           await releaseBusy(alerts);
         }
-        return {arms: snapshots(), alerts};
+        return {arms: snapshots(), alerts, drained: true};
       }
-      return {arms: snapshots(), alerts: []};
+      return {arms: snapshots(), alerts: [], drained: true};
     }
     if (action === "telemetry") {
       let alerts = [];
@@ -1675,6 +1687,7 @@ const hostedArm = (() => {
         openRevisions[label] = (openRevisions[label] ?? 0) + 1;
       }
     }
+    let result;
     try {
       if (scan) await scan.catch(() => {});
       if (action.startsWith("open-pose-") && (requestedStopRevision !== stopRevision || requestedOpenRevision !== (openRevisions[data.label] ?? 0))) {
@@ -1687,7 +1700,7 @@ const hostedArm = (() => {
       const operation = dispatch(action, action.startsWith("bench-map-") ? {...data, bench_intent:{stop:requestedStopRevision,arm:requestedBenchArm}} : action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
-      return await operation;
+      result = await operation;
     }
     finally {
       if (action === "cal-status") calibrationRead = undefined;
@@ -1695,8 +1708,14 @@ const hostedArm = (() => {
       if (action === "verification-run") verificationRun = undefined;
       if (action === "open-pose-run") openRun = undefined;
       motionRequest = undefined;
-      await releaseBusy();
+      const drainAlerts = await releaseBusy();
+      if (action === "open-pose-run" && result) {
+        const liveArm = followers.get(data.label)?.snapshot();
+        if (liveArm) result.arm = liveArm;
+        if (drainAlerts?.length) result.alerts = drainAlerts;
+      }
     }
+    return result;
   }
 
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {

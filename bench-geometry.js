@@ -194,11 +194,12 @@ var benchRegisteredJointEffects, createBenchGeometry;
     const sweeping = active !== null;
     const reasons = [], drift = {}, evalAngles = {...angles};
     const mount = allowance(profile?.mount_error_m, "mount_error_m");
-    let nominalInterval, activeInterval, jawUnit;
+    let nominalInterval, activeInterval, jawUnit, jawRatio = 1;
     if (sweeping) {
       if (!Number.isFinite(end) || !joints.some(j => j.name === active)) throw new Error("Invalid sweep joint/angle.");
       const [lo, hi] = benchRange(envelope?.calibration, "gripper");
       const {ratio} = benchJawRegistration(envelope?.registration, jawLimits);
+      jawRatio = ratio;
       jawUnit = (hi - lo) * BENCH_TICK_RAD * ratio / 100;
     }
     for (const {name, limits} of joints) {
@@ -223,17 +224,19 @@ var benchRegisteredJointEffects, createBenchGeometry;
         // The controller takes another read before writing. Bound that fresh
         // start by 0.5 units, and overshoot of fresh start/target by 5 units.
         // Its pathMargin also has a minimum of one encoder tick.
-        const tickRad = name === "gripper" ? BENCH_TICK_RAD * envelope.registration.jaw_rad_per_motor_rad : BENCH_TICK_RAD;
+        const tickRad = name === "gripper" ? BENCH_TICK_RAD * jawRatio : BENCH_TICK_RAD;
         const margin = Math.max(5 * unitRad, tickRad);
         const bActive = (!recovery && options?.droop_active && typeof droopBandDeg === "function")
           ? droopBandDeg(name) * BENCH_DEG_RAD : 0;
-        const endNeg = Math.min(0, Math.sign(q - end)) * bActive;
-        const endPos = Math.max(0, Math.sign(q - end)) * bActive;
+        const endNeg = -bActive;
+        const endPos = bActive;
         lo = Math.min(q - .5 * unitRad + negRad, end + endNeg) - margin;
         hi = Math.max(q + .5 * unitRad + posRad, end + endPos) + margin;
         activeInterval = [lo, hi];
-        limitLo = end > q ? Math.min(q - .5 * unitRad + negRad, end + endNeg) : lo;
-        limitHi = end < q ? Math.max(q + .5 * unitRad + posRad, end + endPos) : hi;
+        const startCanCrossUp = (posRad > 0 || bActive > 0) && end > q && (q + .5 * unitRad + posRad >= end);
+        const startCanCrossDown = (negRad < 0 || bActive > 0) && end < q && (q - .5 * unitRad + negRad <= end);
+        limitLo = (end > q && !startCanCrossUp) ? Math.min(q - .5 * unitRad + negRad, end + endNeg) : lo;
+        limitHi = (end < q && !startCanCrossDown) ? Math.max(q + .5 * unitRad + posRad, end + endPos) : hi;
       } else {
         evalAngles[name] = q + (negRad + posRad) / 2;
         drift[name] += baseExtra + (posRad - negRad) / 2;

@@ -549,7 +549,7 @@ test("M2-v6 / M3-v5 / M1-v6 / L1-v6 / H5-v5: strict Setup guards, Stop across co
   const drainReached = new Promise(resolve => { resolveDrainReached = resolve; });
   const m1Harness = createHostHarness(home, {
     sample({label, pose, goals}) {
-      if (label === "A" && goals.shoulder_lift > home.shoulder_lift && pose.shoulder_lift > goals.shoulder_lift - 8) {
+      if (label === "A" && goals.shoulder_lift > home.shoulder_lift + 15 && pose.shoulder_lift > goals.shoulder_lift - 8) {
         pose.shoulder_lift = goals.shoulder_lift - 8;
       }
       if (label === "A" && armAReleaseDrain) {
@@ -580,6 +580,7 @@ test("M2-v6 / M3-v5 / M1-v6 / L1-v6 / H5-v5: strict Setup guards, Stop across co
   const s2 = m1Harness.request("stop"); // arrives mid-drain!
   holdDrainRead();
   await Promise.all([cbPromise, s1, s2]);
+  await m1Harness.request("read-pose");
   // Next route's Step 1 move MUST keep its newly armed watch instead of leaking pendingStopRelease!
   const c2 = await m1Harness.request("compile", {source: "s", mode: "single"});
   const dep2 = await m1Harness.request("deploy", {preview_id: c2.preview_id});

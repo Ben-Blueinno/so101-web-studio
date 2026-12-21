@@ -118,9 +118,66 @@ function snapshotBenchJointEffects(effects) {
   return Object.freeze(snap);
 }
 
-async function benchProblem(configuration, startRaw, targetRaw, registration, geometry) {
+function resolveDroopBands(value) {
+  if (value === undefined || value === false || value === null) return null;
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error("Invalid droop_bands configuration.");
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) throw new Error("Invalid droop_bands configuration.");
+  if (typeof droopBandDeg !== "function" || typeof droopBandTicks !== "function") {
+    throw new Error("Missing droop-band definitions.");
+  }
+  if (Object.getOwnPropertyNames(value).length !== BENCH_GOAL_ORDER.length) {
+    throw new Error("Invalid droop_bands configuration.");
+  }
+  for (const j of BENCH_GOAL_ORDER) {
+    const desc = Object.getOwnPropertyDescriptor(value, j);
+    if (!desc || !("value" in desc) || desc.value !== droopBandDeg(j)) {
+      throw new Error("Invalid droop_bands configuration.");
+    }
+  }
+  return Object.freeze(Object.fromEntries(BENCH_GOAL_ORDER.map(j => [j, droopBandDeg(j)])));
+}
+
+function droopStepOptions(problem, movedDroopMask) {
+  const raw_extra_bounds = {}, start_box_rad = {};
+  if (!problem.droopEnabled || !movedDroopMask) return {raw_extra_bounds, start_box_rad};
+  for (const k of problem.droopJoints) {
+    if (!(movedDroopMask & problem.droopBits[k])) continue;
+    const ticks = droopBandTicks(k), rad = droopBandDeg(k) * BENCH_DEG_RAD;
+    raw_extra_bounds[k] = [-ticks, ticks];
+    start_box_rad[k] = [-rad, rad];
+  }
+  return {raw_extra_bounds, start_box_rad};
+}
+
+function poseOptsForMask(problem, movedDroopMask) {
+  if (!problem.droopEnabled || !movedDroopMask) return undefined;
+  return {start_box_rad: droopStepOptions(problem, movedDroopMask).start_box_rad};
+}
+
+function rawGoalBoxValid(problem, raw, mask) {
+  if (!problem.droopEnabled || !mask) return true;
+  for (const k of problem.droopJoints) {
+    if (!(mask & problem.droopBits[k])) continue;
+    const baseDrift = Math.floor((.5 + 1e-9) / problem.units[k]);
+    const ticks = droopBandTicks(k);
+    const {range_min, range_max} = problem.calibration[k];
+    if (raw[k] - baseDrift - ticks < range_min || raw[k] + baseDrift + ticks > range_max) return false;
+  }
+  return true;
+}
+
+async function benchProblem(configuration, startRaw, targetRaw, registration, geometry, options = {}) {
+  const rawDroopOpt = options?.droop_bands;
+  const resolvedDroop = resolveDroopBands(rawDroopOpt);
+  const optSnapshot = (rawDroopOpt === undefined || rawDroopOpt === false || rawDroopOpt === null)
+    ? rawDroopOpt
+    : benchCanonical(rawDroopOpt);
+  const droopEnabled = Boolean(resolvedDroop);
+  const droopJoints = Object.freeze(droopEnabled ? BENCH_GOAL_ORDER.filter(j => droopBandDeg(j) > 0) : []);
+  const droopBits = Object.freeze(Object.fromEntries(droopJoints.map((j, i) => [j, 1 << i])));
   const inputIdentity = () => benchCanonical({calibration:configuration.calibration, directions:configuration.directions,
-    reg:registration ?? {}, start:startRaw, goal:targetRaw});
+    reg:registration ?? {}, start:startRaw, goal:targetRaw, droop:resolvedDroop});
   const identity = inputIdentity();
   const {calibration, directions, reg, start, goal} = JSON.parse(identity);
   // The kernel returned by createBenchGeometry is frozen and pure. Capture the
@@ -137,6 +194,13 @@ async function benchProblem(configuration, startRaw, targetRaw, registration, ge
   function requireCurrentInputs() {
     if (inputIdentity() !== identity || Object.keys(kernel).some(k => kernel[k] !== geometry[k])) {
       throw new Error("Bench planning inputs changed during checking.");
+    }
+    const curOpt = options?.droop_bands;
+    const curSnap = (curOpt === undefined || curOpt === false || curOpt === null)
+      ? curOpt
+      : benchCanonical(curOpt);
+    if (curOpt !== rawDroopOpt || curSnap !== optSnapshot) {
+      throw new Error("Bench droop options changed during checking.");
     }
   }
   if (!["unverified", "verified"].includes(reg.status) || reg.mounting !== "standard_fixed_tabletop") {
@@ -160,7 +224,7 @@ async function benchProblem(configuration, startRaw, targetRaw, registration, ge
   const fingerprint = benchCanonical({contract_version:1, calibration, directions, registration:reg,
     geometry_sha256: await kernel.fingerprint()});
   return {start, goal, startPose, endPose, units, origin, calibration, reg, geometry:kernel, jointEffects, angles, requireCurrentInputs,
-    envelope:{calibration, registration:reg}, fingerprint};
+    envelope:{calibration, registration:reg}, fingerprint, droopEnabled, droopBands:resolvedDroop, droopJoints, droopBits};
 }
 
 function benchSameRaw(a, b) {
@@ -187,20 +251,25 @@ function benchRawCorridorAllows(raw, joint, to, units, calibration, extraBounds 
     if (j !== joint) continue;
     if (to < range_min || to > range_max) return false;
     const margin = Math.max(1, Math.floor(5 / units[j]));
-    if (to >= raw[j] && Math.max(raw[j] + baseDrift + extraHi, to) + margin > range_max) return false;
-    if (to <= raw[j] && Math.min(raw[j] - baseDrift + extraLo, to) - margin < range_min) return false;
+    if ((to >= raw[j] || (extraLo < 0 && raw[j] - baseDrift + extraLo <= to)) &&
+        Math.max(raw[j] + baseDrift + extraHi, to) + margin > range_max) return false;
+    if ((to <= raw[j] || (extraHi > 0 && raw[j] + baseDrift + extraHi >= to)) &&
+        Math.min(raw[j] - baseDrift + extraLo, to) - margin < range_min) return false;
   }
   return true;
 }
 
 // Both search and independent replay re-evaluate the edge from its start.
-function benchStep(problem, raw, joint, to, kind, blocked = () => null, onBlockedBounds) {
+function benchStep(problem, raw, joint, to, kind, blocked = () => null, onBlockedBounds, movedDroopMask = 0) {
   const {units, origin, angles, geometry, reg, envelope, calibration} = problem;
   if (!BENCH_GOAL_ORDER.includes(joint) || !["ordinary", "lift_away"].includes(kind)) return null;
   const {range_min, range_max} = calibration[joint];
   const delta = Math.abs(raw[joint] - to), hard = kind === "ordinary" ? 3 : 1;
-  if (!Number.isInteger(to) || !delta || delta * units[joint] > hard - .5) return null;
-  if (to < range_min || to > range_max || !benchRawCorridorAllows(raw, joint, to, units, calibration)) {
+  const startAllowance = kind === "ordinary" && problem.droopEnabled ? Math.max(.5, droopBandDeg(joint)) : .5;
+  if (!Number.isInteger(to) || !delta || delta * units[joint] > hard - startAllowance) return null;
+  const useDroop = kind === "ordinary" && problem.droopEnabled;
+  const dOpts = useDroop ? droopStepOptions(problem, movedDroopMask) : null;
+  if (to < range_min || to > range_max || !benchRawCorridorAllows(raw, joint, to, units, calibration, dOpts?.raw_extra_bounds ?? null)) {
     return blocked("calibrated_raw_corridor");
   }
   const next = {...raw, [joint]:to};
@@ -210,7 +279,7 @@ function benchStep(problem, raw, joint, to, kind, blocked = () => null, onBlocke
   let end;
   try { end = angles(next)[joint]; } catch { return blocked("model_limits"); }
   const bounds = kind === "ordinary"
-    ? geometry.sweep(startAngles, joint, end, reg, envelope)
+    ? geometry.sweep(startAngles, joint, end, reg, envelope, useDroop ? {start_box_rad: dOpts.start_box_rad, droop_active: true} : undefined)
     : geometry.recoverySweep(startAngles, joint, end, reg, envelope);
   if (!bounds.valid) {
     onBlockedBounds?.(bounds);
@@ -221,8 +290,11 @@ function benchStep(problem, raw, joint, to, kind, blocked = () => null, onBlocke
 }
 
 function *benchCandidates(problem, raw, kind) {
+  const maxUnits = j => kind === "ordinary"
+    ? 3 - (problem.droopEnabled ? Math.max(.5, droopBandDeg(j)) : .5)
+    : .5;
   const increments = Object.fromEntries(BENCH_GOAL_ORDER.map(j =>
-    [j, Math.floor((kind === "ordinary" ? 2.5 : .5) / problem.units[j])]));
+    [j, Math.floor(maxUnits(j) / problem.units[j])]));
   const offered = new Set();
   for (const joint of BENCH_GOAL_ORDER) {
     const diff = problem.goal[joint] - raw[joint];
@@ -268,8 +340,9 @@ function benchSummary(steps, problem) {
 // search at once, including when checking an ordinary branch.
 async function benchSearch(problem, budget, blocked) {
   const effects = problem.jointEffects ?? {};
-  const zInv = new Set(BENCH_GOAL_ORDER.filter(j => effects[j]?.nearZInvariant));
-  const leafJoints = new Set(BENCH_GOAL_ORDER.filter(j => !zInv.has(j) && !BENCH_LIFT_JOINTS.includes(j) && (effects[j]?.descendants?.length ?? 0) === 1));
+  const zInv = new Set(BENCH_GOAL_ORDER.filter(j => effects[j]?.nearZInvariant && !(problem.droopEnabled && droopBandDeg(j) > 0)));
+  const leafJoints = new Set(BENCH_GOAL_ORDER.filter(j => !zInv.has(j) && !BENCH_LIFT_JOINTS.includes(j) &&
+    !(problem.droopEnabled && droopBandDeg(j) > 0) && (effects[j]?.descendants?.length ?? 0) === 1));
   const allDeferred = new Set([...zInv, ...leafJoints]);
   const capOf = (j, linkName) => {
     const m = effects[j]?.maxZDeltaByLink;
@@ -280,7 +353,9 @@ async function benchSearch(problem, budget, blocked) {
     for (const j of jointSet) s += capOf(j, linkName);
     return s;
   };
-  const keyOf = (raw, ignored) => BENCH_GOAL_ORDER.map(j => ignored?.has(j) ? "*" : raw[j]).join(",");
+  const rawKey = (raw, ignored) => BENCH_GOAL_ORDER.map(j => ignored?.has(j) ? "*" : raw[j]).join(",");
+  const stateKey = (raw, ignored, mask = 0) => problem.droopEnabled ? rawKey(raw, ignored) + "|" + mask : rawKey(raw, ignored);
+  const keyOf = rawKey;
   // Global sound dead-cut caches: each tier only reads caches whose wildcard set is a superset of its own activeDeferred.
   const deadCoreCut = new Set();
   const deadNoZInv = new Set();
@@ -358,24 +433,39 @@ async function benchSearch(problem, budget, blocked) {
     }
   }
 
-  async function tryGreedyDeferredFinish(raw, activeDeferred) {
+  async function tryGreedyDeferredFinish(raw, activeDeferred, startMask = 0) {
     const cur = {...raw}, finSteps = [], extraTriggers = new Set();
+    let mask = startMask;
     const order = [...BENCH_GOAL_ORDER.filter(j => activeDeferred.has(j) && leafJoints.has(j)),
                    ...BENCH_GOAL_ORDER.filter(j => activeDeferred.has(j) && zInv.has(j))];
     for (const joint of order) {
-      const inc = Math.floor(2.5 / problem.units[joint]);
+      const allowance = problem.droopEnabled ? Math.max(.5, droopBandDeg(joint)) : .5;
+      const inc = Math.floor((3 - allowance) / problem.units[joint]);
       while (cur[joint] !== problem.goal[joint]) {
         const diff = problem.goal[joint] - cur[joint];
         if (!inc) return {ok: false, failedJoint: joint, extraTriggers};
+        const nextMask = problem.droopEnabled ? (mask | (problem.droopBits[joint] ?? 0)) : 0;
+        if (problem.droopEnabled && !rawGoalBoxValid(problem, problem.goal, nextMask)) {
+          return {ok: false, failedJoint: null, extraTriggers};
+        }
         const to = cur[joint] + Math.sign(diff) * Math.min(inc, Math.abs(diff));
         await budget.consume();
         const step = benchStep(problem, cur, joint, to, "ordinary", blocked, bounds => {
           recordBoundTriggers(bounds, activeDeferred, extraTriggers);
-        });
+        }, mask);
         if (!step) return {ok: false, failedJoint: joint, extraTriggers};
         cur[joint] = to;
+        mask = nextMask;
         finSteps.push(step);
       }
+    }
+    if (problem.droopEnabled && mask) {
+      const endPose = problem.geometry.pose(problem.angles(cur), problem.reg, poseOptsForMask(problem, mask));
+      if (!endPose.valid) {
+        recordBoundTriggers(endPose, activeDeferred, extraTriggers);
+        return {ok: false, failedJoint: null, extraTriggers};
+      }
+      if (!rawGoalBoxValid(problem, cur, mask)) return {ok: false, failedJoint: null, extraTriggers};
     }
     return {ok: true, steps: finSteps};
   }
@@ -383,17 +473,17 @@ async function benchSearch(problem, budget, blocked) {
   async function ordinaryPass(startRaw, startPose, requireStep, activeDeferred, cutCache, cutIgnored, readCuts) {
     const activeJoints = BENCH_GOAL_ORDER.filter(j => !activeDeferred.has(j));
     const isNonDeferredAtGoal = raw => activeJoints.every(j => raw[j] === problem.goal[j]);
-    const goalActiveKey = keyOf(problem.goal, activeDeferred);
+    const goalActiveRawKey = rawKey(problem.goal, activeDeferred);
     const localSeen = new Set();
     const onStack = new Set();
     const localClosed = new Map();
     const passTriggered = new Set();
-    const makeFrame = (raw, pose, depth) => {
+    const makeFrame = (raw, pose, depth, mask = 0) => {
       const isLiftGoalRoot = depth === 0 && requireStep && benchSameRaw(raw, problem.goal);
-      const k = keyOf(raw) + (isLiftGoalRoot ? "/0" : "/1");
+      const k = rawKey(raw) + "|" + mask + (isLiftGoalRoot ? "/0" : "/1");
       localSeen.add(k);
       onStack.add(k);
-      const frame = {key: k, raw, pose, isLiftGoalRoot, triggered: new Set(), open: false};
+      const frame = {key: k, raw, mask, pose, isLiftGoalRoot, triggered: new Set(), open: false};
       if (!pose.valid) {
         recordBoundTriggers(pose, activeDeferred, frame.triggered);
         if (frame.triggered.size) {
@@ -412,7 +502,7 @@ async function benchSearch(problem, budget, blocked) {
       frame.candidates = candidates();
       return frame;
     };
-    const stack = [makeFrame(startRaw, startPose, 0)], steps = [];
+    const stack = [makeFrame(startRaw, startPose, 0, 0)], steps = [];
     while (stack.length) {
       budget.requireRunning();
       const current = stack.at(-1);
@@ -420,7 +510,7 @@ async function benchSearch(problem, budget, blocked) {
         if (!activeDeferred.size || benchSameRaw(current.raw, problem.goal)) {
           return {found: steps};
         }
-        const fin = await tryGreedyDeferredFinish(current.raw, activeDeferred);
+        const fin = await tryGreedyDeferredFinish(current.raw, activeDeferred, current.mask);
         if (fin.ok && (!requireStep || steps.length + fin.steps.length > 0)) {
           return {found: [...steps, ...fin.steps]};
         }
@@ -438,7 +528,7 @@ async function benchSearch(problem, budget, blocked) {
         const closed = !finished.open && finished.triggered.size === 0;
         localClosed.set(finished.key, closed);
         if (closed && cutCache && !finished.isLiftGoalRoot && !isNonDeferredAtGoal(finished.raw)) {
-          cutCache.add(keyOf(finished.raw, cutIgnored));
+          cutCache.add(stateKey(finished.raw, cutIgnored, finished.mask));
         }
         if (stack.length) {
           const parent = stack.at(-1);
@@ -449,12 +539,14 @@ async function benchSearch(problem, budget, blocked) {
       }
       const {joint, to, detour} = candidate.value;
       const next = {...current.raw, [joint]: to};
+      const nextMask = problem.droopEnabled ? (current.mask | (problem.droopBits[joint] ?? 0)) : 0;
+      if (problem.droopEnabled && !rawGoalBoxValid(problem, problem.goal, nextMask)) continue;
       let inDeadCut = false;
       for (const [cache, ignored] of readCuts) {
-        if (cache.has(keyOf(next, ignored))) { inDeadCut = true; break; }
+        if (cache.has(stateKey(next, ignored, nextMask))) { inDeadCut = true; break; }
       }
       if (inDeadCut) continue;
-      const nk = keyOf(next) + "/1";
+      const nk = rawKey(next) + "|" + nextMask + "/1";
       if (localSeen.has(nk)) {
         if (onStack.has(nk) || !localClosed.get(nk)) current.open = true;
         continue;
@@ -462,29 +554,30 @@ async function benchSearch(problem, budget, blocked) {
       await budget.consume();
       const step = benchStep(problem, current.raw, joint, to, "ordinary", blocked, bounds => {
         if (activeDeferred.size) recordBoundTriggers(bounds, activeDeferred, current.triggered);
-      });
+      }, current.mask);
       if (!step) {
         for (const j of current.triggered) passTriggered.add(j);
         continue;
       }
-      const pose = problem.geometry.pose(problem.angles(next), problem.reg);
+      const pose = problem.geometry.pose(problem.angles(next), problem.reg, poseOptsForMask(problem, nextMask));
       if (detour && benchDistalClearance(pose) <= benchDistalClearance(current.pose) + 1e-12) {
         if (activeDeferred.size) recordDetourTriggers(current.pose, pose, activeDeferred, current.triggered);
         for (const j of current.triggered) passTriggered.add(j);
         continue;
       }
-      stack.push(makeFrame(next, pose, stack.length));
+      stack.push(makeFrame(next, pose, stack.length, nextMask));
       steps.push(step);
     }
     if (passTriggered.size === 0 && cutCache) {
       for (const k of localSeen) {
-        const [rawPart, tag] = k.split("/");
+        const [basePart, tag] = k.split("/");
         if (tag === "0") continue;
-        const cutKey = cutIgnored
+        const [rawPart, maskPart] = basePart.split("|");
+        const projectedRaw = cutIgnored
           ? BENCH_GOAL_ORDER.map((j, i) => cutIgnored.has(j) ? "*" : rawPart.split(",")[i]).join(",")
           : rawPart;
-        if (cutIgnored ? cutKey === goalActiveKey : rawPart === keyOf(problem.goal)) continue;
-        cutCache.add(cutKey);
+        if (cutIgnored ? projectedRaw === goalActiveRawKey : rawPart === rawKey(problem.goal)) continue;
+        cutCache.add(problem.droopEnabled ? projectedRaw + "|" + maskPart : projectedRaw);
       }
     }
     return {found: null, triggered: passTriggered};
@@ -494,9 +587,9 @@ async function benchSearch(problem, budget, blocked) {
     if (!startPose.valid) return null;
     const startAtGoal = requireStep && benchSameRaw(startRaw, problem.goal);
     if (!startAtGoal) {
-      if (allDeferred.size && deadCoreCut.has(keyOf(startRaw, allDeferred))) return null;
-      if (zInv.size && deadNoZInv.has(keyOf(startRaw, zInv))) return null;
-      if (deadFull.has(keyOf(startRaw))) return null;
+      if (allDeferred.size && deadCoreCut.has(stateKey(startRaw, allDeferred, 0))) return null;
+      if (zInv.size && deadNoZInv.has(stateKey(startRaw, zInv, 0))) return null;
+      if (deadFull.has(stateKey(startRaw, null, 0))) return null;
     }
     let needZ = zInv.size === 0;
     const cuts1 = allDeferred.size ? [[deadCoreCut, allDeferred]] : [];
@@ -554,9 +647,9 @@ async function buildBenchPlan(configuration, startRaw, targetRaw, registration, 
   try {
     budget = benchBudget(options);
     budget.requireRunning();
-    problem = await benchProblem(configuration, startRaw, targetRaw, registration, geometry);
+    problem = await benchProblem(configuration, startRaw, targetRaw, registration, geometry, options);
     const steps = await benchSearch(problem, budget, blocked);
-    const plan = {...benchSummary(steps, problem), steps, search_checks:budget.checks};
+    const plan = {...benchSummary(steps, problem), ...(problem.droopEnabled ? {droop_bands: {...problem.droopBands}} : {}), steps, search_checks:budget.checks};
     await benchReplay(problem, plan, budget);
     problem.requireCurrentInputs();
     budget.requireRunning();
@@ -572,24 +665,34 @@ async function benchReplay(p, plan, budget) {
   if (plan?.outcome !== "checked" || !Array.isArray(plan.steps) || plan.profile_fingerprint !== p.fingerprint) {
     throw new Error("Missing checked plan or changed registration fingerprint.");
   }
-  let raw = p.start, ordinary = false;
+  if (p.droopEnabled) {
+    if (!resolveDroopBands(plan.droop_bands)) throw new Error("Missing or invalid droop_bands on reviewed plan.");
+  } else if (plan.droop_bands !== undefined) {
+    throw new Error("Unexpected droop_bands on strict bench plan.");
+  }
+  let raw = p.start, ordinary = false, mask = 0;
   const checked = [];
   for (const step of plan.steps) {
     await budget.consume();
     if (!benchSameRaw(raw, step.expected_raw) || (ordinary && step.kind !== "ordinary")) {
       throw new Error("Discontinuous step or invalid recovery transition.");
     }
-    const rebuilt = benchStep(p, raw, step.joint, step.raw_target, step.kind);
+    const rebuilt = benchStep(p, raw, step.joint, step.raw_target, step.kind, undefined, undefined, step.kind === "ordinary" ? mask : 0);
     if (!rebuilt || benchCanonical(rebuilt) !== benchCanonical(step)) throw new Error("Invalid step or swept bounds.");
     ordinary ||= step.kind === "ordinary";
+    if (step.kind === "ordinary" && p.droopEnabled) mask |= p.droopBits[step.joint] ?? 0;
     checked.push(rebuilt);
     raw = {...raw, [step.joint]:step.raw_target};
   }
   if (!benchSameRaw(raw, p.goal) || (checked.length && !ordinary)) throw new Error("Missing ordinary finish at goal.");
+  if (p.droopEnabled && mask) {
+    const endPose = p.geometry.pose(p.angles(raw), p.reg, poseOptsForMask(p, mask));
+    if (!endPose.valid || !rawGoalBoxValid(p, raw, mask)) throw new Error("Goal outside droop-banded tabletop or raw envelope.");
+  }
   const summary = benchSummary(checked, p);
   if (Object.keys(summary).some(k => plan[k] !== summary[k])) throw new Error("Incorrect bench clearance or contract claim.");
   if (!Number.isSafeInteger(plan.search_checks) || plan.search_checks < 0) throw new Error("Invalid search check count.");
-  return {...summary, steps:checked, search_checks:plan.search_checks};
+  return {...summary, ...(p.droopEnabled ? {droop_bands: {...p.droopBands}} : {}), steps:checked, search_checks:plan.search_checks};
 }
 
 function benchFreeze(value) {
@@ -604,10 +707,23 @@ async function validateBenchPlan(configuration, startRaw, targetRaw, registratio
   try {
     const budget = benchBudget(options);
     budget.requireRunning();
+    const rawOpt = options?.droop_bands;
+    const rawOptCanon = rawOpt && typeof rawOpt === "object" ? benchCanonical(rawOpt) : null;
     // Snapshot before even the first async fingerprint lookup.
     const identity = benchCanonical(plan);
     const offer = JSON.parse(identity);
-    const p = await benchProblem(configuration, startRaw, targetRaw, registration, geometry);
+    let effectiveDroop;
+    if (rawOpt === false || rawOpt === null) {
+      if (offer.droop_bands !== undefined) throw new Error("Unexpected droop_bands on strict bench plan.");
+      effectiveDroop = false;
+    } else if (rawOpt !== undefined) {
+      resolveDroopBands(rawOpt);
+      if (!resolveDroopBands(offer.droop_bands)) throw new Error("Missing or mismatched droop_bands on reviewed plan.");
+      effectiveDroop = rawOpt;
+    } else {
+      effectiveDroop = offer.droop_bands !== undefined ? (resolveDroopBands(offer.droop_bands), offer.droop_bands) : false;
+    }
+    const p = await benchProblem(configuration, startRaw, targetRaw, registration, geometry, {droop_bands: effectiveDroop});
     const checked = await benchReplay(p, offer, budget);
     if (checked.steps[0]?.kind === "lift_away") {
       const policy = await benchSearch(p, budget);
@@ -621,6 +737,9 @@ async function validateBenchPlan(configuration, startRaw, targetRaw, registratio
     }
     const validated_plan = benchFreeze(checked);
     p.requireCurrentInputs();
+    if (options?.droop_bands !== rawOpt || (rawOptCanon !== null && benchCanonical(options?.droop_bands) !== rawOptCanon)) {
+      throw new Error("Bench droop options changed during validation.");
+    }
     if (benchCanonical(plan) !== identity) throw new Error("Bench plan changed during validation.");
     budget.requireRunning();
     return {valid:true, reason:null, validated_plan};

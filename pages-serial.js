@@ -314,6 +314,12 @@ class BrowserFollower {
     return SERIAL_JOINTS.filter(j => this.watches[j]?.state === "armed");
   }
 
+  invalidateHold() {
+    this.holding = false;
+    this.holdUnverified = true;
+    this.torqueState = "unknown";
+  }
+
   hasArmedWatches() {
     return SERIAL_JOINTS.some(j => this.watches[j]?.state === "armed");
   }
@@ -343,7 +349,7 @@ class BrowserFollower {
     return false;
   }
 
-  armedWatchOptions(raw, {droopActive = false} = {}) {
+  armedWatchOptions(raw, {droopActive = false, expected = null, exactExpected = false} = {}) {
     const allowed_deg = {}, start_box_rad = {}, raw_extra_bounds = {};
     const tickRad = (2 * Math.PI) / 4095;
     for (const k of SERIAL_JOINTS) {
@@ -351,6 +357,15 @@ class BrowserFollower {
       if (!w || w.state !== "armed") continue;
       const bandDeg = w.band_deg ?? serialDroopDeg(k);
       const bandTicks = w.band_ticks ?? serialDroopTicks(k);
+      if (expected !== null) {
+        if (!Number.isInteger(expected[k])) continue;
+        if (exactExpected) {
+          if (w.target_raw !== expected[k] || (w.expected_raw !== undefined && w.expected_raw !== expected[k])) continue;
+        } else if (Math.abs(expected[k] - w.target_raw) > bandTicks ||
+            (w.expected_raw !== undefined && Math.abs(expected[k] - w.expected_raw) > bandTicks)) {
+          continue;
+        }
+      }
       allowed_deg[k] = Math.max(.5, bandDeg);
       const exp = w.expected_raw ?? w.target_raw;
       const minLegal = Math.max(w.target_raw, exp) - bandTicks;
@@ -458,6 +473,7 @@ class BrowserFollower {
       message: holdErr ? `${message} Could not hold the measured position; use the power cutoff if motion continues.` : message,
     });
     if (this.bus.failure) {
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", armedJoints[0],
         `Watch supervision failed: ${this.bus.failure.message}.`, this.bus.failure);
       this.watchAlert = alert;
@@ -486,6 +502,7 @@ class BrowserFollower {
     }
     if (hardFault) {
       const holdErr = await this.freezeHealthyWatches(armedJoints, sinkRaw);
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", hardFault.joint, hardFault.message, holdErr);
       this.watchAlert = alert;
       this.resetWatchTimers(armedJoints);
@@ -498,6 +515,7 @@ class BrowserFollower {
         return {status: "transient"};
       }
       const holdErr = await this.freezeHealthyWatches(armedJoints, sinkRaw);
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", armedJoints[0],
         `Watch supervision scan failed: ${scanError.message}.`, holdErr ?? (mode === "stop"));
       this.watchAlert = alert;
@@ -511,6 +529,7 @@ class BrowserFollower {
       poseBound = this.bench.pose(sinkRaw);
     } catch (err) {
       const holdErr = await this.freezeHealthyWatches(armedJoints, sinkRaw);
+      if (holdErr) this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", armedJoints[0],
         `Watch tabletop pose check failed: ${err.message}`, holdErr);
       this.watchAlert = alert;
@@ -521,7 +540,6 @@ class BrowserFollower {
     const breaches = [];
     for (const j of armedJoints) {
       const w = this.watches[j];
-      if (!w.s_eff) w.s_eff = Math.sign(sinkRaw[j] - w.target_raw);
       if (Math.abs(sinkRaw[j] - w.target_raw) > w.band_ticks) {
         breaches.push({joint: j, reason: `${JOINTS[j]} drifted beyond its ${w.band_deg.toFixed(1)}° watch target band.`});
       } else if (w.expected_raw !== undefined && Math.abs(sinkRaw[j] - w.expected_raw) > w.band_ticks) {
@@ -534,6 +552,7 @@ class BrowserFollower {
     breaches.push(...this.evaluateWatchProtection(armedJoints));
     if (breaches.length) {
       const holdErr = await this.freezeHealthyWatches(armedJoints, sinkRaw);
+      if (holdErr) this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_DROOP_EXCEEDED", breaches[0].joint, breaches[0].reason, holdErr);
       this.watchAlert = alert;
       this.resetWatchTimers(armedJoints);
@@ -544,6 +563,7 @@ class BrowserFollower {
     const pBefore = {...sinkRaw};
     const holdErr = await this.freezeHealthyWatches(armedJoints, pBefore);
     if (holdErr) {
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", armedJoints[0],
         `Could not freeze watched joints on Stop: ${holdErr.message}`, holdErr);
       this.watchAlert = alert;
@@ -560,6 +580,7 @@ class BrowserFollower {
       postErr = err instanceof Error ? err : new Error(String(err));
     }
     if (this.bus.failure || postErr) {
+      this.invalidateHold();
       const msg = this.bus.failure ? this.bus.failure.message : postErr.message;
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", armedJoints[0],
         `Post-stop watch verification scan failed: ${msg}`, postErr ?? this.bus.failure);
@@ -581,6 +602,7 @@ class BrowserFollower {
       catch (err) { postFault = {joint: err?.range_fault?.joint ?? armedJoints[0], reason: err.message}; }
     }
     if (postFault) {
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", postFault.joint, postFault.reason, true);
       this.watchAlert = alert;
       this.resetWatchTimers(armedJoints);
@@ -590,6 +612,7 @@ class BrowserFollower {
     let postPose;
     try { postPose = this.bench.pose(this.current); }
     catch (err) {
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_CHECK_FAILED", armedJoints[0],
         `Post-stop tabletop pose check failed: ${err.message}`, true);
       this.watchAlert = alert;
@@ -606,6 +629,7 @@ class BrowserFollower {
     }
     postBreaches.push(...this.evaluateWatchProtection(armedJoints));
     if (postBreaches.length) {
+      this.invalidateHold();
       const alert = makeAlert("SETTLE_WATCH_DROOP_EXCEEDED", postBreaches[0].joint, postBreaches[0].reason, true);
       this.watchAlert = alert;
       this.resetWatchTimers(armedJoints);
@@ -838,11 +862,22 @@ class BrowserFollower {
     this.torqueState = "on";
     const settleWaitMs = options?.settleWaitMs ?? 0;
     if (settleWaitMs > 0) {
-      for (let elapsed = 0; elapsed < settleWaitMs; elapsed += 100) {
-        await serialDelay(Math.min(100, settleWaitMs - elapsed));
-        if (this.stopped) throw new Error("Hold stopped.");
+      try {
+        for (let elapsed = 0; elapsed < settleWaitMs; elapsed += 100) {
+          await serialDelay(Math.min(100, settleWaitMs - elapsed));
+          if (this.stopped) throw new Error("Hold stopped.");
+        }
+        await this.sampleDroopState(hold, options.expected, {droopBands: options.droopBands});
+      } catch (err) {
+        try {
+          await this.holdAfterFailure(SERIAL_JOINTS, err);
+        } catch (holdErr) {
+          this.invalidateHold();
+          throw holdErr;
+        }
+        this.invalidateHold();
+        throw err;
       }
-      await this.sampleDroopState(hold, options.expected, {droopBands: options.droopBands});
     }
   }
 
@@ -925,17 +960,17 @@ class BrowserFollower {
     this.moving = true;
     this.activeJoints = Object.keys(targets);
     this.resetMotionEvidence();
-    let issued = false;
+    let issued = false, protectionAbort = null;
     const step = criteria.bench_step, recovery = step?.kind === "lift_away";
     const droopBands = criteria.droop_bands;
     const identity = criteria.bench_config ?? this.benchConfig;
     const recoveryState = criteria.recovery_state ?? {};
     const checkEdge = raw => {
       this.bench.requireMatch();
-      if (droopBands && !step) {
-        const opts = this.armedWatchOptions(raw, {droopActive: true});
+      if (droopBands && !recovery) {
+        const opts = this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)});
         this.bench.checkExpected(raw, expected, opts.allowed_deg);
-        return this.bench.checkEdge(raw, targets, undefined, opts);
+        return this.bench.checkEdge(raw, targets, step, opts);
       }
       this.bench.checkExpected(raw, expected);
       return this.bench.checkEdge(raw, targets, step);
@@ -948,11 +983,17 @@ class BrowserFollower {
       this.verifyStartingPose(expected, this.current);
       if (criteria.stationary_raw && SERIAL_JOINTS.some(joint => {
         const reviewed = Object.hasOwn(targets, joint) ? expected[joint] : criteria.stationary_raw[joint];
-        return Math.abs(this.current[joint] - reviewed) * this.scale(joint) > toleranceUnits;
+        const w = droopBands && !recovery && this.watches[joint]?.state === "armed" &&
+          this.watches[joint].target_raw === reviewed &&
+          (this.watches[joint].expected_raw === undefined || this.watches[joint].expected_raw === reviewed)
+          ? this.watches[joint] : null;
+        const err = Math.abs(this.current[joint] - reviewed);
+        if (w) return err > w.band_ticks || err * this.scale(joint) > w.band_deg + 1e-9;
+        return err * this.scale(joint) > toleranceUnits;
       })) throw new Error(intermediateReference ? "The verification starting pose left the reviewed intermediate pose/target tolerance." : "The verification starting pose left the reviewed saved rest/target tolerance.");
       checkEdge(this.current);
       const checkPrewrite = raw => { recoveryState.watch?.observe(raw); return checkEdge(raw); };
-      await this.holdCurrentPose(identity, checkPrewrite, undefined, droopBands ? {settleWaitMs: SETTLE.release_wait_ms, droopBands, expected} : undefined);
+      await this.holdCurrentPose(identity, checkPrewrite, undefined, droopBands && !step ? {settleWaitMs: SETTLE.release_wait_ms, droopBands, expected} : undefined);
       const {guard, sample} = await this.benchPrewrite(identity, checkPrewrite, {holding:true, watch:recoveryState.watch});
       if (this.stopped) throw new Error("Movement stopped.");
       const fresh = {...this.current};
@@ -999,13 +1040,38 @@ class BrowserFollower {
         const medians = this.telemetryMedians();
         for (const j of SERIAL_JOINTS) {
           if (medians[j].temp_count >= 5 && medians[j].temp_med >= health.hotCelsius) {
-            throw new Error(`${JOINTS[j]} temperature median ${medians[j].temp_med.toFixed(0)}°C reached ${health.hotCelsius}°C during movement.`);
+            const reason = `${JOINTS[j]} temperature median ${medians[j].temp_med.toFixed(0)}°C reached ${health.hotCelsius}°C during movement.`;
+            if (this.hasArmedWatches()) protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: j, reason};
+            throw new Error(reason);
+          }
+        }
+        if (!recovery && droopBands) {
+          const inactiveArmed = SERIAL_JOINTS.filter(j => !Object.hasOwn(targets, j) && this.watches[j]?.state === "armed");
+          if (inactiveArmed.length) {
+            const breaches = this.evaluateWatchProtection(inactiveArmed);
+            if (breaches.length) {
+              protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: breaches[0].joint, reason: breaches[0].reason};
+              throw new Error(breaches[0].reason);
+            }
           }
         }
         const stationaryRaw = criteria.stationary_raw ?? expected;
         const inactive = SERIAL_JOINTS.filter(joint => !Object.hasOwn(targets, joint));
         const samples = (reference, kind, tolerance) => inactive.map(joint => {
-          const w = droopBands && !criteria.stationary_raw && this.watches[joint]?.state === "armed" ? this.watches[joint] : null;
+          const armed = droopBands && !recovery && this.watches[joint]?.state === "armed" ? this.watches[joint] : null;
+          const watchMatches = ref => {
+            if (!armed) return false;
+            if (armed.target_raw === ref && (armed.expected_raw === undefined || armed.expected_raw === ref)) return true;
+            if (!criteria.stationary_raw && !step && Number.isInteger(ref) &&
+                Math.abs(ref - armed.target_raw) <= armed.band_ticks &&
+                (armed.expected_raw === undefined || Math.abs(ref - armed.expected_raw) <= armed.band_ticks) &&
+                Math.abs(this.current[joint] - armed.target_raw) <= armed.band_ticks &&
+                (armed.expected_raw === undefined || Math.abs(this.current[joint] - armed.expected_raw) <= armed.band_ticks)) {
+              return true;
+            }
+            return false;
+          };
+          const w = armed && (kind === "bench_start" ? watchMatches(stationaryRaw[joint]) : watchMatches(reference[joint])) ? armed : null;
           const tol = tolerance !== undefined && w ? Math.max(tolerance, w.band_deg) : tolerance;
           return {
             reference: kind,
@@ -1055,6 +1121,7 @@ class BrowserFollower {
         };
         const anyOtherMakingProgress = axes.length > 1 && axes.some(other =>
           !isWithinStrictOrBand(other) && now - other.lastProgress < 3000);
+        const allWithinStrictOrBand = progressing && axes.every(isWithinStrictOrBand);
         for (const axis of axes) {
           const {joint, before, target, tolerance, pathMargin} = axis;
           const current = this.current[joint], error = Math.abs(target - current);
@@ -1088,7 +1155,9 @@ class BrowserFollower {
             voltCheck >= 7 && voltCheck <= 8 && tempCheck < 50;
           const waitingForSibling = anyOtherMakingProgress && isWithinStrictOrBand(axis) && error > tolerance &&
             now - axis.creepRefAt >= SETTLE.creep_window_ms && !axis.bandedDriveRising;
-          if ((now - axis.lastProgress >= 3000 && !boundedSettling && !waitingForSibling) || now - start >= timeout) {
+          const waitingForBand = allWithinStrictOrBand && !arrived && !recovery && Boolean(droopBands?.[joint]) &&
+            error > tolerance && !axis.bandedDriveRising;
+          if ((now - axis.lastProgress >= 3000 && !boundedSettling && !waitingForSibling && !waitingForBand) || now - start >= timeout) {
             if (recovery && !progressing) throw new Error(joint + ": recovery made no measured separating progress.");
             const hint = typeof explainMotionStop === "function" ? explainMotionStop({joint, errorUnits: error * axis.scale,
               summary: this.motionSummary[joint], motor: this.motorConfig?.motors?.[joint]}) : "";
@@ -1173,18 +1242,31 @@ class BrowserFollower {
       error.message += ` ${this.driveFailureDetails(targets, this.motionFailure.actual_raw)}.`;
       this.stopped = true;
       recoveryState.watch = undefined;
-      const freezeJoints = issued
-        ? [...new Set([...Object.keys(targets), ...SERIAL_JOINTS.filter(j => this.isMovingOrFar(j, targets))])]
-        : watch?.issued ? [watch.joint] : [];
+      const farOrMoving = SERIAL_JOINTS.filter(j => this.isMovingOrFar(j, issued ? targets : {}));
+      const armedAll = protectionAbort ? this.armedWatchJoints() : [];
+      const freezeJoints = [...new Set([
+        ...(issued ? Object.keys(targets) : watch?.issued ? [watch.joint] : []),
+        ...farOrMoving,
+        ...armedAll,
+      ])];
       let holdOk = true;
       try {
         await this.holdAfterFailure(freezeJoints, error);
       } catch (holdErr) {
         holdOk = false;
+        this.invalidateHold();
         throw holdErr;
       } finally {
-        for (const j of freezeJoints) this.watches[j] = {state: holdOk ? "idle" : "faulted"};
+        for (const j of freezeJoints) this.watches[j] = {state: holdOk ? "idle" : "faulted", ...(protectionAbort ? {alerted: true} : {})};
         this.resetWatchTimers(freezeJoints);
+        if (protectionAbort) {
+          this.watchAlert = {
+            code: protectionAbort.code,
+            joint: protectionAbort.joint,
+            message: protectionAbort.reason + (holdOk ? "" : " Could not verify holding freeze; keep the arm supported and use the power cutoff if motion continues."),
+            at: Date.now(),
+          };
+        }
       }
       throw error;
     } finally {

@@ -98,7 +98,7 @@ function createBenchRuntime(arm) {
       if (!Number.isFinite(limit) || limit < .5 || limit > 2) {
         throw new Error(j + ": invalid expected pose tolerance.");
       }
-      if (!Number.isInteger(expected?.[j]) || Math.abs(actual[j] - expected[j]) * arm.scale(j) > limit + 1e-9)
+      if (!Number.isInteger(actual?.[j]) || !Number.isInteger(expected?.[j]) || Math.abs(actual[j] - expected[j]) * arm.scale(j) > limit + 1e-9)
         throw new Error(j + ": the reviewed starting pose left its " + limit + "-unit tolerance.");
     }
   }
@@ -108,10 +108,28 @@ function createBenchRuntime(arm) {
     const units = Object.fromEntries(SERIAL_JOINTS.map(j => [j,arm.scale(j)]));
     if (entries.length > 1) return benchGroupBounds(arm, raw, targets, geometry, registration, angles, 192, options);
     const [[j,to]] = entries, recovery = step?.kind === "lift_away";
-    const edgeOpts = step ? undefined : options;
+    const edgeOpts = recovery ? undefined : options;
     if (step) {
       if (step.joint !== j || step.raw_target !== to || !Object.isFrozen(step)) throw new Error("Invalid checked bench step.");
-      checkExpected(raw,step.expected_raw);
+      if (!recovery && edgeOpts?.allowed_deg !== undefined) {
+        const ad = edgeOpts.allowed_deg;
+        const proto = ad && typeof ad === "object" ? Object.getPrototypeOf(ad) : false;
+        if (edgeOpts.droop_active !== true || !ad || typeof ad !== "object" || Array.isArray(ad) ||
+            (proto !== Object.prototype && proto !== null)) {
+          throw new Error("Invalid bench edge droop allowance.");
+        }
+        for (const [k, v] of Object.entries(ad)) {
+          const maxAllow = Math.max(.5, typeof droopBandDeg === "function" ? droopBandDeg(k) : 0);
+          if (!SERIAL_JOINTS.includes(k) || !Number.isFinite(v) || v < .5 || v > maxAllow + 1e-9) {
+            throw new Error("Invalid bench edge droop allowance.");
+          }
+          if (v > .5 + 1e-9 && (!Array.isArray(edgeOpts.start_box_rad?.[k]) || edgeOpts.start_box_rad[k].length !== 2 ||
+              !Array.isArray(edgeOpts.raw_extra_bounds?.[k]) || edgeOpts.raw_extra_bounds[k].length !== 2)) {
+            throw new Error(k + ": droop allowance requires matching start bounds.");
+          }
+        }
+      }
+      checkExpected(raw, step.expected_raw, recovery ? null : (edgeOpts?.allowed_deg ?? null));
       if (Math.abs(to-raw[j])*units[j] > step.max_fresh_units + 1e-9) throw new Error("Fresh movement exceeds the reviewed step ceiling.");
     }
     if (recovery && Math.sign(to-step.expected_raw[j])*(to-raw[j]) <= 0) {
@@ -259,18 +277,21 @@ function benchGroupBounds(arm, raw, targets, geometry, registration, angles, bud
     if (raw[j] < range_min || raw[j] > range_max || to < range_min || to > range_max ||
         (extraLo < 0 && raw[j] - drift + extraLo < range_min) ||
         (extraHi > 0 && raw[j] + drift + extraHi > range_max) ||
-        (active && to >= raw[j] && Math.max(raw[j] + drift + extraHi, to) + margin > range_max) ||
-        (active && to <= raw[j] && Math.min(raw[j] - drift + extraLo, to) - margin < range_min)) {
+        (active && (to >= raw[j] || (extraLo < 0 && raw[j] - drift + extraLo <= to)) && Math.max(raw[j] + drift + extraHi, to) + margin > range_max) ||
+        (active && (to <= raw[j] || (extraHi > 0 && raw[j] + drift + extraHi >= to)) && Math.min(raw[j] - drift + extraLo, to) - margin < range_min)) {
       throw new Error(j + ": grouped movement corridor outside raw calibration.");
     }
     const fresh = .5*tick/scale, path = active ? Math.max(5*tick/scale,tick) : 0;
     const bActive = (active && options?.droop_active && typeof droopBandDeg === "function")
       ? droopBandDeg(j) * BENCH_DEG_RAD : 0;
-    const endNeg = Math.min(0, Math.sign(a[j] - b[j])) * bActive;
-    const endPos = Math.max(0, Math.sign(a[j] - b[j])) * bActive;
-    box[j] = [Math.min(a[j]-fresh+negRad,b[j]+endNeg)-path, Math.max(a[j]+fresh+posRad,b[j]+endPos)+path];
-    limitBox[j] = active && b[j] > a[j] ? [Math.min(a[j]-fresh+negRad,b[j]+endNeg), box[j][1]]
-      : active && b[j] < a[j] ? [box[j][0], Math.max(a[j]+fresh+posRad,b[j]+endPos)]
+    const endNeg = active ? -bActive : 0;
+    const endPos = active ? bActive : 0;
+    box[j] = active ? [Math.min(a[j]-fresh+negRad, b[j]+endNeg)-path, Math.max(a[j]+fresh+posRad, b[j]+endPos)+path]
+      : [a[j]-fresh+negRad, a[j]+fresh+posRad];
+    const startCanCrossUp = active && (posRad > 0 || bActive > 0) && b[j] > a[j] && (a[j] + fresh + posRad >= b[j]);
+    const startCanCrossDown = active && (negRad < 0 || bActive > 0) && b[j] < a[j] && (a[j] - fresh + negRad <= b[j]);
+    limitBox[j] = active && b[j] > a[j] && !startCanCrossUp ? [Math.min(a[j]-fresh+negRad, b[j]+endNeg), box[j][1]]
+      : active && b[j] < a[j] && !startCanCrossDown ? [box[j][0], Math.max(a[j]+fresh+posRad, b[j]+endPos)]
       : box[j];
   }
   if (budget <= 0) throw new Error("Unproved simultaneous bench step within the box subdivision budget.");
