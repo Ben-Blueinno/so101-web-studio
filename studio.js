@@ -1542,7 +1542,7 @@ for (const [id, stage] of taskStages) {
   if (id === "lekiwi") {
     if (STUDIO_RELEASE.modes.includes("lekiwi")) {
       delete stage.dataset.requires;
-      stage.querySelector(".stage-status").textContent = "Development preview";
+      stage.querySelector(".stage-status").textContent = STUDIO_RELEASE.channel === "dev" ? "Development preview" : "Available now";
     } else {
       stage.dataset.requires = "LeKiwi mode is being tested on the dev branch. It is Coming soon on the main site.";
       stage.querySelector(".stage-status").textContent = "Coming soon";
