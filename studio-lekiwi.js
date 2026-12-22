@@ -23,6 +23,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   let pollInFlight = false;
   let stopInFlight = false;
   let stopLatched = false;
+  let lastShownBaseAlertKey = "";
   let simState = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
   let simVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
   const keys = new Set();
@@ -485,6 +486,18 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     simVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
     drawSim();
   };
+  function surfaceBaseAlert(base) {
+    const alert = base?.alert;
+    if (!alert?.message) {
+      lastShownBaseAlertKey = "";
+      return;
+    }
+    const key = `${alert.at ?? ""}:${alert.code ?? ""}:${alert.message}`;
+    if (key === lastShownBaseAlertKey) return;
+    lastShownBaseAlertKey = key;
+    statusLine.textContent = "Base alert · " + alert.message;
+    showStudioError?.("LeKiwi base · " + alert.message);
+  }
   function sendStop(reason) {
     if (stopInFlight) return Promise.resolve();
     stopInFlight = true;
@@ -492,6 +505,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
       driveActive = false;
       lastUsbZeroSent = true;
       if (r?.base) baseStatus = r.base;
+      surfaceBaseAlert(r?.base);
       renderUsbState();
     }).catch(err => {
       lastUsbZeroSent = false;
@@ -520,6 +534,10 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     sendStop("switch_to_sim");
   };
   targetUsbBtn.onclick = () => {
+    keys.clear();
+    padState.x = padState.y = padState.theta = 0;
+    stopLatched = true;
+    simVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
     driveTarget = "usb";
     targetSimBtn.setAttribute("aria-pressed", "false");
     targetUsbBtn.setAttribute("aria-pressed", "true");
@@ -767,6 +785,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
           baseStatus = r.base;
           driveActive = Boolean(r.base.driving);
         }
+        surfaceBaseAlert(r?.base);
         renderUsbState();
       }).catch(() => {}).finally(() => {
         pollInFlight = false;
@@ -821,7 +840,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     getValidation: () => validation,
     getArmHealthProfile: () => leKiwiArmHealthProfile(savedBuild),
     isBaseConnected: () => Boolean(baseStatus?.connected),
-    setBaseStatus(next) { baseStatus = next ?? null; renderUsbState(); },
+    setBaseStatus(next) { baseStatus = next ?? null; surfaceBaseAlert(baseStatus); renderUsbState(); },
     sync() {
       const shouldShow = activeMode === "lekiwi" && !get("setup").hidden;
       setVisible(shouldShow);

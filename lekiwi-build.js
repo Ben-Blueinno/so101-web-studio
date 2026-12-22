@@ -184,7 +184,10 @@ function normalizeLeKiwiBuild(input) {
       hot_c: normalizeLeKiwiNumber(srcChassis.hot_c, base.chassis.hot_c),
       wheel_ids: Object.fromEntries(LEKIWI_WHEEL_ORDER.map(w => {
         const raw = srcChassis.wheel_ids?.[w];
-        return [w, raw === null || (typeof raw === "string" && raw.trim() === "") ? NaN : normalizeLeKiwiNumber(raw, base.chassis.wheel_ids[w])];
+        if (raw === undefined) return [w, base.chassis.wheel_ids[w]];
+        if (typeof raw === "number") return [w, raw];
+        if (typeof raw === "string" && raw.trim() !== "") return [w, Number(raw)];
+        return [w, NaN];
       })),
       wheel_directions: Object.fromEntries(LEKIWI_WHEEL_ORDER.map(w => [
         w, normalizeLeKiwiNumber(srcChassis.wheel_directions?.[w], base.chassis.wheel_directions[w]),

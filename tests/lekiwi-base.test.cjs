@@ -466,3 +466,372 @@ test("audit regressions: relock failure alert + drive block, H1 status+overvolta
     assert.equal(testArmBus.closed, true);
   }
 });
+
+test("M5 runtime overvoltage latches voltageUnsafe/tuningUnsafe and config-apply preserves tuningUnsafe", async () => {
+  const regs = Object.fromEntries(joints.map(j => {
+    const m = fixture.motors[j];
+    return [j, {p: m.p, d: m.d, i: m.i, power_on_cap: m.power_on_cap, active_cap: m.active_cap, lock: 1, torque: 0, goal: home[j]}];
+  }));
+  const armBus = {
+    port: {id: "A-m5", getInfo: () => ({usbVendorId: 1}), connected: true},
+    failure: null,
+    feedback: {},
+    async calibration() { return structuredClone(fixture.calibration); },
+    async positions() {
+      const fb = {};
+      for (const j of joints) {
+        fb[j] = {sampled_at: 0, position_raw: home[j], status: 0, drive_pct: 5, current_mA: 80, voltage: 7.4, temperature: 28};
+      }
+      armBus.feedback = fb;
+      return {...home};
+    },
+    async read(id, reg) {
+      const j = joints[id - 1], r = regs[j];
+      if (reg === 21) return [r.p, r.d, r.i];
+      if (reg === 55) return [r.lock];
+      if (reg === 40) return [r.torque];
+      const n = reg === 42 ? r.goal : reg === 16 ? r.power_on_cap : r.active_cap;
+      return [n & 255, n >> 8];
+    },
+    async writeVerified(reg, values) {
+      for (const [j, v] of Object.entries(values)) {
+        if (reg === 16) regs[j].power_on_cap = v;
+        if (reg === 48) regs[j].active_cap = v;
+        if (reg === 21) regs[j].p = v;
+        if (reg === 22) regs[j].d = v;
+        if (reg === 23) regs[j].i = v;
+        if (reg === 55) regs[j].lock = v;
+      }
+    },
+    async write() {},
+    async close() {},
+  };
+  const ctx = vm.createContext({
+    atob, TextEncoder, crypto, structuredClone,
+    performance: {now: () => 0},
+    Date: {now: () => 1000},
+    setTimeout: () => ({}),
+    clearTimeout() {},
+    localStorage: {getItem: () => null, setItem() {}},
+    navigator: {
+      locks: {request: async (_k, commit) => commit()},
+      serial: {requestPort: async () => armBus.port},
+    },
+    armBus,
+  });
+  require("./bench-usb-harness.cjs").loadBench(ctx);
+  vm.runInContext(fs.readFileSync(path.join(root, "so101-viewer.js"), "utf8"), ctx);
+  for (const file of ["pages-serial", "motor-health", "lekiwi-build", "lekiwi-base", "arm-config", "arm-verification", "midpoint-reference", "open-pose", "pages-arm"]) {
+    vm.runInContext(fs.readFileSync(path.join(root, file + ".js"), "utf8"), ctx);
+  }
+  vm.runInContext(`
+    const OrigFollower = BrowserFollower;
+    globalThis.capturedFollowers = [];
+    BrowserFollower = class extends OrigFollower {
+      constructor(...args) { super(...args); globalThis.capturedFollowers.push(this); }
+    };
+    ServoSerial.open = async () => armBus;
+    this.api = hostedArm;
+    this.readArmConfig = readArmConfig;
+  `, ctx);
+
+  // Median > 8.7V (8.4 + 0.3) latches voltageUnsafe and tuningUnsafe
+  await ctx.api.connectUSB("A", "lekiwi");
+  const armMedian = ctx.capturedFollowers.at(-1);
+  armMedian.bus.feedback.shoulder_lift.voltage = 8.8;
+  for (let i = 0; i < 5; i++) armMedian.pushTelemetrySamples(["shoulder_lift"]);
+  const medBreaches = armMedian.evaluateWatchProtection([]);
+  assert.ok(medBreaches.some(b => /median 8\.80V exceeded 8\.4V/i.test(b.reason)));
+  assert.equal(armMedian.voltageUnsafe, true);
+  assert.equal(armMedian.tuningUnsafe, true);
+
+  // Single-packet spike > 9.2V (8.4 + 0.8) latches voltageUnsafe and tuningUnsafe even with healthy median
+  armMedian.voltageUnsafe = false;
+  armMedian.tuningUnsafe = false;
+  armMedian.bus.feedback.elbow_flex.voltage = 9.3;
+  const spikeBreaches = armMedian.evaluateWatchProtection([]);
+  assert.ok(spikeBreaches.some(b => /spiked to 9\.30V/i.test(b.reason)));
+  assert.equal(armMedian.voltageUnsafe, true);
+  assert.equal(armMedian.tuningUnsafe, true);
+
+  // config-apply succeeds on the bus but MUST keep tuningUnsafe=true while voltageUnsafe=true
+  const cfg = await ctx.readArmConfig(armBus);
+  cfg.motors.shoulder_lift.p = 32;
+  const applied = await ctx.api.request("config-apply", {label: "A", confirmed: true, configuration: cfg});
+  assert.equal(applied.configuration.motors.shoulder_lift.p, 32);
+  assert.equal(armMedian.voltageUnsafe, true);
+  assert.equal(armMedian.tuningUnsafe, true);
+});
+
+test("pollTelemetry with status!=0 and NaN voltage latches voltage_unsafe, and watchdog_ms edits are rejected while driving", async () => {
+  const {ctx} = loadBaseContext();
+  const build = ctx.defaultLeKiwiBuild();
+  const nanBus = makeFakeBaseBus([7, 8, 9], {voltage: 12.0, mode: 1, torque: 0, lock: 1});
+  const origRead = nanBus.read.bind(nanBus);
+  nanBus.read = async (id, reg, count) => {
+    const bytes = await origRead(id, reg, count);
+    if (reg === 56 && count === 15 && id === 7 && nanBus.injectNaN) {
+      bytes[6] = 255; // raw byte -> 25.5, override decode below via monkeypatched helper? Use NaN via read returning undefined
+      return {
+        ...bytes,
+        length: 15,
+        [2]: bytes[2], [3]: bytes[3], [6]: undefined, [7]: bytes[7], [9]: 1,
+      };
+    }
+    return bytes;
+  };
+  const nanBase = new ctx.BrowserBase(nanBus, build);
+  await nanBase.inspect();
+  nanBus.injectNaN = true;
+  const snap = await nanBase.pollTelemetry();
+  assert.equal(snap.voltage_unsafe, true);
+  assert.equal(snap.alert.code, "BASE_FAULT_STOP");
+  assert.equal(snap.wheels.left.status, 1);
+
+  // watchdog_ms edit rejected while lekiwiBase.driving === true
+  const baseBus = makeFakeBaseBus([7, 8, 9], {voltage: 12.0, mode: 1, torque: 0, lock: 1});
+  const portB = {id: "B-wd", getInfo: () => ({usbVendorId: 2}), connected: true};
+  const armCtx = vm.createContext({
+    atob, TextEncoder, crypto, structuredClone,
+    performance: {now: () => 0},
+    Date: {now: () => 1000},
+    setTimeout: () => ({}),
+    clearTimeout() {},
+    localStorage: {getItem: () => null, setItem() {}},
+    navigator: {
+      locks: {request: async (_k, commit) => commit()},
+      serial: {requestPort: async () => portB},
+    },
+    baseBus,
+  });
+  require("./bench-usb-harness.cjs").loadBench(armCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "so101-viewer.js"), "utf8"), armCtx);
+  for (const file of ["pages-serial", "motor-health", "lekiwi-build", "lekiwi-base", "arm-config", "arm-verification", "midpoint-reference", "open-pose", "pages-arm"]) {
+    vm.runInContext(fs.readFileSync(path.join(root, file + ".js"), "utf8"), armCtx);
+  }
+  vm.runInContext("ServoSerial.open = async () => baseBus; this.api = hostedArm;", armCtx);
+  await armCtx.api.request("lekiwi-base-connect");
+  await armCtx.api.request("lekiwi-base-drive", {x_mps: 0.2, y_mps: 0, theta_degps: 0});
+  const wdEdit = armCtx.defaultLeKiwiBuild();
+  wdEdit.connection.watchdog_ms = 800;
+  await assert.rejects(
+    armCtx.api.request("lekiwi-build-save", {build: wdEdit}),
+    /watchdog timeout/i,
+  );
+});
+
+test("studio-lekiwi mock-DOM walkthrough: conflict banner, savedBuild isolation, mixed preset, stopLatched on USB switch, deduped alerts, and WASD sim", async () => {
+  const flush = async () => { for (let i = 0; i < 10; i++) await Promise.resolve(); };
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.id = "";
+      this.className = "";
+      this.hidden = false;
+      this.disabled = false;
+      this.value = "";
+      this._text = null;
+      this.children = [];
+      this.options = [];
+      this.attributes = {};
+      this.dataset = {};
+      this.listeners = new Map();
+    }
+    get textContent() {
+      if (this._text !== null) return this._text;
+      return this.children.map(c => (typeof c === "string" ? c : c.textContent)).join("");
+    }
+    set textContent(v) {
+      this._text = String(v ?? "");
+      this.children = [];
+    }
+    setAttribute(k, v) {
+      const s = String(v);
+      this.attributes[k] = s;
+      if (k === "id") this.id = s;
+    }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    append(...nodes) {
+      this._text = null;
+      for (const n of nodes) this.children.push(n);
+    }
+    replaceChildren(...nodes) {
+      this._text = null;
+      this.children = [...nodes];
+    }
+    add(opt) {
+      this.options.push(opt);
+      this.children.push(opt);
+      if (this.options.length === 1 && !this.value) this.value = opt.value;
+    }
+    addEventListener(type, fn) {
+      if (!this.listeners.has(type)) this.listeners.set(type, []);
+      this.listeners.get(type).push(fn);
+    }
+    dispatch(type, event = {}) {
+      for (const fn of this.listeners.get(type) ?? []) fn({target: this, preventDefault() {}, ...event});
+      if (typeof this["on" + type] === "function") this["on" + type]({target: this, preventDefault() {}, ...event});
+    }
+    click() { this.onclick?.({target: this, preventDefault() {}}); }
+    closest() { return null; }
+    querySelectorAll(selector) {
+      const tags = new Set(selector.split(",").map(s => s.trim().toUpperCase()));
+      const out = [];
+      const walk = node => {
+        if (!node || typeof node === "string") return;
+        if (tags.has(node.tagName)) out.push(node);
+        for (const ch of node.children ?? []) walk(ch);
+      };
+      for (const ch of this.children) walk(ch);
+      return out;
+    }
+  }
+  const byId = new Map();
+  const findById = (node, id) => {
+    if (!node || typeof node === "string") return null;
+    if (node.id === id) return node;
+    for (const ch of node.children ?? []) {
+      const found = findById(ch, id);
+      if (found) return found;
+    }
+    return null;
+  };
+  const rootEl = new FakeElement("section");
+  rootEl.id = "lekiwi-workspace";
+  rootEl.hidden = true;
+  const setupEl = new FakeElement("section");
+  setupEl.id = "setup";
+  setupEl.hidden = false;
+  byId.set("lekiwi-workspace", rootEl);
+  byId.set("setup", setupEl);
+  const queryId = id => byId.get(id) ?? findById(rootEl, id);
+
+  const windowListeners = new Map();
+  const docListeners = new Map();
+  let rafCb = null;
+  let gamepads = [];
+  let lastViewerBase = null;
+  const apiCalls = [];
+  const studioErrors = [];
+  let nextPollBase = {connected: true, driving: false, shared_bus: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {}};
+  let nextStopBase = {connected: true, driving: false, shared_bus: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {}};
+
+  const uiCtx = vm.createContext({
+    JOINTS: Object.fromEntries(joints.map(j => [j, j])),
+    activeMode: "lekiwi",
+    SO101_MODEL: {},
+    Option: function(text, value) { const o = new FakeElement("option"); o.textContent = text; o.value = value; return o; },
+    document: {
+      hidden: false,
+      createElement: tag => new FakeElement(tag),
+      addEventListener: (t, fn) => docListeners.set(t, fn),
+    },
+    window: {
+      addEventListener: (t, fn) => {
+        if (!windowListeners.has(t)) windowListeners.set(t, []);
+        windowListeners.get(t).push(fn);
+      },
+    },
+    navigator: {getGamepads: () => gamepads},
+    requestAnimationFrame: cb => { rafCb = cb; return 1; },
+    cancelAnimationFrame: () => { rafCb = null; },
+    createViewer: () => ({scene() {}, base(state) { lastViewerBase = state; }}),
+    downloadArmJSON() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-build.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-base.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-lekiwi.js"), "utf8"), uiCtx);
+
+  const initialBuild = uiCtx.defaultLeKiwiBuild();
+  const api = async (action, data) => {
+    apiCalls.push({action, data});
+    if (action === "lekiwi-build-get") return {build: JSON.parse(JSON.stringify(initialBuild))};
+    if (action === "lekiwi-base-status") return {base: null};
+    if (action === "lekiwi-base-poll") return {base: JSON.parse(JSON.stringify(nextPollBase))};
+    if (action === "lekiwi-base-stop") return {base: JSON.parse(JSON.stringify(nextStopBase))};
+    return {};
+  };
+  const ui = uiCtx.createStudioLeKiwiUI({
+    api,
+    get: queryId,
+    confirmAction: async () => true,
+    showStudioError: msg => studioErrors.push(msg),
+  });
+  await flush();
+  ui.sync();
+
+  // 1. Mixed 1:345 + 1:191 button populates per-joint overrides in draft, keeping savedBuild isolated
+  queryId("lekiwi-mixed-arm-btn").click();
+  assert.equal(ui.getDraftBuild().arm.joint_overrides.shoulder_lift.gear_ratio, "1:345");
+  assert.equal(ui.getDraftBuild().arm.joint_overrides.wrist_flex.gear_ratio, "1:191");
+  assert.deepEqual(Object.keys(ui.getBuild().arm.joint_overrides), []);
+  assert.equal(ui.getArmHealthProfile().maxVoltage, 8.4);
+
+  // 2. single_usb mixed-voltage conflict banner renders error & disables Connect base USB, without mutating savedBuild
+  const topo = queryId("lekiwi-topology");
+  topo.value = "single_usb";
+  topo.dispatch("change");
+  assert.equal(ui.getValidation().valid, false);
+  assert.ok(ui.getValidation().errors.some(e => e.code === "VOLTAGE_RAIL_MISMATCH"));
+  assert.match(queryId("lekiwi-validation").textContent, /Error · .*cannot mix/i);
+  assert.equal(queryId("lekiwi-base-connect").disabled, true);
+  assert.equal(ui.getBuild().connection.topology, "dual_usb");
+  // Restore dual_usb
+  topo.value = "dual_usb";
+  topo.dispatch("change");
+  assert.equal(queryId("lekiwi-base-connect").disabled, false);
+
+  // 3. WASD offline simulation updates readout and 3D viewer base pose
+  const keydown = windowListeners.get("keydown");
+  const keyup = windowListeners.get("keyup");
+  for (const fn of keydown) fn({code: "KeyW", target: rootEl, preventDefault() {}});
+  rafCb(10);
+  rafCb(110);
+  assert.ok(lastViewerBase.x > 0, `expected sim x > 0, got ${lastViewerBase.x}`);
+  assert.ok(lastViewerBase.wheelAngles[0] !== 0 || lastViewerBase.wheelAngles[2] !== 0);
+  assert.match(queryId("lekiwi-readout").textContent, /x 0\.23 m\/s/);
+  for (const fn of keyup) fn({code: "KeyW"});
+
+  // 4. Switching to Hardware USB latches stopLatched so deflected gamepad cannot send lekiwi-base-drive until neutral
+  ui.setBaseStatus({connected: true, driving: false, shared_bus: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {}});
+  gamepads = [{connected: true, id: "PS2", axes: [0, -1, 0], buttons: []}];
+  queryId("lekiwi-target-usb").click();
+  rafCb(200);
+  await flush();
+  assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-drive").length, 0);
+  // Return stick to neutral -> clears stopLatched
+  gamepads = [{connected: true, id: "PS2", axes: [0, 0, 0], buttons: []}];
+  rafCb(350);
+  await flush();
+  // Now deflect again -> drive IS sent
+  gamepads = [{connected: true, id: "PS2", axes: [0, -1, 0], buttons: []}];
+  rafCb(500);
+  await flush();
+  assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-drive").length, 1);
+
+  // 5. Switch back to sim: sendStop surfaces BASE_STOP_FAILED alert, and background sim-mode poll deduplicates alerts
+  nextStopBase = {
+    connected: true, driving: false, shared_bus: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {},
+    alert: {code: "BASE_STOP_FAILED", message: "Stop write timed out", at: 10},
+  };
+  queryId("lekiwi-target-sim").click();
+  await flush();
+  assert.ok(studioErrors.includes("LeKiwi base · Stop write timed out"));
+  assert.match(queryId("lekiwi-status").textContent, /Stop write timed out/);
+
+  const errCountBeforePoll = studioErrors.length;
+  nextPollBase = {
+    connected: true, driving: false, shared_bus: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {},
+    alert: {code: "BASE_FAULT_STOP", message: "Wheel overtemp", at: 42},
+  };
+  rafCb(1200);
+  await flush();
+  assert.equal(studioErrors.length, errCountBeforePoll + 1);
+  assert.equal(studioErrors.at(-1), "LeKiwi base · Wheel overtemp");
+  assert.match(queryId("lekiwi-status").textContent, /Wheel overtemp/);
+
+  // Repeated poll with identical alert must not spam showStudioError
+  rafCb(2500);
+  await flush();
+  assert.equal(studioErrors.length, errCountBeforePoll + 1);
+});

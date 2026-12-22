@@ -96,6 +96,13 @@ test("single_usb hard-blocks mixed 7.4V/12V rails and ID collisions, allows matc
   const blankRes = ctx.validateLeKiwiBuild(blankId);
   assert.equal(blankRes.valid, false);
   assert.ok(blankRes.errors.some(e => e.code === "INVALID_WHEEL_ID"));
+
+  // Non-empty non-numeric wheel ID must also fail validation rather than reverting to default ID 7
+  const alphaId = ctx.defaultLeKiwiBuild();
+  alphaId.chassis.wheel_ids.left = "abc";
+  const alphaRes = ctx.validateLeKiwiBuild(alphaId);
+  assert.equal(alphaRes.valid, false);
+  assert.ok(alphaRes.errors.some(e => e.code === "INVALID_WHEEL_ID"));
 });
 
 test("custom per-joint overrides warn on fast gravity ratio and flow through motor-health & JSON round-trip", () => {
@@ -148,4 +155,19 @@ test("dual USB flags standalone wheel IDs 1/2/3 as warning without blocking", ()
   const res = ctx.validateLeKiwiBuild(b);
   assert.equal(res.valid, true);
   assert.ok(res.warnings.some(w => w.code === "STANDALONE_WHEEL_IDS"));
+});
+
+test("student LeKiwi JSON preset loads and validates dual-USB 7.4V arm + 12V omni base", () => {
+  const ctx = loadBuildAndHealth();
+  const presetPath = path.join(root, "presets", "student-lekiwi-7v4-arm-12v-base.json");
+  const raw = JSON.parse(fs.readFileSync(presetPath, "utf8"));
+  assert.equal(raw.schema, "lekiwi-build-v1");
+  const res = ctx.validateLeKiwiBuild(raw);
+  assert.equal(res.valid, true);
+  assert.equal(res.errors.length, 0);
+  assert.equal(res.build.connection.topology, "dual_usb");
+  assert.equal(res.build.arm.nominal_v, 7.4);
+  assert.equal(res.build.chassis.nominal_v, 12.0);
+  assert.equal(res.wiring.buses.length, 2);
+  assert.ok(res.warnings.some(w => w.code === "MIXED_VOLTAGE_DUAL_USB"));
 });
