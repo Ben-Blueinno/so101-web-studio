@@ -1,0 +1,539 @@
+"use strict";
+
+// Official LeKiwi 3-wheel omni kinematics, Feetech STS3215 sign-magnitude
+// velocity encoding, browser Gamepad/keyboard teleop mixer, and BrowserBase
+// hardware controller. Zero DOM dependency.
+
+const LEKIWI_WHEEL_ANGLES_RAD = Object.freeze([240, 0, 120].map(deg => (deg - 90) * Math.PI / 180));
+const LEKIWI_STEPS_PER_DEG = 4096 / 360;
+const LEKIWI_REG = Object.freeze({
+  model: 3,
+  mode: 33,
+  torque: 40,
+  goalVelocity: 46,
+  lock: 55,
+  position: 56,
+  presentVelocity: 58,
+});
+const LEKIWI_SPEED_TIERS = Object.freeze({
+  slow: 0.35,
+  medium: 0.65,
+  fast: 1.0,
+});
+
+function encodeStsSignMagnitude(value, signBit = 15) {
+  const maxMag = (1 << signBit) - 1;
+  const rounded = Number.isFinite(value) ? Math.round(value) : 0;
+  const mag = Math.min(maxMag, Math.abs(rounded));
+  if (mag === 0) return 0;
+  return rounded < 0 ? ((1 << signBit) | mag) : mag;
+}
+
+function decodeStsSignMagnitude(wordValue, signBit = 15) {
+  const mask = (1 << signBit) - 1;
+  const mag = wordValue & mask;
+  if (mag === 0) return 0;
+  return (wordValue & (1 << signBit)) ? -mag : mag;
+}
+
+function leKiwiWheelMatrix(baseRadiusM) {
+  return LEKIWI_WHEEL_ANGLES_RAD.map(a => [Math.cos(a), Math.sin(a), baseRadiusM]);
+}
+
+function invert3x3(m) {
+  const [a, b, c] = m[0], [d, e, f] = m[1], [g, h, i] = m[2];
+  const A = e * i - f * h, B = -(d * i - f * g), C = d * h - e * g;
+  const D = -(b * i - c * h), E = a * i - c * g, F = -(a * h - b * g);
+  const G = b * f - c * e, H = -(a * f - c * d), I = a * e - b * d;
+  const det = a * A + b * B + c * C;
+  if (!Number.isFinite(det) || Math.abs(det) < 1e-12) throw new Error("Degenerate omni-wheel geometry.");
+  return [
+    [A / det, D / det, G / det],
+    [B / det, E / det, H / det],
+    [C / det, F / det, I / det],
+  ];
+}
+
+function leKiwiChassisParams(chassis) {
+  const wheelRadiusM = (chassis?.wheel_radius_mm ?? 50) / 1000;
+  const baseRadiusM = (chassis?.base_radius_mm ?? 125) / 1000;
+  const maxRaw = chassis?.max_wheel_raw ?? 3000;
+  const dirs = {
+    left: chassis?.wheel_directions?.left === -1 ? -1 : 1,
+    back: chassis?.wheel_directions?.back === -1 ? -1 : 1,
+    right: chassis?.wheel_directions?.right === -1 ? -1 : 1,
+  };
+  return {wheelRadiusM, baseRadiusM, maxRaw, dirs};
+}
+
+function leKiwiBodyToWheelRaw(xMps, yMps, thetaDegps, chassis) {
+  const {wheelRadiusM, baseRadiusM, maxRaw, dirs} = leKiwiChassisParams(chassis);
+  const x = Number.isFinite(xMps) ? xMps : 0;
+  const y = Number.isFinite(yMps) ? yMps : 0;
+  const thetaRad = (Number.isFinite(thetaDegps) ? thetaDegps : 0) * (Math.PI / 180);
+  const m = leKiwiWheelMatrix(baseRadiusM);
+  let wheelDegps = m.map(([mx, my, mt]) => {
+    const linear = mx * x + my * y + mt * thetaRad;
+    return (linear / wheelRadiusM) * (180 / Math.PI);
+  });
+  const maxComputed = Math.max(...wheelDegps.map(d => Math.abs(d) * LEKIWI_STEPS_PER_DEG));
+  if (maxComputed > maxRaw && maxComputed > 0) {
+    const scale = maxRaw / maxComputed;
+    wheelDegps = wheelDegps.map(d => d * scale);
+  }
+  const toRaw = (degps, dir) => {
+    const signed = Math.round(degps * LEKIWI_STEPS_PER_DEG) * dir;
+    return Math.max(-32767, Math.min(32767, signed === 0 ? 0 : signed));
+  };
+  return {
+    left: toRaw(wheelDegps[0], dirs.left),
+    back: toRaw(wheelDegps[1], dirs.back),
+    right: toRaw(wheelDegps[2], dirs.right),
+  };
+}
+
+function leKiwiWheelRawToBody(wheelRaw, chassis) {
+  const {wheelRadiusM, baseRadiusM, dirs} = leKiwiChassisParams(chassis);
+  const keys = ["left", "back", "right"];
+  const wheelLinear = keys.map(k => {
+    const raw = (Number.isFinite(wheelRaw?.[k]) ? wheelRaw[k] : 0) * dirs[k];
+    const degps = raw / LEKIWI_STEPS_PER_DEG;
+    return (degps * Math.PI / 180) * wheelRadiusM;
+  });
+  const inv = invert3x3(leKiwiWheelMatrix(baseRadiusM));
+  const x = inv[0][0] * wheelLinear[0] + inv[0][1] * wheelLinear[1] + inv[0][2] * wheelLinear[2];
+  const y = inv[1][0] * wheelLinear[0] + inv[1][1] * wheelLinear[1] + inv[1][2] * wheelLinear[2];
+  const thetaRad = inv[2][0] * wheelLinear[0] + inv[2][1] * wheelLinear[1] + inv[2][2] * wheelLinear[2];
+  return {
+    x_mps: x,
+    y_mps: y,
+    theta_degps: thetaRad * (180 / Math.PI),
+  };
+}
+
+function applyDeadzone(value, deadzone) {
+  if (!Number.isFinite(value)) return 0;
+  const dz = Math.max(0, Math.min(0.45, Number.isFinite(deadzone) ? deadzone : 0.15));
+  const abs = Math.abs(value);
+  if (abs <= dz) return 0;
+  const scaled = (abs - dz) / (1 - dz);
+  return Math.sign(value) * Math.min(1, scaled);
+}
+
+function createLeKiwiTeleopMixer(buildGetter) {
+  let hadGamepad = false;
+  return {
+    compute({keys = new Set(), gamepad = null, speedTier = "medium", pad = null} = {}) {
+      const build = typeof buildGetter === "function" ? buildGetter() : buildGetter;
+      const chassis = build?.chassis ?? {};
+      const conn = build?.connection ?? {};
+      const scale = Object.hasOwn(LEKIWI_SPEED_TIERS, speedTier) ? LEKIWI_SPEED_TIERS[speedTier] : LEKIWI_SPEED_TIERS.medium;
+      const maxLin = (chassis.max_linear_mps ?? 0.35) * scale;
+      const maxAng = (chassis.max_angular_degps ?? 90) * scale;
+      const allowGamepad = conn.controller !== "keyboard_only";
+
+      const isConnected = Boolean(allowGamepad && gamepad && gamepad.connected !== false && Array.isArray(gamepad.axes));
+      const disconnected = hadGamepad && !isConnected && allowGamepad;
+      hadGamepad = isConnected;
+      if (disconnected) {
+        return {
+          x_mps: 0, y_mps: 0, theta_degps: 0,
+          source: "gamepad_disconnected",
+          active: false, stopRequested: true, disconnected: true,
+          axes: {lx: 0, ly: 0, rx: 0},
+        };
+      }
+
+      if (keys.has("Escape") || keys.has("Space")) {
+        return {
+          x_mps: 0, y_mps: 0, theta_degps: 0,
+          source: "keyboard_stop", active: false, stopRequested: true, disconnected: false,
+          axes: {lx: 0, ly: 0, rx: 0},
+        };
+      }
+
+      let gx = 0, gy = 0, gt = 0, gpStop = false;
+      if (isConnected) {
+        const dz = conn.deadzone ?? 0.15;
+        // Standard mapping / common PS2-to-USB adapters:
+        // Left stick Y (axis 1, up = -1) -> forward (+x)
+        // Left stick X (axis 0, left = -1) -> strafe left (+y)
+        // Right stick X (axis 2, left = -1) -> rotate CCW (+theta)
+        const rawLx = gamepad.axes[0] ?? 0;
+        const rawLy = gamepad.axes[1] ?? 0;
+        const rawRx = gamepad.axes[2] ?? 0;
+        gx = -applyDeadzone(rawLy, dz);
+        gy = -applyDeadzone(rawLx, dz);
+        gt = -applyDeadzone(rawRx, dz);
+        // Stop button: B / Circle (button 1) or Start (button 9)
+        gpStop = Boolean(gamepad.buttons?.[1]?.pressed || gamepad.buttons?.[9]?.pressed);
+        if (gpStop) {
+          return {
+            x_mps: 0, y_mps: 0, theta_degps: 0,
+            source: "gamepad_stop", active: false, stopRequested: true, disconnected: false,
+            axes: {lx: -gy, ly: -gx, rx: -gt},
+          };
+        }
+      }
+
+      const kx = (keys.has("KeyW") || keys.has("ArrowUp") ? 1 : 0) - (keys.has("KeyS") || keys.has("ArrowDown") ? 1 : 0);
+      const ky = (keys.has("KeyA") || keys.has("ArrowLeft") ? 1 : 0) - (keys.has("KeyD") || keys.has("ArrowRight") ? 1 : 0);
+      const kt = (keys.has("KeyQ") ? 1 : 0) - (keys.has("KeyE") ? 1 : 0);
+
+      const px = Number.isFinite(pad?.x) ? pad.x : 0;
+      const py = Number.isFinite(pad?.y) ? pad.y : 0;
+      const pt = Number.isFinite(pad?.theta) ? pad.theta : 0;
+
+      let source = "idle", nx = 0, ny = 0, nt = 0;
+      if (px !== 0 || py !== 0 || pt !== 0) {
+        source = "pad"; nx = px; ny = py; nt = pt;
+      } else if (kx !== 0 || ky !== 0 || kt !== 0) {
+        source = "keyboard"; nx = kx; ny = ky; nt = kt;
+      } else if (gx !== 0 || gy !== 0 || gt !== 0) {
+        source = "gamepad"; nx = gx; ny = gy; nt = gt;
+      }
+
+      const linMag = Math.hypot(nx, ny);
+      if (linMag > 1) { nx /= linMag; ny /= linMag; }
+      nt = Math.max(-1, Math.min(1, nt));
+
+      const x_mps = nx * maxLin;
+      const y_mps = ny * maxLin;
+      const theta_degps = nt * maxAng;
+      return {
+        x_mps, y_mps, theta_degps,
+        source,
+        active: x_mps !== 0 || y_mps !== 0 || theta_degps !== 0,
+        stopRequested: false,
+        disconnected: false,
+        axes: {lx: -gy, ly: -gx, rx: -gt},
+      };
+    },
+  };
+}
+
+class BrowserBase {
+  constructor(bus, build, {sharedBus = false, canDrive = () => true, onStop} = {}) {
+    this.bus = bus;
+    this.build = JSON.parse(JSON.stringify(build));
+    this.sharedBus = Boolean(sharedBus);
+    this.canDrive = canDrive;
+    this.onStop = onStop;
+    this.connected = true;
+    this.driving = false;
+    this.torqueEnabled = false;
+    this.anyTorqueEnabled = false;
+    this.eepromUnsafe = false;
+    this.needsVelocityMode = true;
+    this.voltageUnsafe = false;
+    this.voltageWarning = "";
+    this.alert = null;
+    this.lastStopReason = "";
+    this.commanded = {x_mps: 0, y_mps: 0, theta_degps: 0};
+    this.bodyVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
+    this.wheels = {};
+    this.watchdogTimer = null;
+  }
+
+  wheelEntries() {
+    return ["left", "back", "right"].map(name => [name, this.build.chassis.wheel_ids[name]]);
+  }
+
+  async readWheelFeedback(id) {
+    if (typeof this.bus.readFeedbackById === "function") {
+      return this.bus.readFeedbackById(id);
+    }
+    const data = await this.bus.read(id, LEKIWI_REG.position, 15);
+    const pos = data[0] | (data[1] << 8);
+    const speedWord = data[2] | (data[3] << 8);
+    const load = data[4] | (data[5] << 8);
+    const curWord = data[13] | (data[14] << 8);
+    return {
+      sampled_at: performance.now(),
+      position_raw: pos,
+      speed_raw: speedWord,
+      velocity_raw: decodeStsSignMagnitude(speedWord, 15),
+      drive_pct: (load & 1023) / 10,
+      voltage: data[6] / 10,
+      temperature: data[7],
+      status: data[9],
+      moving: data[10],
+      current_mA: curWord * 6.5,
+    };
+  }
+
+  async writeById(reg, pairs, bytes, options = {}) {
+    if (typeof this.bus.writeById === "function") {
+      return this.bus.writeById(reg, pairs, bytes, options);
+    }
+    throw new Error("This serial adapter does not support ID-addressed writes.");
+  }
+
+  async writeVerifiedById(reg, pairs, bytes) {
+    if (typeof this.bus.writeVerifiedById === "function") {
+      return this.bus.writeVerifiedById(reg, pairs, bytes);
+    }
+    await this.writeById(reg, pairs, bytes);
+    for (const [id, expected] of pairs) {
+      const data = await this.bus.read(id, reg, bytes);
+      const actual = bytes === 1 ? data[0] : (data[0] | (data[1] << 8));
+      const mask = bytes === 1 ? 255 : 65535;
+      if (actual !== (expected & mask)) throw new Error(`Wheel servo ${id} did not verify register ${reg}.`);
+    }
+  }
+
+  clearWatchdog() {
+    if (this.watchdogTimer !== null) {
+      clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
+  armWatchdog() {
+    this.clearWatchdog();
+    const ms = this.build.connection?.watchdog_ms ?? 500;
+    this.watchdogTimer = setTimeout(() => {
+      this.watchdogTimer = null;
+      if (this.driving) {
+        this.stop("watchdog").catch(() => {});
+      }
+    }, ms);
+  }
+
+  evaluateRail(voltages) {
+    const ch = this.build.chassis;
+    if (!Array.isArray(voltages) || !voltages.length || !voltages.every(Number.isFinite)) {
+      this.voltageUnsafe = true;
+      this.voltageWarning = "Base supply voltage could not be read reliably. Check power and cabling.";
+      return;
+    }
+    const minV = Math.min(...voltages);
+    const maxV = Math.max(...voltages);
+    if (maxV > ch.max_v + 0.3) {
+      this.voltageUnsafe = true;
+      this.voltageWarning = `Base supply reads ${maxV.toFixed(1)} V, above the configured ${ch.max_v.toFixed(1)} V limit. Disconnect power immediately.`;
+      return;
+    }
+    if (minV < ch.idle_min_v) {
+      this.voltageUnsafe = true;
+      this.voltageWarning = `Base supply reads ${minV.toFixed(1)} V, below the configured ${ch.idle_min_v.toFixed(1)} V idle minimum. Check your ${ch.nominal_v.toFixed(1)} V power adapter.`;
+      return;
+    }
+    this.voltageUnsafe = false;
+    this.voltageWarning = "";
+  }
+
+  async inspect() {
+    const wheels = {};
+    const modes = [];
+    const torques = [];
+    const voltages = [];
+    for (const [name, id] of this.wheelEntries()) {
+      const modelBytes = await this.bus.read(id, LEKIWI_REG.model, 2);
+      const model = modelBytes[0] | (modelBytes[1] << 8);
+      if (model !== 777) throw new Error(`Wheel ${name} (ID ${id}) is not an STS3215 (model ${model}).`);
+      const lock = (await this.bus.read(id, LEKIWI_REG.lock, 1))[0];
+      if (lock !== 1) throw new Error(`Wheel ${name} (ID ${id}) EEPROM is unlocked. Power-cycle the base supply before reconnecting.`);
+      const mode = (await this.bus.read(id, LEKIWI_REG.mode, 1))[0];
+      const torque = (await this.bus.read(id, LEKIWI_REG.torque, 1))[0];
+      const fb = await this.readWheelFeedback(id);
+      modes.push(mode);
+      torques.push(torque);
+      voltages.push(fb.voltage);
+      wheels[name] = {id, mode, torque, ...fb};
+    }
+    this.wheels = wheels;
+    this.torqueEnabled = torques.every(t => t === 1);
+    this.anyTorqueEnabled = torques.some(t => t === 1);
+    this.needsVelocityMode = !modes.every(m => m === 1);
+    this.bodyVel = leKiwiWheelRawToBody(
+      Object.fromEntries(Object.entries(wheels).map(([k, v]) => [k, v.velocity_raw ?? 0])),
+      this.build.chassis,
+    );
+    this.evaluateRail(voltages);
+    if (this.voltageUnsafe) this.alert = {code: "BASE_VOLTAGE_UNSAFE", message: this.voltageWarning, at: Date.now()};
+    return this.snapshot();
+  }
+
+  async configureVelocityMode({confirmed = false} = {}) {
+    if (!confirmed) throw new Error("Confirm switching all three wheel servos to velocity mode (Operating Mode 1) first.");
+    if (!this.connected) throw new Error("Base is disconnected.");
+    if (this.eepromUnsafe) throw new Error("EEPROM relock failed earlier; power-cycle the base supply before reconnecting.");
+    if (this.voltageUnsafe) throw new Error(this.voltageWarning || "Base supply voltage does not match the build spec.");
+    if (this.driving) await this.stop("configure_mode");
+
+    const entries = this.wheelEntries();
+    for (const [name, id] of entries) {
+      const torque = (await this.bus.read(id, LEKIWI_REG.torque, 1))[0];
+      if (torque !== 0) throw new Error(`Wheel ${name} (ID ${id}) torque must be off before changing Operating Mode.`);
+    }
+    let unlocked = false, primaryErr = null;
+    try {
+      unlocked = true;
+      await this.writeVerifiedById(LEKIWI_REG.lock, entries.map(([, id]) => [id, 0]), 1);
+      await this.writeVerifiedById(LEKIWI_REG.mode, entries.map(([, id]) => [id, 1]), 1);
+    } catch (err) {
+      primaryErr = err;
+    } finally {
+      if (unlocked) {
+        try {
+          await this.writeVerifiedById(LEKIWI_REG.lock, entries.map(([, id]) => [id, 1]), 1);
+        } catch (relockErr) {
+          this.eepromUnsafe = true;
+          const msg = "EEPROM relock failed; power-cycle the base supply before enabling wheel torque.";
+          this.alert = {code: "BASE_EEPROM_RELOCK_FAILED", message: msg, at: Date.now()};
+          throw new Error(primaryErr ? `${primaryErr.message} ${msg}` : `${relockErr.message} ${msg}`, {cause: primaryErr ?? relockErr});
+        }
+      }
+    }
+    if (primaryErr) throw primaryErr;
+    return this.inspect();
+  }
+
+  async drive({x_mps = 0, y_mps = 0, theta_degps = 0} = {}, {isStale} = {}) {
+    const staleAbort = async (sendZero) => {
+      this.clearWatchdog();
+      this.driving = false;
+      this.commanded = {x_mps: 0, y_mps: 0, theta_degps: 0};
+      if (sendZero) {
+        const zeroPairs = this.wheelEntries().map(([, id]) => [id, 0]);
+        await this.writeById(LEKIWI_REG.goalVelocity, zeroPairs, 2, {urgent: true, kind: "base_stop"}).catch(() => {});
+      }
+      return {wheel_raw: {left: 0, back: 0, right: 0}, commanded: {...this.commanded}, driving: false, stale: true};
+    };
+    if (isStale?.()) return staleAbort(false);
+    if (!this.connected) throw new Error("Base is disconnected.");
+    if (this.eepromUnsafe) throw new Error("EEPROM relock failed earlier; power-cycle the base supply before driving.");
+    if (this.voltageUnsafe) throw new Error(this.voltageWarning || "Base voltage safety check failed.");
+    if (this.needsVelocityMode) throw new Error("Wheel servos are not all in velocity mode (Operating Mode 1). Configure velocity mode first.");
+    if (!this.canDrive()) throw new Error("Stop arm movement before driving the LeKiwi base.");
+    const raw = leKiwiBodyToWheelRaw(x_mps, y_mps, theta_degps, this.build.chassis);
+    const nonZero = raw.left !== 0 || raw.back !== 0 || raw.right !== 0;
+    const entries = this.wheelEntries();
+    let enabledNow = false;
+    if (nonZero && !this.torqueEnabled) {
+      this.anyTorqueEnabled = true;
+      await this.writeVerifiedById(LEKIWI_REG.torque, entries.map(([, id]) => [id, 1]), 1);
+      this.torqueEnabled = true;
+      enabledNow = true;
+    }
+    if (isStale?.()) return staleAbort(enabledNow);
+    const pairs = entries.map(([name, id]) => [id, encodeStsSignMagnitude(raw[name], 15)]);
+    await this.writeById(LEKIWI_REG.goalVelocity, pairs, 2, {isStale, kind: "base_drive"});
+    if (isStale?.()) return staleAbort(nonZero);
+    this.commanded = {x_mps, y_mps, theta_degps};
+    this.driving = nonZero;
+    if (nonZero) this.armWatchdog();
+    else this.clearWatchdog();
+    return {wheel_raw: raw, commanded: {...this.commanded}, driving: this.driving};
+  }
+
+  async stop(reason = "stop") {
+    this.clearWatchdog();
+    this.commanded = {x_mps: 0, y_mps: 0, theta_degps: 0};
+    this.driving = false;
+    this.lastStopReason = reason;
+    if (!this.connected || this.bus?.failure) {
+      this.onStop?.(reason);
+      return this.snapshot();
+    }
+    const pairs = this.wheelEntries().map(([, id]) => [id, 0]);
+    let lastErr = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        await this.writeById(LEKIWI_REG.goalVelocity, pairs, 2, {urgent: true, kind: "base_stop"});
+        lastErr = null;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (this.bus?.failure) break;
+      }
+    }
+    this.onStop?.(reason);
+    if (lastErr) {
+      this.alert = {code: "BASE_STOP_FAILED", message: `Could not confirm base zero-velocity stop: ${lastErr.message}. Use the power cutoff if wheels continue turning.`, at: Date.now()};
+    }
+    return this.snapshot();
+  }
+
+  async releaseTorque() {
+    await this.stop("release_torque");
+    const entries = this.wheelEntries();
+    await this.writeVerifiedById(LEKIWI_REG.torque, entries.map(([, id]) => [id, 0]), 1);
+    this.torqueEnabled = false;
+    this.anyTorqueEnabled = false;
+    return this.snapshot();
+  }
+
+  async pollTelemetry() {
+    if (!this.connected) return this.snapshot();
+    const ch = this.build.chassis;
+    const wheels = {};
+    let faultMessage = "";
+    for (const [name, id] of this.wheelEntries()) {
+      const fb = await this.readWheelFeedback(id);
+      wheels[name] = {...(this.wheels[name] ?? {id, mode: 1, torque: this.torqueEnabled ? 1 : 0}), ...fb};
+      if (fb.status && !faultMessage) faultMessage = `Wheel ${name} (ID ${id}) reported status 0x${fb.status.toString(16)}.`;
+      if (!Number.isFinite(fb.voltage)) {
+        this.voltageUnsafe = true;
+        this.voltageWarning = `Wheel ${name} voltage reading is missing or invalid.`;
+        if (!faultMessage) faultMessage = this.voltageWarning;
+      } else if (fb.voltage > ch.max_v + 0.3) {
+        this.voltageUnsafe = true;
+        this.voltageWarning = `Base supply reads ${fb.voltage.toFixed(1)} V, above ${ch.max_v.toFixed(1)} V maximum.`;
+        if (!faultMessage) faultMessage = this.voltageWarning;
+      } else if (!this.driving && fb.voltage < ch.idle_min_v) {
+        this.voltageUnsafe = true;
+        this.voltageWarning = `Base supply reads ${fb.voltage.toFixed(1)} V while idle (below ${ch.idle_min_v.toFixed(1)} V).`;
+        if (!faultMessage) faultMessage = this.voltageWarning;
+      } else if (this.driving && fb.voltage < ch.load_min_v && !faultMessage) {
+        faultMessage = `Base supply sagged to ${fb.voltage.toFixed(1)} V under load (below ${ch.load_min_v.toFixed(1)} V).`;
+      }
+      if (fb.temperature >= ch.hot_c && !faultMessage) {
+        faultMessage = `Wheel ${name} reached ${fb.temperature}°C (limit ${ch.hot_c}°C).`;
+      }
+    }
+    this.wheels = wheels;
+    this.bodyVel = leKiwiWheelRawToBody(
+      Object.fromEntries(Object.entries(wheels).map(([k, v]) => [k, v.velocity_raw ?? 0])),
+      ch,
+    );
+    if (faultMessage) {
+      this.alert = {code: "BASE_FAULT_STOP", message: faultMessage, at: Date.now()};
+      if (this.driving) await this.stop("fault");
+    }
+    return this.snapshot();
+  }
+
+  async disconnect() {
+    if (!this.connected) return;
+    try { await this.stop("disconnect"); } catch { /* Best effort zero velocity before closing. */ }
+    if ((this.torqueEnabled || this.anyTorqueEnabled) && !this.bus?.failure) {
+      try { await this.writeVerifiedById(LEKIWI_REG.torque, this.wheelEntries().map(([, id]) => [id, 0]), 1); }
+      catch { /* Power-cycle/cutoff guidance handles failed release. */ }
+      this.torqueEnabled = false;
+      this.anyTorqueEnabled = false;
+    }
+    this.connected = false;
+    if (!this.sharedBus && this.bus && typeof this.bus.close === "function") {
+      await this.bus.close().catch(() => {});
+    }
+  }
+
+  snapshot() {
+    return JSON.parse(JSON.stringify({
+      connected: this.connected,
+      shared_bus: this.sharedBus,
+      driving: this.driving,
+      torque_enabled: this.torqueEnabled,
+      needs_velocity_mode: this.needsVelocityMode,
+      voltage_unsafe: this.voltageUnsafe,
+      voltage_warning: this.voltageWarning,
+      wheels: this.wheels,
+      body_vel: this.bodyVel,
+      commanded: this.commanded,
+      alert: this.alert,
+      last_stop_reason: this.lastStopReason,
+    }));
+  }
+}

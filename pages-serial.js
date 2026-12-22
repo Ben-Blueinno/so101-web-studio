@@ -5,7 +5,7 @@ const SERIAL_JOINTS = Object.keys(JOINTS);
 const SERVO_ID = Object.fromEntries(SERIAL_JOINTS.map((joint, index) => [joint, index + 1]));
 const TICK_DEGREES = 360 / 4095;
 const SERIAL_REG = Object.freeze({model: 3, limits: 9, maxLimit: 11, offset: 31, mode: 33,
-  torque: 40, goal: 42, lock: 55, position: 56});
+  torque: 40, goal: 42, goalVelocity: 46, lock: 55, position: 56, presentVelocity: 58});
 const SETTLE = Object.freeze({
   min_wait_ms: 350, banded_hold_ms: 500, creep_window_ms: 1500,
   creep_min_ticks: 2, release_wait_ms: 500, drive_rise_pct: 3.0,
@@ -53,8 +53,55 @@ class ServoSerial {
     this.reader = port.readable.getReader();
     this.writer = port.writable.getWriter();
     this.buffer = [];
+    this.normalQueue = [];
+    this.urgentQueue = [];
+    this.txRunning = false;
     this.readTask = this.listen();
     this.closed = false;
+  }
+
+  rejectQueued(error) {
+    for (const q of [this.urgentQueue, this.normalQueue]) {
+      while (q.length) q.shift().reject(error);
+    }
+  }
+
+  enqueue(fn, urgentOrOpts = false) {
+    if (this.failure) return Promise.reject(this.failure);
+    const opts = typeof urgentOrOpts === "boolean" ? {urgent: urgentOrOpts} : (urgentOrOpts ?? {});
+    const urgent = Boolean(opts.urgent);
+    const isStale = typeof opts.isStale === "function" ? opts.isStale : null;
+    const kind = opts.kind ?? null;
+    if (urgent && kind === "base_stop") {
+      const kept = [];
+      for (const item of this.normalQueue) {
+        if (item.kind === "base_drive") item.resolve(undefined);
+        else kept.push(item);
+      }
+      this.normalQueue = kept;
+    }
+    return new Promise((resolve, reject) => {
+      (urgent ? this.urgentQueue : this.normalQueue).push({fn, resolve, reject, isStale, kind});
+      this.drainQueue();
+    });
+  }
+
+  drainQueue() {
+    if (this.txRunning) return;
+    const item = this.urgentQueue.shift() ?? this.normalQueue.shift();
+    if (!item) return;
+    this.txRunning = true;
+    Promise.resolve()
+      .then(() => {
+        if (this.failure) throw this.failure;
+        if (item.isStale?.()) return undefined;
+        return item.fn();
+      })
+      .then(item.resolve, item.reject)
+      .finally(() => {
+        this.txRunning = false;
+        this.drainQueue();
+      });
   }
 
   async listen() {
@@ -70,6 +117,7 @@ class ServoSerial {
     } finally {
       this.failure ??= new Error("The USB serial port closed.");
       this.pending?.reject(this.failure);
+      this.rejectQueued(this.failure);
     }
   }
 
@@ -92,36 +140,89 @@ class ServoSerial {
     }
   }
 
-  async read(id, address, count) {
-    if (this.failure) throw this.failure;
-    if (this.pending) throw new Error("The serial bus is busy.");
-    const packet = servoPacket(id, 2, [address, count]);
-    let timer;
-    try {
-      return await new Promise((resolve, reject) => {
-        this.pending = {id, count, resolve, reject, echo: packet};
-        timer = setTimeout(() => {
-          this.failure = new Error(`Servo ${id} did not respond. Check arm power, cabling, and the selected USB port.`);
-          reject(this.failure);
-        }, 450);
-        this.writer.write(packet).catch(reject);
-      });
-    } finally {
-      clearTimeout(timer);
-      this.pending = undefined;
+  read(id, address, count) {
+    return this.enqueue(async () => {
+      if (this.failure) throw this.failure;
+      if (this.pending) throw new Error("The serial bus is busy.");
+      const packet = servoPacket(id, 2, [address, count]);
+      let timer;
+      try {
+        return await new Promise((resolve, reject) => {
+          this.pending = {id, count, resolve, reject, echo: packet};
+          timer = setTimeout(() => {
+            this.failure = new Error(`Servo ${id} did not respond. Check arm power, cabling, and the selected USB port.`);
+            reject(this.failure);
+          }, 450);
+          this.writer.write(packet).catch(reject);
+        });
+      } finally {
+        clearTimeout(timer);
+        this.pending = undefined;
+      }
+    }, false);
+  }
+
+  write(address, values, bytes, {urgent = false} = {}) {
+    return this.enqueue(async () => {
+      if (this.failure) throw this.failure;
+      const args = Object.entries(values).flatMap(([joint, value]) =>
+        bytes === 1 ? [SERVO_ID[joint], value] : [SERVO_ID[joint], value & 255, (value >> 8) & 255]);
+      await this.writer.write(servoPacket(254, 131, [address, bytes, ...args]));
+    }, urgent);
+  }
+
+  writeById(address, idValues, bytes, {urgent = false, isStale = null, kind = null} = {}) {
+    return this.enqueue(async () => {
+      if (this.failure) throw this.failure;
+      const entries = Array.isArray(idValues)
+        ? idValues
+        : Object.entries(idValues).map(([id, value]) => [Number(id), value]);
+      const args = entries.flatMap(([id, value]) =>
+        bytes === 1 ? [id, value & 255] : [id, value & 255, (value >> 8) & 255]);
+      await this.writer.write(servoPacket(254, 131, [address, bytes, ...args]));
+    }, {urgent, isStale, kind});
+  }
+
+  async writeVerifiedById(address, idValues, bytes) {
+    const entries = Array.isArray(idValues)
+      ? idValues
+      : Object.entries(idValues).map(([id, value]) => [Number(id), value]);
+    await this.writeById(address, entries, bytes);
+    await serialDelay(25);
+    for (const [id, expected] of entries) {
+      const data = await this.read(id, address, bytes);
+      const actual = bytes === 1 ? data[0] : word(data);
+      const mask = bytes === 1 ? 255 : 65535;
+      if (actual !== (expected & mask)) {
+        throw new Error(`Servo ${id} did not verify register ${address}.`);
+      }
     }
   }
 
-  async write(address, values, bytes) {
-    if (this.failure) throw this.failure;
-    const args = Object.entries(values).flatMap(([joint, value]) =>
-      bytes === 1 ? [SERVO_ID[joint], value] : [SERVO_ID[joint], value & 255, value >> 8]);
-    await this.writer.write(servoPacket(254, 131, [address, bytes, ...args]));
+  async readFeedbackById(id) {
+    const data = await this.read(id, SERIAL_REG.position, 15);
+    const position = word(data), speedWord = word(data, 2), load = word(data, 4);
+    return {
+      sampled_at: performance.now(),
+      position_raw: position,
+      speed_raw: speedWord,
+      velocity_raw: (speedWord & 32768) ? -(speedWord & 32767) : (speedWord & 32767),
+      drive_pct: (load & 1023) / 10,
+      drive_direction: load & 1024 ? -1 : 1,
+      voltage: data[6] / 10,
+      temperature: data[7],
+      status: data[9],
+      moving: data[10],
+      current_raw: word(data, 13),
+      current_mA: word(data, 13) * 6.5,
+    };
   }
 
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.failure ??= new Error("The USB serial port closed.");
+    this.rejectQueued(this.failure);
     await this.reader.cancel().catch(() => {});
     await this.readTask;
     this.reader.releaseLock();
@@ -418,8 +519,13 @@ class BrowserFollower {
     return null;
   }
 
+  healthConfig() {
+    const base = serialHealthConfig();
+    return this.healthProfile && typeof this.healthProfile === "object" ? {...base, ...this.healthProfile} : base;
+  }
+
   evaluateWatchProtection(armedJoints) {
-    const health = serialHealthConfig();
+    const health = this.healthConfig();
     const medians = this.telemetryMedians();
     const now = performance.now();
     const breaches = [];
@@ -427,6 +533,17 @@ class BrowserFollower {
       const med = medians[j];
       if (med.temp_count >= 5 && med.temp_med >= health.hotCelsius) {
         breaches.push({joint: j, reason: `${JOINTS[j]} temperature median ${med.temp_med.toFixed(0)}°C reached ${health.hotCelsius}°C.`});
+      }
+      if (med.voltage_count >= 5 && Number.isFinite(health.maxVoltage) && med.voltage_med > health.maxVoltage + 0.3) {
+        this.voltageUnsafe = true;
+        this.tuningUnsafe = true;
+        breaches.push({joint: j, reason: `${JOINTS[j]} supply median ${med.voltage_med.toFixed(2)}V exceeded ${health.maxVoltage.toFixed(1)}V maximum.`});
+      }
+      const latestVolt = this.bus.feedback?.[j]?.voltage;
+      if (Number.isFinite(health.maxVoltage) && Number.isFinite(latestVolt) && latestVolt > health.maxVoltage + 0.8) {
+        this.voltageUnsafe = true;
+        this.tuningUnsafe = true;
+        breaches.push({joint: j, reason: `${JOINTS[j]} supply spiked to ${latestVolt.toFixed(2)}V (above ${health.maxVoltage.toFixed(1)}V maximum).`});
       }
       if (med.voltage_count >= 5 && med.voltage_med < health.loadLowVoltage) {
         this.armedLowVoltageSince[j] ??= now;
@@ -1036,11 +1153,26 @@ class BrowserFollower {
         this.pushTelemetrySamples(SERIAL_JOINTS);
         this.recordDriveFeedback(this.activeJoints);
         const now = performance.now();
-        const health = serialHealthConfig();
+        const health = this.healthConfig();
         const medians = this.telemetryMedians();
         for (const j of SERIAL_JOINTS) {
           if (medians[j].temp_count >= 5 && medians[j].temp_med >= health.hotCelsius) {
             const reason = `${JOINTS[j]} temperature median ${medians[j].temp_med.toFixed(0)}°C reached ${health.hotCelsius}°C during movement.`;
+            if (this.hasArmedWatches()) protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: j, reason};
+            throw new Error(reason);
+          }
+          if (medians[j].voltage_count >= 5 && Number.isFinite(health.maxVoltage) && medians[j].voltage_med > health.maxVoltage + 0.3) {
+            this.voltageUnsafe = true;
+            this.tuningUnsafe = true;
+            const reason = `${JOINTS[j]} supply median ${medians[j].voltage_med.toFixed(2)}V exceeded ${health.maxVoltage.toFixed(1)}V maximum during movement.`;
+            if (this.hasArmedWatches()) protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: j, reason};
+            throw new Error(reason);
+          }
+          const latestVolt = this.bus.feedback?.[j]?.voltage;
+          if (Number.isFinite(health.maxVoltage) && Number.isFinite(latestVolt) && latestVolt > health.maxVoltage + 0.8) {
+            this.voltageUnsafe = true;
+            this.tuningUnsafe = true;
+            const reason = `${JOINTS[j]} supply spiked to ${latestVolt.toFixed(2)}V (above ${health.maxVoltage.toFixed(1)}V maximum) during movement.`;
             if (this.hasArmedWatches()) protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: j, reason};
             throw new Error(reason);
           }
@@ -1148,11 +1280,14 @@ class BrowserFollower {
           const driveCheck = med.drive_count >= 5 ? med.drive_med : feedback?.drive_pct;
           const voltCheck = med.voltage_count >= 5 ? med.voltage_med : feedback?.voltage;
           const tempCheck = med.temp_count >= 5 ? med.temp_med : feedback?.temperature;
+          const voltMin = this.healthProfile ? health.lowVoltage : 7;
+          const voltMax = this.healthProfile?.maxVoltage ?? 8;
+          const tempMax = this.healthProfile ? Math.min(50, health.hotCelsius - 5) : 50;
           const boundedSettling = !recovery && joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
             feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 &&
             feedback.status === 0 && driveCheck >= 0 && driveCheck <= 30 &&
             feedback.current_mA >= 0 && feedback.current_mA < 800 &&
-            voltCheck >= 7 && voltCheck <= 8 && tempCheck < 50;
+            voltCheck >= voltMin && voltCheck <= voltMax && tempCheck < tempMax;
           const waitingForSibling = anyOtherMakingProgress && isWithinStrictOrBand(axis) && error > tolerance &&
             now - axis.creepRefAt >= SETTLE.creep_window_ms && !axis.bandedDriveRising;
           const waitingForBand = allWithinStrictOrBand && !arrived && !recovery && Boolean(droopBands?.[joint]) &&
@@ -1160,7 +1295,7 @@ class BrowserFollower {
           if ((now - axis.lastProgress >= 3000 && !boundedSettling && !waitingForSibling && !waitingForBand) || now - start >= timeout) {
             if (recovery && !progressing) throw new Error(joint + ": recovery made no measured separating progress.");
             const hint = typeof explainMotionStop === "function" ? explainMotionStop({joint, errorUnits: error * axis.scale,
-              summary: this.motionSummary[joint], motor: this.motorConfig?.motors?.[joint]}) : "";
+              summary: this.motionSummary[joint], motor: this.motorConfig?.motors?.[joint], profile: this.healthProfile}) : "";
             throw new Error(`${JOINTS[joint]} did not reach the target.${hint ? " " + hint : ""} Review the live pose before trying again.`);
           }
         }
