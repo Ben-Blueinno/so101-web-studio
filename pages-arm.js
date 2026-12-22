@@ -2,7 +2,7 @@
 
 const STUDIO_RELEASE = Object.freeze({
   channel: "dev",
-  modes: Object.freeze(["single", "dual"]),
+  modes: Object.freeze(["single", "dual", "lekiwi"]),
 });
 
 const hostedArm = (() => {
@@ -11,8 +11,10 @@ const hostedArm = (() => {
   const emptyProfile = () => Object.fromEntries([
     ["port", ""], ["id", ""], ["calibration_file", ""], ...SERIAL_JOINTS.map(joint => [joint, ""]),
   ]);
+  const emptyLeKiwi = () => (typeof defaultLeKiwiBuild === "function" ? defaultLeKiwiBuild() : undefined);
   const emptySetup = () => ({
     profiles: {A: emptyProfile(), B: emptyProfile()}, files: {}, rests: {}, configurations: {}, verifications: {},
+    ...(emptyLeKiwi() ? {lekiwi_build: emptyLeKiwi()} : {}),
   });
   function readSetup() {
     const previous = localStorage.getItem(storageKey);
@@ -20,6 +22,9 @@ const hostedArm = (() => {
     setup.configurations ??= {};
     setup.verifications ??= {};
     setup.bench_maps ??= {};
+    if (typeof normalizeLeKiwiBuild === "function") {
+      setup.lekiwi_build = normalizeLeKiwiBuild(setup.lekiwi_build);
+    }
     return setup;
   }
   let stored = emptySetup();
@@ -32,8 +37,19 @@ const hostedArm = (() => {
   let code, follower, preview, replay, offer, scan, selectedUSB, calibrationSession, busy = false;
   let busyPromise = null, resolveBusy = null, busyAction = null, pendingStopRelease = false;
   const followers = new Map();
-  let verificationOffer, verificationRun, motionRequest, referenceRead, stopRevision = 0;
+  let lekiwiBase = null;
+  let verificationOffer, verificationRun, motionRequest, referenceRead, stopRevision = 0, baseStopRevision = 0;
   let openOffer, openRun;
+  function lekiwiBuildCheck(build = stored.lekiwi_build) {
+    if (typeof validateLeKiwiBuild !== "function") throw new Error("LeKiwi build validator is unavailable.");
+    return validateLeKiwiBuild(build);
+  }
+  function stopBaseSafe(reason = "stop") {
+    return lekiwiBase ? lekiwiBase.stop(reason).catch(() => lekiwiBase?.snapshot() ?? null) : Promise.resolve(null);
+  }
+  function ensureBaseStoppedForArmMove() {
+    if (lekiwiBase?.driving) throw new Error("Stop the LeKiwi base before moving the arm.");
+  }
   function acquireBusy(action) {
     pendingStopRelease = false;
     busy = true;
@@ -160,6 +176,7 @@ const hostedArm = (() => {
     requireDirections();
     const reviewed = action === "open-pose-run" ? openOffer : undefined;
     if (action === "open-pose-run") {
+      ensureBaseStoppedForArmMove();
       if (!reviewed || reviewed.arm !== arm || reviewed.token !== data.token || !reviewed.previewed || reviewed.revision !== revision) throw new Error("Complete a fresh open-pose preview first.");
       if (data.confirmed !== true) throw new Error("Confirm holding torque and the entire open-pose path before running.");
       openOffer = undefined;
@@ -436,6 +453,7 @@ const hostedArm = (() => {
     if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
     if (!reviewed.previewed) throw new Error("Complete this arm's preview before running.");
     if (data.confirmed !== true) throw new Error("Confirm the reviewed movement test first.");
+    ensureBaseStoppedForArmMove();
     verificationOffer = undefined;
     const run = verificationRun;
     if (!run.stopRequested) arm.stopped = false;
@@ -495,7 +513,8 @@ const hostedArm = (() => {
 
   function settings() {
     return detached({profiles: stored.profiles, ports: [], files: Object.keys(stored.files).sort(),
-            configurations: stored.configurations, measured_configs: measuredConfigs, bench_maps: stored.bench_maps ?? {}});
+            configurations: stored.configurations, measured_configs: measuredConfigs, bench_maps: stored.bench_maps ?? {},
+            ...(stored.lekiwi_build ? {lekiwi_build: stored.lekiwi_build} : {})});
   }
 
   async function benchIdentity(label, arm, mountLabel) {
@@ -765,7 +784,8 @@ const hostedArm = (() => {
         (label !== "A" && !STUDIO_RELEASE.modes.includes("dual"))) {
       throw new Error("Two-arm mode is Coming soon in this release.");
     }
-    if (mode === "single" && followers.size) throw new Error("Disconnect the current follower before connecting another in this mode.");
+    if (mode === "lekiwi" && label !== "A") throw new Error("LeKiwi mode connects follower A for the arm.");
+    if ((mode === "single" || mode === "lekiwi") && followers.size) throw new Error("Disconnect the current follower before connecting another in this mode.");
     if (code || followers.has(label) || busy || replay || calibrationSession) throw new Error("Finish calibration or disconnect the active arm first.");
     acquireBusy("connectUSB");
     let bus;
@@ -773,6 +793,9 @@ const hostedArm = (() => {
       const port = await portFor(label);
       if ([...followers.values()].some(arm => arm.bus.port === port)) {
         throw new Error("This adapter is already connected. Choose the other follower’s adapter.");
+      }
+      if (lekiwiBase && !lekiwiBase.sharedBus && lekiwiBase.bus?.port === port) {
+        throw new Error("This adapter is already connected to the LeKiwi base. Choose the arm’s USB adapter.");
       }
       bus = await ServoSerial.open(port);
       const calibration = await bus.calibration();
@@ -787,6 +810,21 @@ const hostedArm = (() => {
       arm.benchConfig = arm.bench.configIdentity(measuredConfigs[label]);
       // Read by failure explanations; always the latest measured settings.
       Object.defineProperty(arm, "motorConfig", {get: () => measuredConfigs[label]});
+      if (mode === "lekiwi") {
+        if (!stored.lekiwi_build) throw new Error("LeKiwi build configuration is missing.");
+        const check = lekiwiBuildCheck();
+        if (!check.valid) throw new Error(check.errors[0]?.message ?? "Fix LeKiwi build validation errors before connecting.");
+        arm.healthProfile = check.armHealth;
+        const voltages = SERIAL_JOINTS.map(j => bus.feedback?.[j]?.voltage);
+        if (voltages.length !== SERIAL_JOINTS.length || !voltages.every(Number.isFinite)) {
+          throw new Error("Could not read valid supply voltage on all six arm motors. Check power and cabling.");
+        }
+        if (Math.max(...voltages) > arm.healthProfile.maxVoltage + 0.3) {
+          arm.voltageUnsafe = true;
+          arm.tuningUnsafe = true;
+          throw new Error(`Arm supply reads ${Math.max(...voltages).toFixed(1)} V, above the configured ${arm.healthProfile.maxVoltage.toFixed(1)} V maximum. Disconnect power immediately and check you did not connect a 12 V supply to a 7.4 V arm.`);
+        }
+      }
       arm.validatePositions(arm.current);
       const rest = stored.rests[restKey(arm)];
       if (rest) {
@@ -851,6 +889,9 @@ const hostedArm = (() => {
         }
         if (data.mode === "single" && label !== "A") {
           throw new Error("This route targets another follower. Choose Two tabletop followers under Robot mode in Setup.");
+        }
+        if (data.mode === "lekiwi" && label !== "A") {
+          throw new Error("LeKiwi mode uses follower A for arm routes.");
         }
         const {joint} = target;
         if (!stored.profiles[label]) throw new Error("Choose follower A or B.");
@@ -989,6 +1030,7 @@ const hostedArm = (() => {
       return calibrationStatus;
     }
     if (action === "cal-start" || action === "cal-apply") {
+      ensureBaseStoppedForArmMove();
       if (!data.confirmed || followers.size || calibrationSession || !stored.profiles[data.label]) {
         throw new Error("Disconnect the arm, choose its follower, and confirm that it is supported.");
       }
@@ -1093,7 +1135,7 @@ const hostedArm = (() => {
 
   async function exportConfigurations(mode, selectedLabel, omitBenchMaps) {
     if (selectedLabel !== undefined && !["A", "B"].includes(selectedLabel)) throw new Error("Choose an arm to export.");
-    const labels = ["A", "B"].filter(label => selectedLabel ? label === selectedLabel : label === "A" || (mode !== "single" && STUDIO_RELEASE.modes.includes("dual")));
+    const labels = ["A", "B"].filter(label => selectedLabel ? label === selectedLabel : label === "A" || (mode === "dual" && STUDIO_RELEASE.modes.includes("dual")));
     if (labels.includes("B") && !STUDIO_RELEASE.modes.includes("dual")) throw new Error("Two-arm mode is Coming soon in this release.");
     if (omitBenchMaps !== undefined && (!omitBenchMaps || typeof omitBenchMaps !== "object" || Array.isArray(omitBenchMaps) || Object.keys(omitBenchMaps).some(label => !labels.includes(label)))) throw new Error("Invalid tabletop export review.");
     const run = async () => {
@@ -1208,7 +1250,7 @@ const hostedArm = (() => {
         preview = offer = undefined;
         try {
           measuredConfigs[data.label] = await applyArmConfig(arm.bus, data.configuration);
-          arm.tuningUnsafe = false;
+          if (!arm.voltageUnsafe) arm.tuningUnsafe = false;
         } catch (error) {
           arm.tuningUnsafe = true;
           throw error;
@@ -1377,6 +1419,7 @@ const hostedArm = (() => {
       return {...nextStep(), targets: targets.map(reviewTargets)};
     }
     if (action === "move") {
+      ensureBaseStoppedForArmMove();
       if (!replay || replay.id !== data.plan_id || replay.index !== data.index) throw new Error("This step is no longer current.");
       const group = Object.entries(replay.targets[replay.index]);
       try {
@@ -1475,6 +1518,7 @@ const hostedArm = (() => {
         return arm.snapshot();
       }
       case "hold-pose": {
+        ensureBaseStoppedForArmMove();
         if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
         if (!data.confirmed) throw new Error("Support the arm and confirm Hold current pose first.");
         if (replay || arm.tuningUnsafe) throw new Error("Finish the active route or check unsafe tuning/hold before enabling torque.");
@@ -1483,12 +1527,16 @@ const hostedArm = (() => {
       }
       case "disconnect":
         discardBench(arm.label); delete benchReviewed[arm.label];
+        if (arm.label === "A" && lekiwiBase?.sharedBus) {
+          await lekiwiBase.disconnect().catch(() => {});
+          lekiwiBase = null;
+        }
         try { await arm.close(); }
         finally {
           followers.delete(arm.label);
           follower = preview = replay = offer = undefined;
         }
-        return {arms: snapshots()};
+        return {arms: snapshots(), base: lekiwiBase ? lekiwiBase.snapshot() : null};
       case "read-pose":
       case "save-rest":
       case "prepare-rest":
@@ -1528,6 +1576,7 @@ const hostedArm = (() => {
         }
         return arm.snapshot();
       case "return-rest": {
+        ensureBaseStoppedForArmMove();
         if (arm.hasArmedWatches?.()) throw new Error("Active droop-band hold watches are armed. Press Stop to settle and clear watches before continuing.");
         if (motionRequest.stopRequested) throw new Error("Rest return stopped.");
         if (arm.tuningUnsafe) throw new Error("Disconnect and check motor tuning before returning to rest.");
@@ -1572,10 +1621,12 @@ const hostedArm = (() => {
 
   async function request(action, data = {}) {
     const requestedStopRevision = stopRevision;
+    const requestedBaseStopRevision = baseStopRevision;
     const requestedBenchArm = followers.get(data.label);
     const requestedOpenRevision = openRevisions[data.label] ?? 0;
     const requestedSetupRevision = verificationRevisions[data.label] ?? 0;
     if (code) {
+      if (action.startsWith("lekiwi-")) throw new Error("LeKiwi mode requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action.startsWith("bench-map-") || action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action === "read-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
@@ -1596,22 +1647,39 @@ const hostedArm = (() => {
       if (openOffer?.label === data.label) openOffer = undefined;
       return {cancelled: true};
     }
+    if (action === "lekiwi-build-get") {
+      const validation = lekiwiBuildCheck();
+      return detached({build: validation.build, validation});
+    }
+    if (action === "lekiwi-base-status") {
+      const validation = lekiwiBuildCheck();
+      return detached({base: lekiwiBase?.snapshot() ?? null, build: validation.build, validation});
+    }
+    if (action === "lekiwi-base-stop") {
+      baseStopRevision++;
+      await stopBaseSafe(data.reason ?? "stop");
+      return detached({base: lekiwiBase?.snapshot() ?? null});
+    }
     if (action === "stop") {
       stopRevision++;
+      baseStopRevision++;
       openOffer = offer = preview = undefined;
       if (!verificationRun) verificationOffer = undefined;
       for (const label of ["A", "B"]) openRevisions[label] = (openRevisions[label] ?? 0) + 1;
       if (motionRequest) motionRequest.stopRequested = true;
       stopFollowers();
+      const baseStopPromise = lekiwiBase ? stopBaseSafe("stop") : null;
       const hasArmed = [...followers.values()].some(arm => arm.hasArmedWatches?.());
       if (busy && (busyAction === "move" || busyAction === "stop" || hasArmed)) {
         if (busyAction !== "stop") pendingStopRelease = true;
         const alerts = await busyPromise;
-        return {arms: snapshots(), alerts: alerts ?? [], drained: true};
+        if (baseStopPromise) await baseStopPromise;
+        return {arms: snapshots(), alerts: alerts ?? [], drained: true, ...(lekiwiBase ? {base: lekiwiBase.snapshot()} : {})};
       } else if (busy && busyAction === "open-pose-run") {
         pendingStopRelease = true;
-        return {arms: snapshots(), alerts: [], drained: false};
+        return {arms: snapshots(), alerts: [], drained: false, ...(lekiwiBase ? {base: lekiwiBase.snapshot()} : {})};
       }
+      if (baseStopPromise) await baseStopPromise;
       if (!busy && hasArmed) {
         acquireBusy("stop");
         let alerts = [];
@@ -1621,15 +1689,16 @@ const hostedArm = (() => {
         } finally {
           await releaseBusy(alerts);
         }
-        return {arms: snapshots(), alerts, drained: true};
+        return {arms: snapshots(), alerts, drained: true, ...(lekiwiBase ? {base: lekiwiBase.snapshot()} : {})};
       }
-      return {arms: snapshots(), alerts: [], drained: true};
+      return {arms: snapshots(), alerts: [], drained: true, ...(lekiwiBase ? {base: lekiwiBase.snapshot()} : {})};
     }
     if (action === "telemetry") {
       let alerts = [];
       const readings = live => ({
         arm: follower?.snapshot(), arms: snapshots(), live, alerts,
         active: Object.fromEntries([...followers].map(([label, arm]) => [label, arm.activeJoints ?? []])),
+        ...(lekiwiBase ? {base: lekiwiBase.snapshot()} : {}),
       });
       if (!followers.size) return readings(false);
       if (busy) return readings([...followers.values()].some(arm => arm.moving));
@@ -1697,6 +1766,117 @@ const hostedArm = (() => {
       if (["deploy","move","prepare-rest","verification-prepare","compile"].includes(action) && requestedStopRevision !== stopRevision)
         throw new Error("Operation stopped while waiting for USB.");
       if (action.startsWith("bench-map-") && (requestedStopRevision !== stopRevision || requestedBenchArm !== followers.get(data.label))) throw new Error("Capture stopped or the arm changed while waiting for USB.");
+      if (action === "lekiwi-base-poll") {
+        if (!lekiwiBase) { result = {base: null}; return result; }
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(a => a.moving)) {
+          result = detached({base: lekiwiBase.snapshot()});
+          return result;
+        }
+        result = detached({base: await lekiwiBase.pollTelemetry()});
+        return result;
+      }
+      if (action === "lekiwi-build-save" || action === "lekiwi-build-reset") {
+        const nextBuild = action === "lekiwi-build-reset" ? defaultLeKiwiBuild() : normalizeLeKiwiBuild(data.build);
+        const validation = lekiwiBuildCheck(nextBuild);
+        const armA = followers.get("A");
+        const liveHardware = Boolean(lekiwiBase || armA?.healthProfile);
+        if (liveHardware) {
+          if (!validation.valid) {
+            throw new Error(validation.errors[0]?.message ?? "Disconnect hardware before saving an invalid LeKiwi build.");
+          }
+          const prev = stored.lekiwi_build;
+          const topologyChanged = action === "lekiwi-build-reset" || prev?.connection?.topology !== nextBuild.connection.topology;
+          const idsChanged = JSON.stringify(prev?.chassis?.wheel_ids) !== JSON.stringify(nextBuild.chassis.wheel_ids);
+          const dirsChanged = JSON.stringify(prev?.chassis?.wheel_directions) !== JSON.stringify(nextBuild.chassis.wheel_directions);
+          const railChanged = ["nominal_v", "idle_min_v", "load_min_v", "max_v", "hot_c"].some(k =>
+            prev?.arm?.[k] !== nextBuild.arm[k] || prev?.chassis?.[k] !== nextBuild.chassis[k]);
+          if (topologyChanged || idsChanged || dirsChanged || railChanged) {
+            throw new Error("Disconnect the arm and LeKiwi base before changing voltages, topology, wheel IDs, or wheel directions.");
+          }
+          if (lekiwiBase?.driving) {
+            const kinChanged = ["wheel_radius_mm", "base_radius_mm", "max_wheel_raw", "max_linear_mps", "max_angular_degps"].some(k =>
+              prev?.chassis?.[k] !== nextBuild.chassis[k]) || prev?.connection?.watchdog_ms !== nextBuild.connection.watchdog_ms;
+            if (kinChanged) {
+              throw new Error("Stop the LeKiwi base before changing chassis kinematics, speed limits, or watchdog timeout.");
+            }
+          }
+        }
+        if (data.require_valid && !validation.valid) {
+          throw new Error(validation.errors[0]?.message ?? "Fix LeKiwi build validation errors before saving.");
+        }
+        await save(setup => { setup.lekiwi_build = nextBuild; });
+        stored.lekiwi_build = nextBuild;
+        if (lekiwiBase && validation.valid) lekiwiBase.build = detached(nextBuild);
+        if (armA && armA.healthProfile && validation.valid && typeof leKiwiArmHealthProfile === "function") {
+          armA.healthProfile = leKiwiArmHealthProfile(nextBuild);
+        }
+        result = detached({build: nextBuild, validation, ...settings()});
+        return result;
+      }
+      if (action === "lekiwi-base-connect") {
+        if (lekiwiBase) throw new Error("Disconnect the LeKiwi base before connecting again.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(a => a.moving)) {
+          throw new Error("Finish the active arm operation before connecting the LeKiwi base.");
+        }
+        const validation = lekiwiBuildCheck();
+        if (!validation.valid) {
+          throw new Error(validation.errors[0]?.message ?? "Fix LeKiwi build electrical/ID errors before connecting.");
+        }
+        const sharedBus = validation.build.connection.topology === "single_usb";
+        let bus;
+        if (sharedBus) {
+          const armA = followers.get("A");
+          if (!armA) throw new Error("Connect Arm A first when using Single shared USB.");
+          bus = armA.bus;
+        } else {
+          const port = await chooseUSB();
+          if ([...followers.values()].some(a => a.bus.port === port)) {
+            throw new Error("This adapter is already connected to an arm. Choose the separate 12 V / chassis USB adapter.");
+          }
+          bus = await ServoSerial.open(port);
+        }
+        const candidate = new BrowserBase(bus, validation.build, {
+          sharedBus,
+          canDrive: () => (!busy || busyAction === "lekiwi-base-drive") && !replay && !calibrationSession && !verificationRun && !openRun && ![...followers.values()].some(a => a.moving),
+        });
+        try {
+          const status = await candidate.inspect();
+          lekiwiBase = candidate;
+          result = detached({base: status, validation});
+          return result;
+        } catch (error) {
+          if (!sharedBus) await bus.close().catch(() => {});
+          throw error;
+        }
+      }
+      if (action === "lekiwi-base-configure-mode") {
+        if (!lekiwiBase) throw new Error("Connect the LeKiwi base first.");
+        result = detached({base: await lekiwiBase.configureVelocityMode({confirmed: data.confirmed === true})});
+        return result;
+      }
+      if (action === "lekiwi-base-drive") {
+        if (!lekiwiBase) throw new Error("Connect the LeKiwi base first.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(a => a.moving)) {
+          throw new Error("Stop arm movement before driving the LeKiwi base.");
+        }
+        result = detached(await lekiwiBase.drive(data, {isStale: () => baseStopRevision !== requestedBaseStopRevision}));
+        return result;
+      }
+      if (action === "lekiwi-base-release-torque") {
+        if (!lekiwiBase) throw new Error("Connect the LeKiwi base first.");
+        if (data.confirmed !== true) throw new Error("Confirm releasing wheel torque first.");
+        result = detached({base: await lekiwiBase.releaseTorque()});
+        return result;
+      }
+      if (action === "lekiwi-base-disconnect") {
+        if (lekiwiBase) {
+          const active = lekiwiBase;
+          lekiwiBase = null;
+          await active.disconnect();
+        }
+        result = {base: null};
+        return result;
+      }
       const operation = dispatch(action, action.startsWith("bench-map-") ? {...data, bench_intent:{stop:requestedStopRevision,arm:requestedBenchArm}} : action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
@@ -1720,8 +1900,11 @@ const hostedArm = (() => {
 
   if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && [...followers.values()].some(arm => arm.moving || arm.hasArmedWatches?.())) {
-        request("stop", {reason: "tab_hidden"}).catch(() => {});
+      if (document.hidden) {
+        if (lekiwiBase) baseStopRevision++;
+        if ([...followers.values()].some(arm => arm.moving || arm.hasArmedWatches?.()) || lekiwiBase?.connected) {
+          request("stop", {reason: "tab_hidden"}).catch(() => {});
+        }
       }
     });
   }

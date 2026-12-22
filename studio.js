@@ -15,7 +15,7 @@ const servoSummaries = {};
 let compiling = false;
 let simulating = false;
 let returningToRest = false;
-let setupWorkflow, setupMotion;
+let setupWorkflow, setupMotion, lekiwiUI;
 let previewFollowers = [];
 let deploymentIssue = "";
 let routeStopped = false;
@@ -204,13 +204,14 @@ document.addEventListener("click", event => {
   const button = event.target.closest("[data-help-view]");
   if (!button || setupMotion) return;
     const view = button.dataset.helpView;
-    const titles = {program:"Program", deployment:"Deployment review", settings:"Motor tuning and arm profile", calibration:"Calibrate", verification: "Setup and test", hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook"};
+    const titles = {program:"Program", deployment:"Deployment review", settings:"Motor tuning and arm profile", calibration:"Calibrate", verification: "Setup and test", hardware: "Connect and control", "calibration-files": "Calibration files", preview: "3D preview", codebook: "Python Codebook", lekiwi: "LeKiwi build & base"};
     const label = button.dataset.helpComponent ?? "";
     const title = titles[view] ?? tabs.find(tab => tab.dataset.view === view)?.textContent ?? "Help";
     get("help-title").textContent = title + (label ? " · Arm " + label : "");
     get("help-content").replaceChildren(get("help-" + view).content.cloneNode(true));
+    const helpMode = activeMode === "dual" ? "dual" : "single";
     for (const item of get("help-content").querySelectorAll("[data-mode]")) {
-      if (item.dataset.mode !== activeMode) item.remove();
+      if (item.dataset.mode !== helpMode) item.remove();
     }
     get("help-dialog").addEventListener("close", () => button.focus(), {once: true});
     get("help-dialog").showModal();
@@ -328,6 +329,7 @@ function updateControls() {
   updateComponentCards();
   for (const card of armCards.values()) card.sync();
   setupWorkflow?.sync();
+  if (typeof lekiwiUI !== "undefined" && lekiwiUI) lekiwiUI.sync();
 
 }
 
@@ -677,6 +679,7 @@ async function handleStopMotion() {
   try {
     const res = await api("stop");
     if (res?.arms) acceptArms(res.arms);
+    if (res && Object.hasOwn(res, "base")) lekiwiUI?.setBaseStatus?.(res.base);
     surfaceWatchAlerts(res?.alerts, res?.arms);
   } finally {
     stoppingWatchHold = false;
@@ -1097,7 +1100,8 @@ function createArmCards(label, data) {
   });
   hook("stop-rest", async () => {
     if (setupMotion) setupMotion.stopped = true;
-    await armApi("stop");
+    const res = await armApi("stop");
+    if (res && Object.hasOwn(res, "base")) lekiwiUI?.setBaseStatus?.(res.base);
     armStatus.textContent = "Stop requested.";
   }, armStatus);
   armAction("disconnect", async () => {
@@ -1105,6 +1109,7 @@ function createArmCards(label, data) {
     const result = await armApi("disconnect");
     if (result?.arms) acceptArms(result.arms);
     else connected();
+    if (result && Object.hasOwn(result, "base")) lekiwiUI?.setBaseStatus?.(result.base);
     showStep();
     resetPreview();
     previewStatus.textContent = "Follower disconnected. Preview again before deploying.";
@@ -1389,6 +1394,7 @@ function createArmCards(label, data) {
   });
   verificationUI.refresh().catch(error => { get("verification-status").textContent = error.message; });
   const tuningUI = createArmTuningUI({label: armId, get, api: armApi, onSettings: showSettings,
+    getHealthProfile: () => (activeMode === "lekiwi" && label === "A" ? lekiwiUI?.getArmHealthProfile?.() : undefined),
     onError(message) { showStudioError(`Arm ${label} · ${message}`); },
     setBusy(value) { actionPending = value; updateControls(); }});
   for (const trigger of document.querySelectorAll('[id^="' + armId + '-"][data-studio-menu]')) {
@@ -1426,9 +1432,10 @@ function createArmCards(label, data) {
     get("component-controls-close").disabled = locked;
     // Idle feedback only: supply sag during motion is explained on failures instead.
     const measuredConfig = settings?.measured_configs?.[armId];
+    const healthProfile = activeMode === "lekiwi" && label === "A" ? lekiwiUI?.getArmHealthProfile?.() : undefined;
     const health = initialized && measuredConfig && typeof assessMotorHealth === "function"
       ? assessMotorHealth(measuredConfig, moving || initialized.moving ? {} : initialized.feedback,
-        {now: performance.now(), medians: moving || initialized.moving ? {} : initialized.telemetry_medians}) : [];
+        {now: performance.now(), medians: moving || initialized.moving ? {} : initialized.telemetry_medians, ...(healthProfile ? {profile: healthProfile} : {})}) : [];
     tuningUI.showHealth?.(health);
     servoSummaries[label] = initialized ? (measuredConfig && typeof summarizeMotorHealth === "function" ? summarizeMotorHealth(health) : "Read from motors") : "Not checked";
     get("servo-settings").textContent = servoSummaries[label];
@@ -1449,6 +1456,7 @@ function taskTitle(stage) {
 
 function showMode() {
   const dual = activeMode === "dual";
+  const helpMode = dual ? "dual" : "single";
   get("mode-status").textContent = taskTitle(taskStages.get(activeMode));
   get("guide-model").setAttribute("aria-label", dual
     ? "Two SO-101 arms in the XLeRobot layout. Drag or use arrow keys to orbit."
@@ -1459,7 +1467,7 @@ function showMode() {
   get("development-status").hidden = STUDIO_RELEASE.channel !== "dev";
   get("component-B").hidden = !dual;
   get("codebook-dual-example").hidden = !dual;
-  for (const section of get("codebook-panel").querySelectorAll("[data-mode]")) section.hidden = section.dataset.mode !== activeMode;
+  for (const section of get("codebook-panel").querySelectorAll("[data-mode]")) section.hidden = section.dataset.mode !== helpMode;
   updateCodebookMode(dual);
   for (const [label, card] of armCards) {
     card.controls.hidden = true;
@@ -1483,8 +1491,20 @@ async function chooseMode(id) {
     return;
   }
   if (modeSelector.disabled) return;
-  if (id === "single" && armSnapshots.B) {
-    get("mode-message").textContent = "Support and disconnect follower B before switching to follower A only.";
+  if (id !== "dual" && armSnapshots.B) {
+    get("mode-message").textContent = "Support and disconnect follower B before leaving two-follower mode.";
+    return;
+  }
+  if ((activeMode === "lekiwi") !== (id === "lekiwi") && armSnapshots.A) {
+    get("mode-message").textContent = "Support and disconnect follower A before switching into or out of LeKiwi mode.";
+    return;
+  }
+  if (activeMode === "lekiwi" && id !== "lekiwi" && lekiwiUI?.isBaseConnected?.()) {
+    get("mode-message").textContent = "Disconnect the LeKiwi base USB before switching away from LeKiwi mode.";
+    return;
+  }
+  if (id === "lekiwi" && hostedArm.mode === "bridge") {
+    get("mode-message").textContent = "LeKiwi mode uses direct USB. End the bridge session before switching.";
     return;
   }
   if (id === "dual" && hostedArm.mode === "bridge") {
@@ -1516,6 +1536,15 @@ for (const [id, stage] of taskStages) {
       stage.querySelector(".stage-status").textContent = "Development preview";
     } else {
       stage.dataset.requires = "Two-arm mode is being tested on the dev branch. It is Coming soon on the main site.";
+      stage.querySelector(".stage-status").textContent = "Coming soon";
+    }
+  }
+  if (id === "lekiwi") {
+    if (STUDIO_RELEASE.modes.includes("lekiwi")) {
+      delete stage.dataset.requires;
+      stage.querySelector(".stage-status").textContent = "Development preview";
+    } else {
+      stage.dataset.requires = "LeKiwi mode is being tested on the dev branch. It is Coming soon on the main site.";
       stage.querySelector(".stage-status").textContent = "Coming soon";
     }
   }
@@ -1561,6 +1590,15 @@ async function boot() {
   }
   setupWorkflow = createStudioSetupWorkflow();
   setupWorkflow.observe();
+  if (typeof createStudioLeKiwiUI === "function") {
+    lekiwiUI = createStudioLeKiwiUI({
+      api, get, confirmAction, showStudioError,
+      onBuildChanged: () => { if (activeMode === "lekiwi") updateControls(); },
+      onStopAll: () => api("stop", {reason: "lekiwi_stop"}).catch(() => {}),
+      isArmMoving: () => Boolean(moving || setupMotion || returningToRest),
+      getArmPose: () => armSnapshots.A?.model_pose ?? {},
+    });
+  }
   render = createViewer(get("viewer"), SO101_MODEL);
   showMode();
   drawPose({});

@@ -19,7 +19,7 @@ async function exportWithBenchReview(api, action, data, confirm) {
   }
 }
 
-function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
+function createArmTuningUI({label, get, api, onSettings, setBusy, onError, getHealthProfile}) {
   const inputs = new Map(), hardware = new Map(), status = get("tuning-status");
   let draft, measured, dirty = false, healthKey;
   const copy = value => value ? JSON.parse(JSON.stringify(value)) : undefined;
@@ -88,7 +88,8 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError}) {
   });
   action("tuning-recommend", async () => {
     // Draft-only: Save and the reviewed Apply flow remain the only writers.
-    const {configuration, changes} = recommendedMotorTuning(collect());
+    const profile = typeof getHealthProfile === "function" ? getHealthProfile() : undefined;
+    const {configuration, changes} = recommendedMotorTuning(collect(), profile ? {profile} : undefined);
     if (!changes.length) { status.textContent = "The draft already uses the recommended values. Hardware unchanged."; return; }
     draft = copy(validateArmConfig(configuration));
     dirty = true;
