@@ -72,13 +72,15 @@ function cameraMatrix(yaw, pitch, aspect, {target, distance}) {
     right[0], up[0], back[0], 0, right[1], up[1], back[1], 0, right[2], up[2], back[2], 0,
     -dot(right, eye), -dot(up, eye), -dot(back, eye), 1,
   ];
-  const f = 1 / Math.tan(21 * DEGREES), near = 0.02, far = 3;
+  const f = 1 / Math.tan(21 * DEGREES), near = 0.02, far = 6;
   return multiply([f/aspect,0,0,0, 0,f,0,0, 0,0,(near+far)/(near-far),-1,
     0,0,2*near*far/(near-far),0], view);
 }
 
 const singleView = {yaw: -1.05, target: [0.13, 0, 0.10], distance: 0.64};
 const dualView = {yaw: 0.6, target: [0, 0, 0.12], distance: 0.78};
+const lekiwiView = {yaw: -0.95, target: [0, 0, 0.14], distance: 1.08};
+const lekiwiWheelAngles = [240, 0, 120].map(deg => (deg - 90) * DEGREES);
 // XLeRobot de51ed34cfe29ba1ca6d910a8e656fff6fd949ae
 // simulation/Maniskill/assets/xlerobot/xlerobot.urdf, arm_base_joint[_2].
 // Bring the common 0.760 m mounting plane to tabletop height. The reference
@@ -164,6 +166,43 @@ function createViewer(canvas, model, resetButton = get("camera")) {
     0,0,.006, .006,0,0, 0,.006,0, 0,0,.006, 0,.006,0, -.006,0,0,
     0,0,-.006, 0,-.006,0, -.006,0,0, 0,0,-.006, .006,0,0, 0,-.006,0,
     0,0,-.006, 0,.006,0, .006,0,0, 0,0,-.006, -.006,0,0, 0,.006,0]);
+  function boxTris(sx, sy, sz) {
+    const x = sx / 2, y = sy / 2, z = sz / 2;
+    const p = [[-x,-y,-z],[x,-y,-z],[x,y,-z],[-x,y,-z],[-x,-y,z],[x,-y,z],[x,y,z],[-x,y,z]];
+    const faces = [[4,5,6,7],[0,3,2,1],[1,2,6,5],[3,0,4,7],[2,3,7,6],[0,1,5,4]];
+    return faces.flatMap(([a,b,c,d]) => [...p[a],...p[b],...p[c], ...p[a],...p[c],...p[d]]);
+  }
+  function diskTris(radius, height, segs = 18) {
+    const h = height / 2, out = [];
+    for (let i = 0; i < segs; i++) {
+      const a0 = i / segs * Math.PI * 2, a1 = (i + 1) / segs * Math.PI * 2;
+      const x0 = Math.cos(a0) * radius, y0 = Math.sin(a0) * radius;
+      const x1 = Math.cos(a1) * radius, y1 = Math.sin(a1) * radius;
+      out.push(0,0,h, x0,y0,h, x1,y1,h);
+      out.push(0,0,-h, x1,y1,-h, x0,y0,-h);
+      out.push(x0,y0,-h, x1,y1,-h, x1,y1,h, x0,y0,-h, x1,y1,h, x0,y0,h);
+    }
+    return out;
+  }
+  function floorGridTris(half = 1.2, step = 0.2, width = 0.004) {
+    const out = [];
+    const strip = (x0, y0, x1, y1) => {
+      out.push(x0,y0,0.0005, x1,y0,0.0005, x1,y1,0.0005, x0,y0,0.0005, x1,y1,0.0005, x0,y1,0.0005);
+    };
+    for (let v = -half; v <= half + 1e-6; v += step) {
+      strip(v - width, -half, v + width, half);
+      strip(-half, v - width, half, v + width);
+    }
+    return out;
+  }
+  const floorPlane = upload([-1.2,-1.2,0, 1.2,-1.2,0, 1.2,1.2,0, -1.2,-1.2,0, 1.2,1.2,0, -1.2,1.2,0]);
+  const floorGrid = upload(floorGridTris(1.2, 0.2, 0.003));
+  const unitDeck = upload(diskTris(1, 0.018, 6));
+  const unitWheel = upload(diskTris(1, 0.032, 16));
+  const unitHubBar = upload(boxTris(1.55, 0.22, 0.042));
+  const deckBay = upload(boxTris(0.11, 0.085, 0.028));
+  const headingArrow = upload([0.08,0,0.012, -0.02,-0.045,0.012, -0.02,0.045,0.012]);
+  let baseState = null;
   function part([buffer, length], matrix, tint) {
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.vertexAttribPointer(positions, 3, gl.FLOAT, false, 24, 0);
@@ -194,12 +233,50 @@ function createViewer(canvas, model, resetButton = get("camera")) {
       }
     }
   }
+  function scaleMatrix(m, sx, sy, sz) {
+    return [
+      m[0]*sx, m[1]*sx, m[2]*sx, m[3]*sx,
+      m[4]*sy, m[5]*sy, m[6]*sy, m[7]*sy,
+      m[8]*sz, m[9]*sz, m[10]*sz, m[11]*sz,
+      m[12], m[13], m[14], m[15],
+    ];
+  }
   function drawFrame() {
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(0.062, 0.11, 0.115, 1);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    const matrix = cameraMatrix(yaw, pitch, canvas.width / canvas.height, view);
+    const activeCam = baseState?.visible
+      ? {...view, target: [baseState.x ?? 0, baseState.y ?? 0, view.target[2]]}
+      : view;
+    const matrix = cameraMatrix(yaw, pitch, canvas.width / canvas.height, activeCam);
     gl.uniformMatrix4fv(camera, false, matrix);
+    if (baseState?.visible) {
+      part(floorPlane, root, [0.10, 0.16, 0.17]);
+      part(floorGrid, root, [0.18, 0.28, 0.30]);
+      const wr = Math.max(0.015, baseState.wheelRadiusM ?? 0.05);
+      const br = Math.max(0.06, baseState.baseRadiusM ?? 0.125);
+      const deckZ = wr + 0.022;
+      const baseRoot = transform([baseState.x ?? 0, baseState.y ?? 0, 0], [0, 0, baseState.yaw ?? 0]);
+      part(unitDeck, scaleMatrix(multiply(baseRoot, transform([0, 0, deckZ], [0, 0, Math.PI / 6])), br * 0.94, br * 0.94, 1), [0.22, 0.29, 0.34]);
+      part(deckBay, multiply(baseRoot, transform([-br * 0.36, 0, deckZ + 0.022], [0, 0, 0])), [0.14, 0.19, 0.23]);
+      part(headingArrow, multiply(baseRoot, transform([br * 0.72, 0, deckZ], [0, 0, 0])), [1, 0.74, 0.20]);
+      const wheelAngles = baseState.wheelAngles ?? [0, 0, 0];
+      lekiwiWheelAngles.forEach((angle, i) => {
+        const radial = [Math.sin(angle), -Math.cos(angle), 0];
+        const wx = radial[0] * br, wy = radial[1] * br;
+        const wFrame = multiply(
+          multiply(baseRoot, transform([wx, wy, wr], [0, 0, angle])),
+          rotate([1, 0, 0], Math.PI / 2),
+        );
+        const spun = multiply(wFrame, rotate([0, 0, 1], -(wheelAngles[i] ?? 0)));
+        part(unitWheel, scaleMatrix(spun, wr, wr, 1), [0.17, 0.19, 0.22]);
+        part(unitHubBar, scaleMatrix(spun, wr, wr, 1), [0.48, 0.91, 0.77]);
+      });
+      const armRoot = multiply(baseRoot, transform([br * 0.18, 0, deckZ + 0.012], [0, 0, 0]));
+      const inst = instances[0] ?? {};
+      drawArm(inst.label ?? "A", inst.pose ?? {}, inst.motor, armRoot, xleRobotMounts.A.tint);
+      return;
+    }
     part(view === dualView ? wideBench : bench, tabletop, [0.13,0.21,0.22]);
     if (estimate) {
       gl.disable(gl.DEPTH_TEST);
@@ -232,8 +309,17 @@ function createViewer(canvas, model, resetButton = get("camera")) {
     drawFrame();
   }
   render.scene = next => {
-    const nextView = next.length === 2 ? dualView : singleView;
+    const nextView = baseState?.visible ? lekiwiView : next.length === 2 ? dualView : singleView;
     instances = next;
+    if (nextView === view) drawFrame();
+    else {
+      view = nextView;
+      resetView();
+    }
+  };
+  render.base = next => {
+    baseState = next?.visible ? next : null;
+    const nextView = baseState ? lekiwiView : instances.length === 2 ? dualView : singleView;
     if (nextView === view) drawFrame();
     else {
       view = nextView;

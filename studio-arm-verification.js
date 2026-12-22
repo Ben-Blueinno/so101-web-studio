@@ -1,6 +1,6 @@
 "use strict";
 
-function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, onChange = () => {}, onError, navigate, prepare}) {
+function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = setBusy, onArm, onOpenPoseRunStart, onChange = () => {}, onAlerts = () => 0, onError, navigate, prepare}) {
   const status = get("verification-status"), rows = new Map();
   let token, report, running = false, cancelled = false, draw, pollTimer, dirty = false, lastRefresh = 0, prerequisites = {}, lastLocked = false, lastConnected = false, hasSettings = false;
   let prepareVisible = false, pendingStop, stopError = "";
@@ -9,7 +9,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
   const alignment = createMidpointReferenceUI({get, api,
     onPose(pose, joints) { referencePose = pose; render(pose, {joints, mode: "alignment"}); alignmentOwnsFrame = true; },
     onClear() { if (alignmentOwnsFrame) render(referencePose); }});
-  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, onArm, onError, onRunStart: onOpenPoseRunStart,
+  const openPose = createOpenPoseUI({label, get, api, setBusy: setOpenPoseBusy, onArm, onAlerts, onError, onRunStart: onOpenPoseRunStart,
     render(pose, highlight) {
       alignmentOwnsFrame = false;
       openPoseFrame = JSON.stringify(pose);

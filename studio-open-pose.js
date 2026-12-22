@@ -1,11 +1,11 @@
 "use strict";
 
-function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, onRunStart = () => {}, onResult = () => {}, onError, confirm = confirmAction}) {
+function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, onRunStart = () => {}, onResult = () => {}, onAlerts = () => 0, onError, confirm = confirmAction}) {
   const button = get("reach-open-pose"), stop = get("open-pose-stop"), status = get("open-pose-status"), loading = get("open-pose-loading");
   button.setAttribute("aria-label", `Reach open pose on arm ${label}`);
   stop.setAttribute("aria-label", `Stop reaching open pose on arm ${label}`);
   let phase, token, cancelled = false, pollTimer, locked = false, connected = false, operation = 0;
-  let pendingStop, stopError = "";
+  let pendingStop, stopResult, stopError = "";
   const active = () => Boolean(phase);
   function controls() {
     button.disabled = active() || locked || !connected;
@@ -162,9 +162,11 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       draw(route.model_poses[0], {closestLink});
     }
     controls();
-    pendingStop = api("stop").then(async () => {
+    pendingStop = api("stop").then(async res => {
+      stopResult = res;
       stopError = "";
       if (phase !== "running") await cancelOffer();
+      return true;
     }).catch(error => {
       stopError = "Stop requested · " + error.message;
       status.textContent = withViewerNotice(stopError);
@@ -179,7 +181,8 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     markRecordHistorical("a new read was requested");
     operation++;
     onResult(false);
-    phase = "preparing"; cancelled = false; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
+    phase = "preparing"; cancelled = false; pendingStop = undefined; stopResult = undefined; stopError = ""; token = undefined; route = lastPose = undefined; clearClearance();
+    let runSettledArm = false;
     status.hidden = false; status.textContent = "";
     controls(); setBusy(true);
     status.textContent = withViewerNotice("Reading the arm and planning a read-only open-pose preview…");
@@ -257,6 +260,8 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       const value = await api("open-pose-run", {token:reviewed, confirmed:true,
         profile_fingerprint:prepared.profile_fingerprint, model_match_confirmed:prepared.requires_model_match === true});
       show(value);
+      if (value?.arm) runSettledArm = true;
+      const shownAlerts = onAlerts(value?.alerts, value?.arm ? {[label]: value.arm} : undefined) ?? 0;
       if (value.already_reached) {
         showRecord(prepared, undefined, value.bench);
         status.textContent = "Read-only review confirmed the measured open pose and model match. It requested no movement or torque change.";
@@ -269,7 +274,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       status.textContent = report?.outcome === "completed"
         ? "Open pose reached and verified."
         : `Open-pose movement ${report?.outcome ?? "ended"}${report?.error ? " · " + report.error : " · review the measured feedback before continuing."}`;
-      if (report?.outcome === "failed") onError?.(status.textContent);
+      if (report?.outcome === "failed" && !shownAlerts) onError?.(status.textContent);
     } catch (error) {
       onResult(false);
       status.textContent = withViewerNotice(error.message);
@@ -283,6 +288,8 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
     } finally {
       clearTimeout(pollTimer);
       await pendingStop;
+      if (stopResult?.arms?.[label] && (!runSettledArm || stopResult.drained === true)) onArm(stopResult.arms[label]);
+      if (stopResult) onAlerts(stopResult.alerts, stopResult.arms);
       if (cancelled && phase !== "running")
         status.textContent = withViewerNotice((stopError ? stopError + " " : "") + "Open-pose preview stopped. Preview again before moving.");
       else if (stopError) status.textContent = stopError + " " + status.textContent;

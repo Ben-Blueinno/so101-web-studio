@@ -19,9 +19,11 @@ async function buildOpenPosePlan(input, startRaw, bench, options) {
   const reference_raw = Object.fromEntries(SERIAL_JOINTS.map(j=>[j,2047]));
   const targets_raw = {...start_raw};
   for (const j of unreached) targets_raw[j] = reference_raw[j];
-  const checked = await buildBenchPlan(configuration, start_raw, targets_raw, bench.registration, bench.geometry, options);
+  const droopBands = typeof DROOP_BAND_DEG === "object" && DROOP_BAND_DEG ? DROOP_BAND_DEG : undefined;
+  const checked = await buildBenchPlan(configuration, start_raw, targets_raw, bench.registration, bench.geometry,
+    droopBands ? {...options, droop_bands: droopBands} : options);
   return {...checked, start_raw, reference_raw, targets_raw, commanded_joints:unreached, total_count:checked.steps.length,
-    criteria:{max_step:3, tolerance:.5, hold_ms:500, band_percent:.5}};
+    criteria:{max_step:3, tolerance:.5, hold_ms:500, band_percent:.5, ...(droopBands ? {droop_bands: droopBands} : {})}};
 }
 
 async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig, stopped = () => false,
@@ -37,6 +39,15 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
   let lastSample;
   const read = async (recovery, window) => {
     arm.current = await arm.bus.positions();
+    arm.pushTelemetrySamples?.(SERIAL_JOINTS);
+    if (!recovery && arm.hasArmedWatches?.()) {
+      const breaches = arm.evaluateWatchProtection?.(arm.armedWatchJoints?.() ?? []) ?? [];
+      if (breaches.length) {
+        const err = new Error(breaches[0].reason);
+        err.watchBreach = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: breaches[0].joint, reason: breaches[0].reason};
+        throw err;
+      }
+    }
     const readAt = monotonic();
     recoveryState.watch?.observe(arm.current);
     lastSample = arm.bench.readSample(arm.current, window);
@@ -45,11 +56,42 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     return {...arm.current};
   };
   const movedJoints = new Set(validated.steps.map(s=>s.joint));
-  const requireExpected = (actual, expected, step) => {
+  const requireExpected = (actual, expected, step, recovery = false, frozenTargets = null) => {
     if (checkMidpointReference(actual, configuration.calibration).unreached.some(j=>!movedJoints.has(j)))
       throw new Error("An initially aligned joint left the midpoint band. Preview again.");
-    if (SERIAL_JOINTS.some(joint => Math.abs(actual[joint] - expected[joint]) * arm.scale(joint) > .5 + 1e-9)) {
-      throw new Error("The arm left the reviewed intermediate open-pose position. Preview again.");
+    for (const joint of SERIAL_JOINTS) {
+      const scale = arm.scale(joint), errTicks = Math.abs(actual[joint] - expected[joint]);
+      if (frozenTargets && Object.hasOwn(frozenTargets, joint)) {
+        const slip = Math.abs(actual[joint] - frozenTargets[joint]) * scale;
+        const w = arm.watches?.[joint];
+        const bandTicks = w?.band_ticks ?? (typeof droopBandTicks === "function" ? droopBandTicks(joint) : 0);
+        const bandDeg = w?.band_deg ?? (typeof droopBandDeg === "function" ? droopBandDeg(joint) : 0);
+        if (slip > .5 + 1e-9 || errTicks > bandTicks || errTicks * scale > bandDeg + 1e-9) {
+          const reason = slip > .5 + 1e-9
+            ? `${JOINTS[joint] ?? joint} slipped more than 0.5° after open-pose settle freeze.`
+            : `${JOINTS[joint] ?? joint} drifted beyond its ${bandDeg.toFixed(1)}° watch band.`;
+          const err = new Error(reason);
+          err.watchBreach = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint, reason, postFreezeSlip: true};
+          throw err;
+        }
+        continue;
+      }
+      const w = !recovery && validated.droop_bands && arm.watches?.[joint]?.state === "armed" &&
+        arm.watches[joint].target_raw === expected[joint] &&
+        (arm.watches[joint].expected_raw === undefined || arm.watches[joint].expected_raw === expected[joint])
+        ? arm.watches[joint] : null;
+      if (w) {
+        if (errTicks > w.band_ticks || errTicks * scale > w.band_deg + 1e-9) {
+          const reason = `${JOINTS[joint] ?? joint} drifted beyond its ${w.band_deg.toFixed(1)}° watch band.`;
+          const err = new Error(reason);
+          err.watchBreach = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint, reason};
+          throw err;
+        }
+        continue;
+      }
+      if (errTicks * scale > .5 + 1e-9) {
+        throw new Error("The arm left the reviewed intermediate open-pose position. Preview again.");
+      }
     }
     if (step && Math.abs(actual[step.joint] - step.raw_target) * arm.scale(step.joint) > step.max_fresh_units + 1e-9) {
       throw new Error("A fresh position would exceed the reviewed step ceiling. Preview again.");
@@ -61,19 +103,20 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       requireRunning();
       const recovery = step.kind === "lift_away";
       const before = await read(recovery);
-      requireRunning(); requireExpected(before, step.expected_raw, step);
+      requireRunning(); requireExpected(before, step.expected_raw, step, recovery);
       await onWarning(copy(step));
       requireRunning();
       for (let elapsed = 0; elapsed < 1000; elapsed += 100) {
         await delay(100);
         requireRunning();
         const actual = await read(recovery);
-        requireRunning(); requireExpected(actual, step.expected_raw, step);
+        requireRunning(); requireExpected(actual, step.expected_raw, step, recovery);
       }
       active = {...copy(step), outcome: "pending", started_at: now()};
       report.steps.push(active);
       const [movement] = await arm.moveTogether({[step.joint]: step.raw_target}, step.expected_raw,
-        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, stationary_reference: "reviewed_intermediate_pose", bench_step:step, bench_config:benchConfig, recovery_state:recoveryState});
+        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, stationary_reference: "reviewed_intermediate_pose", bench_step:step, bench_config:benchConfig, recovery_state:recoveryState,
+          ...(!recovery && validated.droop_bands ? {droop_bands: validated.droop_bands} : {})});
       active.no_write = movement.no_write;
       active.command_start_raw = movement.command_start_raw;
       active.actual_command_units = movement.no_write ? 0 :
@@ -82,10 +125,33 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
       const measured = await read(recovery);
       requireRunning();
       const reached = {...step.expected_raw, [step.joint]: step.raw_target};
-      requireExpected(measured, reached);
+      requireExpected(measured, reached, undefined, recovery);
       Object.assign(active, {measured_raw: measured, snapshot: copy(arm.snapshot()), outcome: "completed", ended_at: now()});
       await onProgress(copy(active), report.steps.length);
       active = undefined;
+    }
+    let frozenTargets = null, frozenJoints = [];
+    if (arm.hasArmedWatches?.()) {
+      const preFreeze = await read(false);
+      requireRunning();
+      requireExpected(preFreeze, plan.targets_raw, undefined, false);
+      if (!checkMidpointReference(preFreeze, configuration.calibration).matched) {
+        throw new Error("The arm did not reach the captured midpoint band.");
+      }
+      const armedJoints = arm.armedWatchJoints();
+      const holdErr = await arm.freezeHealthyWatches(armedJoints, preFreeze);
+      if (holdErr) {
+        arm.invalidateHold?.();
+        arm.resetWatchTimers?.(armedJoints);
+        for (const j of armedJoints) arm.watches[j] = {state: "faulted", alerted: true};
+        const msg = `Could not freeze droop-band hold at open pose: ${holdErr.message} Keep the arm supported and use the power cutoff if motion continues.`;
+        arm.watchAlert = {code: "SETTLE_WATCH_CHECK_FAILED", joint: armedJoints[0], message: msg, at: now()};
+        const err = new Error(msg);
+        err.watchHandled = true;
+        throw err;
+      }
+      frozenJoints = armedJoints;
+      frozenTargets = Object.fromEntries(armedJoints.map(j => [j, preFreeze[j]]));
     }
     const verificationStartedAt = monotonic();
     const finalWindow = arm.bench.startFeedbackWindow(verificationStartedAt, lastSample);
@@ -94,11 +160,15 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     while (true) {
       requireRunning();
       const final = await read(false, finalWindow);
-      requireRunning(); requireExpected(final, plan.targets_raw);
+      requireRunning(); requireExpected(final, plan.targets_raw, undefined, false, frozenTargets);
       report.comparison = checkMidpointReference(final, configuration.calibration);
       if (!report.comparison.matched) throw new Error("The arm did not reach the captured midpoint band.");
       heldSince ??= monotonic();
       if (finalWindow.observed_through - heldSince >= 500) {
+        if (frozenJoints.length) {
+          for (const j of frozenJoints) arm.watches[j] = {state: "idle"};
+          arm.resetWatchTimers?.(frozenJoints);
+        }
         report.final_pose = final;
         report.final_read_at = lastSample.read_at;
         report.outcome = "completed";
@@ -123,6 +193,40 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     if (watch?.issued) {
       try { await arm.holdAfterFailure([watch.joint], error); }
       catch (holdError) { report.error = holdError.message; }
+    }
+    if (!error?.watchHandled && arm.hasArmedWatches?.()) {
+      if (stopped() && !error?.watchBreach && typeof arm.releaseOrAlert === "function") {
+        const res = await arm.releaseOrAlert("stop");
+        if (res?.alert?.message) report.error = `${report.error} ${res.alert.message}`;
+      } else {
+        const armedJoints = arm.armedWatchJoints();
+        let scanErr = null;
+        try {
+          arm.current = await arm.bus.positions({allowFaults: true});
+          arm.pushTelemetrySamples?.(SERIAL_JOINTS);
+        } catch (e) {
+          scanErr = e instanceof Error ? e : new Error(String(e));
+        }
+        const sinkRaw = {...arm.current, ...(scanErr?.incomplete_scan?.actual_raw ?? {})};
+        const holdErr = await arm.freezeHealthyWatches(armedJoints, sinkRaw);
+        arm.resetWatchTimers?.(armedJoints);
+        const unverified = Boolean(scanErr || holdErr || error?.watchBreach?.postFreezeSlip);
+        if (unverified) arm.invalidateHold?.();
+        for (const j of armedJoints) {
+          arm.watches[j] = {state: (scanErr || holdErr) ? "faulted" : "idle", alerted: Boolean(error?.watchBreach || unverified)};
+        }
+        const cutoff = " Keep the arm supported and use the power cutoff if motion continues.";
+        if (error?.watchBreach || unverified) {
+          const baseMsg = error?.watchBreach?.reason ?? (scanErr ? `Watch freeze scan failed: ${scanErr.message}.` : holdErr ? `Watch freeze failed: ${holdErr.message}` : report.error);
+          arm.watchAlert = {
+            code: error?.watchBreach?.code ?? "SETTLE_WATCH_CHECK_FAILED",
+            joint: error?.watchBreach?.joint ?? armedJoints[0],
+            message: baseMsg + (unverified ? cutoff : ""),
+            at: now(),
+          };
+        }
+        if (unverified) report.error = `${report.error}${cutoff}`;
+      }
     }
   } finally {
     if (!report.final_pose) {

@@ -27,7 +27,7 @@ const pure = Function(
   ["so101-route-settings.js", "so101-tabletop-model.js", "so101-viewer.js", "bench-geometry.js", "bench-planner.js"]
     .map(file => fs.readFileSync(path.join(root, file), "utf8"))
     .join("\n") +
-    "\nreturn {SO101_MODEL, SO101_ROUTE_SETTINGS, BENCH_TICK_RAD, BENCH_DEG_RAD, defaultBenchRegistration, benchFreeze, benchRawPose, benchCanonical, benchRawCorridorAllows, createBenchGeometry};"
+    "\nreturn {SO101_MODEL, SO101_ROUTE_SETTINGS, DROOP_BAND_DEG, DROOP_BAND_TICKS, droopBandDeg, droopBandTicks, BENCH_TICK_RAD, BENCH_DEG_RAD, defaultBenchRegistration, benchFreeze, benchRawPose, benchCanonical, benchRawCorridorAllows, createBenchGeometry};"
 )();
 
 const ctx = vm.createContext({

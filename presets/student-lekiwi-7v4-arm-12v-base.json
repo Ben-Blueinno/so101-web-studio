@@ -1,0 +1,50 @@
+{
+  "schema": "lekiwi-build-v1",
+  "name": "Student LeKiwi (7.4V SO-101 arm + 12V omni base, Dual USB)",
+  "arm": {
+    "preset": "sts3215_7v4_345",
+    "nominal_v": 7.4,
+    "idle_min_v": 6.8,
+    "load_min_v": 6.0,
+    "max_v": 8.4,
+    "gear_ratio": "1:345",
+    "torque_cap_pct": 100,
+    "gripper_cap_pct": 50,
+    "recommended_p": 32,
+    "hot_c": 55,
+    "joint_overrides": {}
+  },
+  "chassis": {
+    "type": "lekiwi_3wheel_omni",
+    "preset": "sts3215_12v_345",
+    "nominal_v": 12.0,
+    "idle_min_v": 10.8,
+    "load_min_v": 9.5,
+    "max_v": 13.0,
+    "gear_ratio": "1:345",
+    "torque_cap_pct": 100,
+    "hot_c": 55,
+    "wheel_ids": {
+      "left": 7,
+      "back": 8,
+      "right": 9
+    },
+    "wheel_directions": {
+      "left": 1,
+      "back": 1,
+      "right": 1
+    },
+    "wheel_radius_mm": 50,
+    "base_radius_mm": 125,
+    "max_wheel_raw": 3000,
+    "max_linear_mps": 0.35,
+    "max_angular_degps": 90
+  },
+  "connection": {
+    "topology": "dual_usb",
+    "controller": "gamepad_and_keyboard",
+    "arm_mount": "single_center",
+    "watchdog_ms": 500,
+    "deadzone": 0.15
+  }
+}

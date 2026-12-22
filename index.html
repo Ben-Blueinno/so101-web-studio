@@ -6,9 +6,9 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.12.16-first-use-bench-range-r1">
-<link rel="stylesheet" href="studio-editor.css?v=2026.12.16-first-use-bench-range-r1">
-<link rel="stylesheet" href="codebook.css?v=2026.12.16-first-use-bench-range-r1">
+<link rel="stylesheet" href="studio.css?v=2026.12.22-first-use-lekiwi-r3">
+<link rel="stylesheet" href="studio-editor.css?v=2026.12.22-first-use-lekiwi-r3">
+<link rel="stylesheet" href="codebook.css?v=2026.12.22-first-use-lekiwi-r3">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
   <symbol id="glyph-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 0 1 5.6 0c0 2-2.8 2.1-2.8 4.2"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="glyph-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -93,6 +93,7 @@
     <div id="setup-arms"></div>
     <div id="setup-program" hidden></div>
   </section>
+  <section id="lekiwi-workspace" class="lekiwi-workspace" aria-label="LeKiwi hardware designer and omni base" hidden></section>
   <aside id="setup-dock" aria-label="Movement preview and Stop" hidden>
     <div class="rail"><strong id="setup-dock-title"></strong><button id="setup-dock-stop" type="button" class="stop">Stop</button></div>
     <div id="setup-dock-viewport"></div>
@@ -331,6 +332,7 @@ run_route(robot)</code></pre>
   <ol class="roadmap-list">
     <li data-task-stage="single"><h3><button class="roadmap-task" type="button" data-stage-action="single">One tabletop follower<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></h3><span class="stage-status">Available now</span><p>Write a Python route, preview it in 3D, then replay it over USB on one SO-101.</p></li>
     <li data-task-stage="dual" data-requires="Two-arm mode is being tested on the dev branch."><h3><button class="roadmap-task" type="button" data-stage-action="dual">Two tabletop followers<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></h3><span class="stage-status">Coming soon</span><p>Calibrate each arm, then connect both and program a route for one or both followers. No cameras needed.</p></li>
+    <li data-task-stage="lekiwi" data-requires="LeKiwi mode is being tested on the dev branch."><h3><button class="roadmap-task" type="button" data-stage-action="lekiwi">LeKiwi mobile robot<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></h3><span class="stage-status">Coming soon</span><p>Design SO-101 arm motors, a 3-wheel omni base, and dual/single USB wiring. Test offline in 3D with a gamepad or keyboard, then connect over USB.</p></li>
     <li data-task-stage="webcams" data-requires="Two USB webcams, camera access, and object tracking for each arm."><h3><button class="roadmap-task" type="button" data-stage-action="webcams">One webcam per arm<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></h3><p>Use basic computer vision to find an object. Let each arm move to its own target.</p></li>
     <li data-task-stage="depth" data-requires="A shared depth camera and a common coordinate frame for both arms."><h3><button class="roadmap-task" type="button" data-stage-action="depth">Shared depth camera<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></h3><p>Locate objects in 3D and coordinate the arms for tasks such as holding with one arm and picking with the other.</p></li>
     <li data-task-stage="base" data-requires="A mobile base, drive controller, and a tested stop control."><h3><button class="roadmap-task" type="button" data-stage-action="base">Cart and mobile base<svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-next"/></svg></button></h3><p>Mount both arms on the base. Practise driving, turning, and stopping with the arms parked.</p></li>
@@ -657,6 +659,15 @@ run_route(robot)</code></pre>
   <div data-mode="single"><p>Use Program to practise with follower A. Real-arm control uses desktop Chrome or Edge and USB. Use the help icon in each operating card for its steps.</p></div>
   <div data-mode="dual"><p>Use Program to practise with two labeled followers in the XLeRobot layout. Real-arm control uses desktop Chrome or Edge and a separate USB adapter for each follower. Use the help icon in each operating card for its steps.</p></div>
 </template>
+<template id="help-lekiwi">
+  <ol>
+    <li>Configure your SO-101 arm motors (7.4 V, 12 V, or custom voltage/gear ratio/caps), and open <strong>Per-joint motor overrides</strong> for mixed builds such as 1:345 shoulder/elbow with 1:191 wrist/gripper.</li>
+    <li>Configure the LeKiwi 3-wheel omni chassis (default 12 V STS3215 in velocity mode, IDs 7, 8, 9, 50 mm wheel radius, 125 mm base radius). Use IDs 1, 2, 3 only on an isolated standalone base bus.</li>
+    <li>Use <strong>Dual direct USB</strong> to isolate 7.4 V arm power (USB #1) from 12 V chassis power (USB #2) with no Raspberry Pi. <strong>Single shared USB</strong> hard-blocks mixed voltages and wheel IDs 1–6.</li>
+    <li>Test offline in the 3D simulator using a Web Gamepad (such as a PS2-to-USB adapter), WASD/QE keys, or the hold-to-drive buttons. Space, Escape, or B/Start stops immediately.</li>
+    <li>On hardware base USB, Studio checks rail voltages and requires confirmation before unlocking EEPROM to set Operating Mode 1 (velocity). A 500 ms watchdog stops the wheels if commands pause, and arm/base movement cannot overlap.</li>
+  </ol>
+</template>
 <dialog id="confirm-dialog" aria-labelledby="confirm-title">
   <form method="dialog">
     <h2 id="confirm-title">Confirm action</h2>
@@ -705,36 +716,43 @@ run_route(robot)</code></pre>
   <p id="studio-error-message" role="alert"></p>
   <button type="button" id="studio-error-dismiss" aria-label="Dismiss error notification">×</button>
 </div>
-<script src="so101-tabletop-model.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="so101-route-settings.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="so101-viewer.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="bench-geometry.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="bench-map.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="bench-planner.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="bench-runtime.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="pages-compiler.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="pages-serial.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="arm-config.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="motor-health.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="arm-verification.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="midpoint-reference.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="open-pose.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="pages-arm.js?v=2026.12.16-first-use-bench-range-r1"></script>
+<div id="studio-watch-banner" class="studio-watch-banner" hidden role="status" aria-live="polite">
+  <p id="studio-watch-message">Holding within gravity-droop band · Press Stop to freeze and clear watches.</p>
+  <button type="button" id="stop-watch-hold" class="stop">Stop hold</button>
+</div>
+<script src="so101-tabletop-model.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="so101-route-settings.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="so101-viewer.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="bench-geometry.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="bench-map.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="bench-planner.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="bench-runtime.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="pages-compiler.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="pages-serial.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="arm-config.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="motor-health.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="lekiwi-build.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="lekiwi-base.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="arm-verification.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="midpoint-reference.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="open-pose.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="pages-arm.js?v=2026.12.22-first-use-lekiwi-r3"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
-<script src="python-editor.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="codebook.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-dropdowns.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-arm-config.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="manual-pose-guide.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-midpoint-reference.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-range-fault.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-open-pose.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-torque-release.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-arm-verification.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="setup-workflow.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-bench-map.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio-setup-workflow.js?v=2026.12.16-first-use-bench-range-r1"></script>
-<script src="studio.js?v=2026.12.16-first-use-bench-range-r1"></script>
+<script src="python-editor.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="codebook.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-dropdowns.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-arm-config.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="manual-pose-guide.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-midpoint-reference.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-range-fault.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-open-pose.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-torque-release.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-arm-verification.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="setup-workflow.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-bench-map.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-setup-workflow.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio-lekiwi.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="studio.js?v=2026.12.22-first-use-lekiwi-r3"></script>
 </html>

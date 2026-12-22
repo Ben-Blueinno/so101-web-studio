@@ -33,38 +33,94 @@ function motorJointName(joint) {
   return typeof JOINTS === "object" && JOINTS[joint] ? JOINTS[joint] : joint;
 }
 
+function resolveMotorHealth(profile) {
+  if (!profile || typeof profile !== "object") return MOTOR_HEALTH;
+  return {
+    ...MOTOR_HEALTH,
+    ...(Number.isFinite(profile.lowVoltage) ? {lowVoltage: profile.lowVoltage} : {}),
+    ...(Number.isFinite(profile.loadLowVoltage) ? {loadLowVoltage: profile.loadLowVoltage} : {}),
+    ...(Number.isFinite(profile.maxVoltage) ? {maxVoltage: profile.maxVoltage} : {}),
+    ...(Number.isFinite(profile.nominalVoltage) ? {nominalVoltage: profile.nominalVoltage} : {}),
+    ...(Number.isFinite(profile.hotCelsius) ? {hotCelsius: profile.hotCelsius} : {}),
+    ...(Number.isInteger(profile.recommendedP) ? {recommendedP: profile.recommendedP} : {}),
+    ...(Number.isFinite(profile.lowCapPercent) ? {lowCapPercent: profile.lowCapPercent} : {}),
+    ...(Number.isFinite(profile.armCapPercent) ? {armCapPercent: profile.armCapPercent} : {}),
+    ...(Number.isFinite(profile.gripperCapPercent) ? {gripperCapPercent: profile.gripperCapPercent} : {}),
+    ...(profile.jointOverrides && typeof profile.jointOverrides === "object" ? {jointOverrides: profile.jointOverrides} : {}),
+  };
+}
+
+function jointHealthSpec(health, joint) {
+  const ov = health.jointOverrides?.[joint];
+  const isGripper = joint === "gripper";
+  return {
+    recommendedP: Number.isInteger(ov?.recommended_p) ? ov.recommended_p : health.recommendedP,
+    targetCapPct: Number.isFinite(ov?.torque_cap_pct)
+      ? ov.torque_cap_pct
+      : isGripper ? health.gripperCapPercent : (health.armCapPercent ?? 100),
+  };
+}
+
 // `feedback` is the latest per-joint packet set. Pass it only while the arm is
 // idle: supply sag under load is expected and is explained on failures instead.
 // With `now`, packets older than staleFeedbackMs are ignored.
-function assessMotorHealth(config, feedback = {}, {now} = {}) {
+function assessMotorHealth(config, feedback = {}, {now, medians, profile} = {}) {
+  const health = resolveMotorHealth(profile);
   const findings = [];
   const motors = config?.motors ?? {};
   for (const [joint, motor] of Object.entries(motors)) {
     if (joint === "gripper") continue;
-    const name = motorJointName(joint), gravity = MOTOR_HEALTH.gravityJoints.includes(joint);
+    const name = motorJointName(joint), gravity = health.gravityJoints.includes(joint);
+    const {recommendedP} = jointHealthSpec(health, joint);
     const cap = Math.min(motor.power_on_cap, motor.active_cap) / 10;
-    if (cap < MOTOR_HEALTH.lowCapPercent) {
+    if (cap < health.lowCapPercent) {
       findings.push({level: "warning", joint, code: "CAP_LOW", message: gravity
         ? `${name} output is capped at ${cap}%. Against gravity it can stall short of its target and stop the route. Use Load recommended values in Motor tuning.`
         : `${name} output is capped at ${cap}%. It may move slowly or stop short. Review Motor tuning.`});
     }
-    if (gravity && motor.p < MOTOR_HEALTH.recommendedP) {
+    if (gravity && motor.p < recommendedP) {
       findings.push({level: "info", joint, code: "P_LOW", message:
-        `${name} P is ${motor.p}. Under gravity it settles a few degrees short; P ${MOTOR_HEALTH.recommendedP} reduces this.`});
+        `${name} P is ${motor.p}. Under gravity it settles a few degrees short; P ${recommendedP} reduces this.`});
     }
   }
   const packets = Object.entries(feedback ?? {}).filter(([, packet]) => packet && Number.isFinite(packet.voltage) &&
-    (now === undefined || !Number.isFinite(packet.sampled_at) || now - packet.sampled_at <= MOTOR_HEALTH.staleFeedbackMs));
+    (now === undefined || !Number.isFinite(packet.sampled_at) || now - packet.sampled_at <= health.staleFeedbackMs));
+  const useMedians = medians !== undefined && medians !== null;
   for (const [joint, packet] of packets) {
     const faults = motorFaultNames(packet.status ?? 0);
     if (faults.length) findings.push({level: "warning", joint, code: "FAULT",
       message: `${motorJointName(joint)} reports a ${faults.join(" and ")} fault.`});
-    if (packet.temperature >= MOTOR_HEALTH.hotCelsius) findings.push({level: "warning", joint, code: "HOT",
-      message: `${motorJointName(joint)} is ${packet.temperature}°C. Let it cool before moving.`});
+    if (useMedians) {
+      const m = medians?.[joint];
+      if (m && m.temp_count >= 5 && Number.isFinite(m.temp_med) && m.temp_med >= health.hotCelsius) {
+        findings.push({level: "warning", joint, code: "HOT",
+          message: `${motorJointName(joint)} is ${m.temp_med.toFixed(0)}°C. Let it cool before moving.`});
+      }
+    } else if (packet.temperature >= health.hotCelsius) {
+      findings.push({level: "warning", joint, code: "HOT",
+        message: `${motorJointName(joint)} is ${packet.temperature}°C. Let it cool before moving.`});
+    }
   }
   if (packets.length) {
-    const lowest = Math.min(...packets.map(([, packet]) => packet.voltage));
-    if (lowest < MOTOR_HEALTH.lowVoltage) findings.push({level: "warning", joint: null, code: "LOW_VOLTAGE",
+    let lowest = Infinity, highest = -Infinity;
+    if (useMedians) {
+      for (const [joint] of packets) {
+        const m = medians?.[joint];
+        if (m && m.voltage_count >= 5 && Number.isFinite(m.voltage_med)) {
+          lowest = Math.min(lowest, m.voltage_med);
+          highest = Math.max(highest, m.voltage_med);
+        }
+      }
+    } else {
+      const voltages = packets.map(([, packet]) => packet.voltage);
+      lowest = Math.min(...voltages);
+      highest = Math.max(...voltages);
+    }
+    if (Number.isFinite(highest) && Number.isFinite(health.maxVoltage) && highest > health.maxVoltage + 0.3) {
+      findings.push({level: "warning", joint: null, code: "OVER_VOLTAGE",
+        message: `Motor supply reads ${highest.toFixed(1)} V, above the configured ${health.maxVoltage.toFixed(1)} V maximum. Disconnect power immediately and check you did not attach a 12 V supply to a 7.4 V rail.`});
+    }
+    if (Number.isFinite(lowest) && lowest < health.lowVoltage) findings.push({level: "warning", joint: null, code: "LOW_VOLTAGE",
       message: `Motor supply reads ${lowest.toFixed(1)} V while idle. Check the supply setting, power connections, and that the current limit is at least 5 A.`});
   }
   return findings;
@@ -80,45 +136,55 @@ function summarizeMotorHealth(findings) {
 // Explain why an axis did not reach its target from the drive feedback the
 // controller already records. Cap and sag use the last packet before the stop,
 // so a brief acceleration peak is not blamed. Returns "" when nothing is known.
-function explainMotionStop({joint, errorUnits, summary, motor}) {
+function explainMotionStop({joint, errorUnits, summary, motor, profile}) {
   if (!summary) return "";
+  const health = resolveMotorHealth(profile);
   const causes = [], last = summary.last ?? {};
   const faults = motorFaultNames((summary.faults ?? 0) | (last.status ?? 0));
   if (faults.length) causes.push(`the motor reported a ${faults.join(" and ")} fault`);
   const cap = motor ? Math.min(motor.power_on_cap, motor.active_cap) / 10 : undefined;
   if (Number.isFinite(last.drive_pct)) {
-    if (cap !== undefined && cap < 100 && last.drive_pct >= cap - MOTOR_HEALTH.capMarginPercent) {
+    if (cap !== undefined && cap < 100 && last.drive_pct >= cap - health.capMarginPercent) {
       causes.push(`its drive is at the ${cap}% output cap (raise it in Motor tuning)`);
-    } else if (last.drive_pct >= MOTOR_HEALTH.fullDrivePercent) {
+    } else if (last.drive_pct >= health.fullDrivePercent) {
       causes.push("the motor is at full output (blocked, or too weak for this load)");
     }
   }
-  if (Number.isFinite(last.voltage) && last.voltage < MOTOR_HEALTH.loadLowVoltage) {
+  if (Number.isFinite(last.voltage) && last.voltage < health.loadLowVoltage) {
     causes.push(`the supply sagged to ${last.voltage.toFixed(1)} V under load (check power connections and that the supply current limit is at least 5 A)`);
   }
-  if (!causes.length && MOTOR_HEALTH.gravityJoints.includes(joint) &&
-      Number.isFinite(errorUnits) && errorUnits <= MOTOR_HEALTH.droopUnits) {
+  if (!causes.length && health.gravityJoints.includes(joint) &&
+      Number.isFinite(errorUnits) && errorUnits <= health.droopUnits) {
     const p = motor?.p;
+    const {recommendedP} = jointHealthSpec(health, joint);
     causes.push(`it settled ${errorUnits.toFixed(1)}° short, typical of holding against gravity` +
-      (p !== undefined && p < MOTOR_HEALTH.recommendedP ? ` (P ${p}; ${MOTOR_HEALTH.recommendedP} reduces this)` : ""));
+      (p !== undefined && p < recommendedP ? ` (P ${p}; ${recommendedP} reduces this)` : ""));
   }
   if (!causes.length) return "";
   return `Likely cause: ${causes.join("; ")}.`;
 }
 
 // Draft-only preset: full output caps on arm joints, P 32 on gravity joints.
-// The gripper keeps its caps (LeRobot limits it to protect the jaw).
-function recommendedMotorTuning(config) {
+// The gripper keeps its caps unless a build profile explicitly overrides it.
+function recommendedMotorTuning(config, {profile} = {}) {
+  const health = resolveMotorHealth(profile);
   const configuration = JSON.parse(JSON.stringify(config)), changes = [];
   for (const [joint, motor] of Object.entries(configuration.motors)) {
-    if (joint === "gripper") continue;
+    const {recommendedP, targetCapPct} = jointHealthSpec(health, joint);
+    if (joint === "gripper" && !Number.isFinite(targetCapPct)) continue;
     const name = motorJointName(joint);
-    for (const [field, label] of [["power_on_cap", "start"], ["active_cap", "active"]]) {
-      if (motor[field] !== 1000) { changes.push(`${name} ${label} cap ${motor[field] / 10}% → 100%`); motor[field] = 1000; }
+    const targetCapRaw = Math.round(targetCapPct * 10);
+    if (joint !== "gripper" || Number.isFinite(targetCapPct)) {
+      for (const [field, label] of [["power_on_cap", "start"], ["active_cap", "active"]]) {
+        if (motor[field] !== targetCapRaw) {
+          changes.push(`${name} ${label} cap ${motor[field] / 10}% → ${targetCapRaw / 10}%`);
+          motor[field] = targetCapRaw;
+        }
+      }
     }
-    if (MOTOR_HEALTH.gravityJoints.includes(joint) && motor.p < MOTOR_HEALTH.recommendedP) {
-      changes.push(`${name} P ${motor.p} → ${MOTOR_HEALTH.recommendedP}`);
-      motor.p = MOTOR_HEALTH.recommendedP;
+    if (health.gravityJoints.includes(joint) && motor.p < recommendedP) {
+      changes.push(`${name} P ${motor.p} → ${recommendedP}`);
+      motor.p = recommendedP;
     }
   }
   return {configuration, changes};

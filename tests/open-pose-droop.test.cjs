@@ -1,0 +1,615 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const fixture = require("./fixtures/bench-contact-arm-a.json");
+const joints = Object.keys(fixture.calibration);
+const home = Object.fromEntries(joints.map(j => [j, 2047]));
+const root = path.join(__dirname, "..");
+
+function createOpenPoseHarness(start = home, options = {}) {
+  let now = 0;
+  let torque = options.torque ?? 0;
+  const writes = [];
+  const goals = {...start};
+  const pose = {...start};
+  const registers = options.motors ? structuredClone(options.motors) : structuredClone(fixture.motors);
+  const advance = ms => { now += ms; };
+  const bus = {
+    failure: null,
+    feedback: {},
+    async calibration() { return structuredClone(fixture.calibration); },
+    async positions(posOpts = {}) {
+      if (bus.failure) throw bus.failure;
+      for (const j of joints) {
+        if (options.instantMove ?? true) pose[j] = goals[j];
+      }
+      const out = {...pose};
+      const fb = {};
+      for (const j of joints) {
+        fb[j] = {
+          sampled_at: now, position_raw: out[j], status: 0,
+          drive_pct: 12, current_mA: 120, voltage: 7.4, temperature: 29,
+        };
+      }
+      bus.feedback = fb;
+      await options.sample?.({pose: out, goals, writes, now, advance, posOpts, bus, torque, registers});
+      for (const j of joints) {
+        if (bus.feedback[j]) {
+          bus.feedback[j] = {
+            sampled_at: now, status: 0, drive_pct: 12, current_mA: 120, voltage: 7.4, temperature: 29,
+            ...bus.feedback[j],
+            position_raw: out[j],
+          };
+        }
+      }
+      return out;
+    },
+    async read(id, reg) {
+      if (bus.failure) throw bus.failure;
+      const j = joints[id - 1], m = registers[j];
+      if (reg === 21) return [m.p, m.d, m.i];
+      if (reg === 55) return [1];
+      if (reg === 40) return [torque];
+      const n = reg === 42 ? goals[j] : reg === 16 ? m.power_on_cap : m.active_cap;
+      return [n & 255, n >> 8];
+    },
+    async write(reg, values) {
+      if (bus.failure) throw bus.failure;
+      writes.push({now, reg, values: {...values}});
+      if (reg === 42) Object.assign(goals, values);
+      if (reg === 40) torque = Object.values(values)[0];
+      await options.onWrite?.({reg, values, goals, pose, writes, now, bus});
+    },
+    async close() {},
+  };
+  const ctx = vm.createContext({
+    atob, TextEncoder, crypto, structuredClone,
+    performance: {now: () => now},
+    Date: {now: () => now},
+    setTimeout: (cb, ms) => { advance(ms); options.onTick?.({now, goals, pose, writes}); cb(); },
+    localStorage: {getItem: () => null, setItem() {}},
+    navigator: {
+      locks: {request: async (_k, commit) => commit()},
+      serial: {requestPort: async () => ({getInfo: () => ({usbVendorId: 1}), connected: true, label: "A"})},
+    },
+    bus,
+  });
+  require("./bench-usb-harness.cjs").loadBench(ctx);
+  vm.runInContext(fs.readFileSync(path.join(root, "so101-viewer.js"), "utf8"), ctx);
+  for (const file of ["pages-serial", "motor-health", "arm-config", "arm-verification", "midpoint-reference", "open-pose", "pages-arm"]) {
+    vm.runInContext(fs.readFileSync(path.join(root, file + ".js"), "utf8"), ctx);
+  }
+  vm.runInContext("ServoSerial.open = async () => bus; this.api = hostedArm;", ctx);
+  const api = require("./bench-usb-harness.cjs").reviewedAPI(ctx.api);
+  const request = (action, data = {}) => api.request(action, {label: "A", ...data});
+  const connect = () => api.connectUSB("A", "single");
+  const prepareAndRun = async () => {
+    const p = await request("open-pose-prepare");
+    const token = p.token ?? p.review_token;
+    await request("open-pose-previewed", {token});
+    const r = await request("open-pose-run", {token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {prepared: p, result: r};
+  };
+  return {api, request, connect, prepareAndRun, ctx, bus, pose, goals, writes, registers, clock: () => now, advance};
+}
+
+test("live repro: P=24 I=0 wrist_flex 6-tick gravity lag completes Reach open pose, auto-freezes, and enables save-rest + 4 Test on first click", async () => {
+  const motors = structuredClone(fixture.motors);
+  motors.wrist_flex = {p: 24, d: 32, i: 0, power_on_cap: 1000, active_cap: 1000};
+  let wristMoves = 0;
+  let freezeObserved = false;
+  const h = createOpenPoseHarness(fixture.poses.reported_bench_contact, {
+    motors,
+    onWrite({reg, values, goals}) {
+      if (reg === 42 && Object.hasOwn(values, "wrist_flex") && Object.keys(values).length === 1) {
+        if (goals.wrist_flex === 2047) wristMoves++;
+        // Freeze write happens after final ordinary step sets goal to measured 2041 (2047 - 6)
+        if (wristMoves > 0 && Object.keys(values).length === 1 && values.wrist_flex === 2041) {
+          freezeObserved = true;
+        }
+      }
+    },
+    sample({pose, goals, bus, torque}) {
+      // Simulate P=24 I=0 static 6-tick lag (0.53 deg) once torque is enabled during/after ordinary wrist_flex moves
+      if (torque === 1 && wristMoves > 0 && goals.wrist_flex === 2047 && !freezeObserved) {
+        pose.wrist_flex = 2041;
+      } else if (torque === 1 && !freezeObserved) {
+        // Also lag 6 ticks on intermediate ordinary wrist_flex targets toward 2047
+        const single = h.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1).at(-1);
+        if (single?.values.wrist_flex !== undefined && single.values.wrist_flex <= goals.wrist_flex) {
+          const dir = Math.sign(2047 - fixture.poses.reported_bench_contact.wrist_flex);
+          if (dir !== 0 && Math.abs(goals.wrist_flex - fixture.poses.reported_bench_contact.wrist_flex) > 50) {
+            pose.wrist_flex = goals.wrist_flex - dir * 6;
+          }
+        }
+      }
+      bus.feedback.wrist_flex.drive_pct = 19.8;
+      bus.feedback.wrist_flex.current_mA = 65;
+      bus.feedback.wrist_flex.voltage = 7.20;
+    },
+  });
+  await h.connect();
+  const {prepared, result} = await h.prepareAndRun();
+  assert.equal(prepared.plan.outcome, "checked");
+  assert.deepEqual({...prepared.plan.droop_bands}, {...h.ctx.DROOP_BAND_DEG});
+  assert.equal(result.report.outcome, "completed", result.report.error);
+  assert.equal(result.report.comparison.matched, true);
+  assert.equal(freezeObserved, true, "end-of-route H1 auto-freeze must freeze wrist_flex to measured 2041");
+  assert.deepEqual([...result.arm.armed_watches], [], "watches must be idle after Reach open pose completes");
+  assert.equal(result.arm.holding, true);
+  assert.equal(result.report.final_pose.wrist_flex, 2041);
+  const expectedWristDeg = (2041 - (fixture.calibration.wrist_flex.range_min + fixture.calibration.wrist_flex.range_max) / 2) * (360 / 4095);
+  assert.ok(Math.abs(result.arm.pose["wrist_flex.pos"] - expectedWristDeg) < 1e-6);
+
+  // First click Save rest pose & Continue to Test must work immediately without Stop
+  const saved = await h.request("save-rest", {first_open_rest: true});
+  assert.equal(saved.holding, true);
+  await h.request("verification-save", {name: "Arm A"});
+  const testPlan = await h.request("verification-prepare");
+  assert.ok(testPlan.token);
+});
+
+test("H3 fixtures & adversarial ~11mm elbow_flex=2047 pose plan and validate within max_checks=4000 under droop_bands", async () => {
+  const pure = require("./bench-usb-harness.cjs").pure;
+  const geo = pure.createBenchGeometry(pure.SO101_MODEL, pure.SO101_ROUTE_SETTINGS);
+  const reg = pure.defaultBenchRegistration(pure.SO101_MODEL, pure.SO101_ROUTE_SETTINGS, fixture.calibration, fixture.directions);
+  const cfg = {calibration: fixture.calibration, directions: fixture.directions};
+  const cases = {
+    reported_bench_contact: fixture.poses.reported_bench_contact,
+    latest_supported_torque_off_read: fixture.poses.latest_supported_torque_off_read,
+    shoulder_lift_min: {...home, shoulder_lift: fixture.calibration.shoulder_lift.range_min},
+    adversarial_11mm_elbow_2047: {...home, shoulder_lift: 2213, wrist_flex: 2769},
+  };
+  for (const [name, start] of Object.entries(cases)) {
+    const plan = await pure.buildBenchPlan(cfg, start, home, reg, geo, {droop_bands: pure.DROOP_BAND_DEG});
+    assert.equal(plan.outcome, "checked", `${name}: ${plan.reason}`);
+    assert.ok(plan.search_checks <= 4000, `${name} checks ${plan.search_checks}`);
+    for (const step of plan.steps) {
+      if (step.kind === "ordinary") {
+        assert.equal(step.max_fresh_units, 3, name);
+        const scale = step.joint === "gripper" ? 100 / (fixture.calibration.gripper.range_max - fixture.calibration.gripper.range_min) : 360 / 4095;
+        const maxCmd = 3 - Math.max(.5, pure.droopBandDeg(step.joint));
+        assert.ok(Math.abs(step.raw_target - step.expected_raw[step.joint]) * scale <= maxCmd + 1e-9, `${name}:${step.joint}`);
+      } else {
+        assert.equal(step.max_fresh_units, 1, name);
+      }
+    }
+    const val = await pure.validateBenchPlan(cfg, start, home, reg, geo, plan, {droop_bands: pure.DROOP_BAND_DEG});
+    assert.equal(val.valid, true, `${name} validate failed: ${val.reason}`);
+    assert.deepEqual(val.validated_plan.droop_bands, pure.DROOP_BAND_DEG);
+  }
+});
+
+test("C3/F4/F5/M1: short-step overshoot containment, near-stop goal pruning, forged droop_bands & benchGroupBounds hardening", async () => {
+  const pure = require("./bench-usb-harness.cjs").pure;
+  const geo = pure.createBenchGeometry(pure.SO101_MODEL, pure.SO101_ROUTE_SETTINGS);
+  const reg = pure.defaultBenchRegistration(pure.SO101_MODEL, pure.SO101_ROUTE_SETTINGS, fixture.calibration, fixture.directions);
+  const cfg = {calibration: fixture.calibration, directions: fixture.directions};
+
+  // Short final step: start wrist_flex at 2005 -> intermediate 2037 (droop lags to 2048!) -> final 2047
+  // At runtime, raw_rt=2048 crosses to=2047 (+1 tick past goal, still <=11 ticks from 2037). Must pass checkEdge & complete.
+  const h = createOpenPoseHarness({...home, wrist_flex: 2015});
+  const shortStart = {...home, wrist_flex: 2015};
+  const shortPlan = await pure.buildBenchPlan(cfg, shortStart, home, reg, geo, {droop_bands: pure.DROOP_BAND_DEG});
+  assert.equal(shortPlan.outcome, "checked");
+  assert.equal(shortPlan.steps.length, 2, "2015 -> 2037 -> 2047");
+  assert.equal(shortPlan.steps[1].raw_target, 2047);
+  await h.connect();
+  let step2Wrote2047 = false;
+  const origWrite = h.bus.write.bind(h.bus);
+  h.bus.write = async (reg, values) => {
+    if (reg === 42 && values.wrist_flex === 2047) step2Wrote2047 = true;
+    return origWrite(reg, values);
+  };
+  const origPositions = h.bus.positions.bind(h.bus);
+  h.bus.positions = async posOpts => {
+    const out = await origPositions(posOpts);
+    const singles = h.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1);
+    // After Step 1 completes (target 2037) and before Step 2 writes 2047, lag/overshoot +11 ticks from 2037 -> 2048 (+1 past 2047)
+    if (singles.length === 1 && !step2Wrote2047) {
+      out.wrist_flex = 2048;
+      h.bus.feedback.wrist_flex.position_raw = 2048;
+    }
+    return out;
+  };
+  const runShort = await h.prepareAndRun();
+  assert.equal(runShort.result.report.outcome, "completed", runShort.result.report.error);
+
+  // Non-vacuous near-stop goal pruning (Finding #5.1): inward move from range_min+4 to range_min+12 passes strict, pruned under droop_bands
+  const nearMinStart = {...home, wrist_flex: fixture.calibration.wrist_flex.range_min + 4};
+  const nearMinGoal = {...home, wrist_flex: fixture.calibration.wrist_flex.range_min + 12};
+  const strictNearPlan = await pure.buildBenchPlan(cfg, nearMinStart, nearMinGoal, reg, geo, {droop_bands: false});
+  assert.equal(strictNearPlan.outcome, "checked");
+  const prunedPlan = await pure.buildBenchPlan(cfg, nearMinStart, nearMinGoal, reg, geo, {droop_bands: pure.DROOP_BAND_DEG});
+  assert.equal(prunedPlan.outcome, "no_checked_route");
+
+  // validateBenchPlan hardening: reject extra keys, arrays, falsy strings, getter mutation, mutated options, droop_bands:false
+  const validPlan = await pure.buildBenchPlan(cfg, {...home, wrist_flex: 2100}, home, reg, geo, {droop_bands: pure.DROOP_BAND_DEG});
+  assert.equal(validPlan.outcome, "checked");
+  assert.equal((await pure.validateBenchPlan(cfg, {...home, wrist_flex: 2100}, home, reg, geo, validPlan, {droop_bands: false})).valid, false);
+  assert.equal((await pure.validateBenchPlan(cfg, {...home, wrist_flex: 2100}, home, reg, geo, validPlan, {droop_bands: {...pure.DROOP_BAND_DEG, injected: 1}})).valid, false);
+  assert.equal((await pure.validateBenchPlan(cfg, {...home, wrist_flex: 2100}, home, reg, geo, validPlan, {droop_bands: ""})).valid, false);
+  const getterDroop = Object.fromEntries(Object.entries(pure.DROOP_BAND_DEG));
+  Object.defineProperty(getterDroop, "wrist_flex", {enumerable: true, get() { return 1.0; }});
+  assert.equal((await pure.validateBenchPlan(cfg, {...home, wrist_flex: 2100}, home, reg, geo, validPlan, {droop_bands: getterDroop})).valid, false);
+
+  const mutOpts = {droop_bands: {...pure.DROOP_BAND_DEG}, yield_every: 1, yield_control: async () => { mutOpts.droop_bands.wrist_flex = 0; }};
+  assert.equal((await pure.validateBenchPlan(cfg, {...home, wrist_flex: 2100}, home, reg, geo, validPlan, mutOpts)).valid, false);
+
+  // bench-runtime checkEdge rejects unbacked allowed_deg on ordinary step, and benchGroupBounds enforces opposite margin on cross (F4)
+  const rtHarness = createOpenPoseHarness({...home, shoulder_pan: 2100});
+  await rtHarness.connect();
+  const step0 = Object.freeze({joint: "shoulder_pan", raw_target: 2080, expected_raw: {...home, shoulder_pan: 2100}, kind: "ordinary", max_fresh_units: 3});
+  assert.throws(() => vm.runInContext(`(() => {
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, ${JSON.stringify({...home, shoulder_pan: 2100})});
+    const step = Object.freeze(${JSON.stringify(step0)});
+    return a.bench.checkEdge({...a.current}, {shoulder_pan: step.raw_target}, step, {droop_active: false, allowed_deg: {wrist_flex: 1.0}});
+  })()`, rtHarness.ctx), /droop allowance/i);
+  assert.throws(() => vm.runInContext(`(() => {
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, ${JSON.stringify({...home, shoulder_pan: 2100})});
+    const step = Object.freeze(${JSON.stringify(step0)});
+    return a.bench.checkEdge({...a.current}, {shoulder_pan: step.raw_target}, step, {droop_active: true, allowed_deg: {wrist_flex: 1.0}});
+  })()`, rtHarness.ctx), /matching start bounds/i);
+  // Non-vacuous F4 benchGroupBounds opposite margin (Finding #5.2):
+  // range_min+55 -> range_min+58 moves inward (+3 ticks); strict passes cleanly, while with droop [-11,+11] start box crosses to & fails on opposite margin!
+  const crossStart = {...home, shoulder_lift: fixture.calibration.shoulder_lift.range_min + 55};
+  const crossTargets = {shoulder_lift: fixture.calibration.shoulder_lift.range_min + 58, wrist_roll: 2040};
+  const strictCross = vm.runInContext(`(() => {
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, ${JSON.stringify(crossStart)});
+    return a.bench.checkEdge(${JSON.stringify(crossStart)}, ${JSON.stringify(crossTargets)});
+  })()`, rtHarness.ctx);
+  assert.equal(strictCross.valid, true);
+  assert.throws(() => vm.runInContext(`(() => {
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, ${JSON.stringify(crossStart)});
+    return a.bench.checkEdge(${JSON.stringify(crossStart)}, ${JSON.stringify(crossTargets)}, undefined, {
+      droop_active: true,
+      raw_extra_bounds: {shoulder_lift: [-11, 11]},
+      start_box_rad: {shoulder_lift: [${-11 * pure.BENCH_TICK_RAD}, ${11 * pure.BENCH_TICK_RAD}]},
+    });
+  })()`, rtHarness.ctx), /corridor outside raw calibration|model limits/i);
+});
+
+test("C2/F2/M2/F6: warning/moveTogether protection aborts, thermal with 0 watches skips SETTLE_WATCH_DROOP_EXCEEDED, Stop 500ms slip & postFreezeSlip & scanErr", async () => {
+  // 1. Overheat on armed watch during subsequent open-pose warning loop freezes watches and emits watch_alert
+  let armedAtTherm = 0;
+  const hTherm = createOpenPoseHarness({...home, wrist_flex: 2069, shoulder_pan: 2075}, {
+    sample({pose, goals, bus, torque}) {
+      if (torque === 1 && goals.wrist_flex === 2047) {
+        pose.wrist_flex = 2041; // 6 ticks lag -> arms watch on wrist_flex once settled!
+      }
+      if (bus.feedback?.wrist_flex && goals.wrist_flex === 2047 && hTherm.clock() >= 8600) {
+        // Step 1 finishes ~8.1s; during Step 2 (shoulder_pan) warning loop, feed 5 hot samples on armed wrist_flex
+        if (++armedAtTherm >= 5) bus.feedback.wrist_flex.temperature = 60;
+      }
+    },
+  });
+  await hTherm.connect();
+  const resTherm = (await hTherm.prepareAndRun()).result;
+  assert.equal(resTherm.report.outcome, "failed");
+  assert.match(resTherm.report.error, /temperature|60|55/i);
+  assert.equal(resTherm.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.deepEqual([...resTherm.arm.armed_watches], []);
+
+  // 2. F6: Thermal breach in moveTogether with ZERO armed watches must NOT emit SETTLE_WATCH_DROOP_EXCEEDED
+  let strictHot = 0;
+  const hStrictHot = createOpenPoseHarness({...home, shoulder_pan: 2075}, {
+    sample({bus, torque}) {
+      if (torque === 1 && ++strictHot >= 5) bus.feedback.shoulder_pan.temperature = 58;
+    },
+  });
+  await hStrictHot.connect();
+  const resStrictHot = (await hStrictHot.prepareAndRun()).result;
+  assert.equal(resStrictHot.report.outcome, "failed");
+  assert.equal(resStrictHot.arm.watch_alert ?? null, null);
+
+  // 3. M2: Stationary armed watch overload inside moveTogether (while another joint moves!) freezes both & alerts
+  let armedReady = false;
+  const hM2 = createOpenPoseHarness({...home, wrist_flex: 2069, shoulder_pan: 2075}, {
+    sample({pose, goals, bus, torque}) {
+      if (torque === 1 && goals.wrist_flex === 2047) {
+        pose.wrist_flex = 2041;
+        armedReady = true;
+      }
+      if (armedReady && hM2.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1 && Object.hasOwn(w.values, "shoulder_pan"))) {
+        pose.shoulder_pan = 2070;
+        bus.feedback.wrist_flex.drive_pct = 90;
+      }
+    },
+  });
+  await hM2.connect();
+  const resM2 = (await hM2.prepareAndRun()).result;
+  assert.equal(resM2.report.outcome, "failed");
+  assert.match(resM2.report.error, /stationary drive median/i);
+  assert.equal(resM2.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.deepEqual([...resM2.arm.armed_watches], []);
+
+  // 4. Stop during open-pose-run while watch is armed runs full 500ms post-stop slip verify (F2) & surfaces alerts in both stop & run (H2)
+  let slipOnStop = false, stopSent = false, stopPromise;
+  const hStop2 = createOpenPoseHarness({...home, wrist_flex: 2069, shoulder_pan: 2075}, {
+    onWrite({reg, values}) {
+      if (reg === 42 && Object.keys(values).length === 1 && values.wrist_flex === 2041) slipOnStop = true;
+    },
+    sample({pose, goals, torque}) {
+      if (torque === 1 && goals.wrist_flex === 2047 && !slipOnStop) pose.wrist_flex = 2041;
+      if (slipOnStop) pose.wrist_flex = 2033;
+    },
+    onTick() {
+      if (!stopSent && hStop2.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1 && w.values.wrist_flex === 2047) &&
+          hStop2.clock() >= 8600) {
+        stopSent = true;
+        stopPromise = hStop2.request("stop");
+      }
+    },
+  });
+  await hStop2.connect();
+  const pStop2 = await hStop2.request("open-pose-prepare");
+  await hStop2.request("open-pose-previewed", {token: pStop2.token});
+  const resStop2 = await hStop2.request("open-pose-run", {token: pStop2.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: pStop2.profile_fingerprint});
+  const stopRes = await stopPromise;
+  assert.equal(resStop2.report.outcome, "stopped");
+  assert.equal(resStop2.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.match(resStop2.arm.watch_alert.message, /slipped.*power cutoff/i);
+  assert.equal(stopRes.arms.A.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.deepEqual([...resStop2.arm.armed_watches], []);
+
+  // 5. Post-freeze slip during H1 500ms finalWindow fails closed with watchAlert + power cutoff notice (F2)
+  let freezeHit = false;
+  const hPostSlip = createOpenPoseHarness({...home, wrist_flex: 2069}, {
+    onWrite({reg, values}) {
+      if (reg === 42 && Object.keys(values).length === 1 && values.wrist_flex === 2041) freezeHit = true;
+    },
+    sample({pose, goals, torque}) {
+      if (torque === 1 && goals.wrist_flex === 2047) pose.wrist_flex = 2041;
+      if (freezeHit) pose.wrist_flex = 2033;
+    },
+  });
+  await hPostSlip.connect();
+  const resPostSlip = (await hPostSlip.prepareAndRun()).result;
+  assert.equal(resPostSlip.report.outcome, "failed");
+  assert.match(resPostSlip.report.error, /slipped.*0\.5.*power cutoff/i);
+  assert.equal(resPostSlip.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  // Finding #2A: post-freeze slip must invalidate holding & set hold_unverified + unknown torque
+  assert.equal(resPostSlip.arm.holding, false);
+  assert.equal(resPostSlip.arm.hold_unverified, true);
+  assert.equal(resPostSlip.arm.torque_state, "unknown");
+
+  // 6. Pre-freeze scan error in open-pose catch marks watches faulted and sets SETTLE_WATCH_CHECK_FAILED (F2)
+  let breakScan = false;
+  const hScanErr = createOpenPoseHarness({...home, wrist_flex: 2069, shoulder_pan: 2075}, {
+    sample({pose, goals, posOpts, torque}) {
+      if (torque === 1 && goals.wrist_flex === 2047) pose.wrist_flex = 2041;
+      if (breakScan && posOpts?.allowFaults) throw new Error("disconnect during catch scan");
+      if (hScanErr.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1 && w.values.wrist_flex === 2047) &&
+          hScanErr.clock() >= 8600) {
+        breakScan = true;
+        throw new Error("mid-warning fault");
+      }
+    },
+  });
+  await hScanErr.connect();
+  const resScanErr = (await hScanErr.prepareAndRun()).result;
+  assert.equal(resScanErr.report.outcome, "failed");
+  assert.match(resScanErr.report.error, /power cutoff/i);
+  assert.equal(resScanErr.arm.watch_alert.code, "SETTLE_WATCH_CHECK_FAILED");
+  assert.match(resScanErr.arm.watch_alert.message, /power cutoff/i);
+  assert.equal(resScanErr.arm.holding, false);
+  assert.equal(resScanErr.arm.hold_unverified, true);
+  assert.equal(resScanErr.arm.torque_state, "unknown");
+
+  // 7. Finding #2B: holdCurrentPose settleWaitMs excessive sag freezes all 6 joints and invalidates holding
+  const hSettleFail = createOpenPoseHarness(home, {torque: 0});
+  await hSettleFail.connect();
+  await hSettleFail.prepareAndRun();
+  const origSettlePos = hSettleFail.bus.positions.bind(hSettleFail.bus);
+  hSettleFail.bus.positions = async posOpts => {
+    const out = await origSettlePos(posOpts);
+    if (hSettleFail.writes.some(w => w.reg === 40 && Object.values(w.values)[0] === 1)) {
+      out.shoulder_lift = 2030; // 17 ticks (> 11 tick droop band!) during 500ms settle wait
+      hSettleFail.bus.feedback.shoulder_lift.position_raw = 2030;
+    }
+    return out;
+  };
+  vm.runInContext("hostedPython = { async parse() { return { schema: 'so101-tabletop-route-v2', coordinates: 'lerobot', steps: [{ follower: 'A', joint: 'elbow_flex', position_deg: 2 }] }; } };", hSettleFail.ctx);
+  const cpSettle = await hSettleFail.request("compile", {source: "s", mode: "single"});
+  const dpSettle = await hSettleFail.request("deploy", {preview_id: cpSettle.preview_id});
+  hSettleFail.writes.length = 0;
+  await assert.rejects(hSettleFail.request("move", {plan_id: dpSettle.plan_id, index: 0}), /sagged beyond/i);
+  const freezeWrites = hSettleFail.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 6);
+  assert.equal(freezeWrites.length, 2, "initial preload + holdAfterFailure 6-joint freeze");
+  assert.equal(freezeWrites[1].values.shoulder_lift, 2030);
+  const stSettle = await hSettleFail.request("verification-status");
+  assert.equal(stSettle.arm.holding, false);
+  assert.equal(stSettle.arm.hold_unverified, true);
+  assert.equal(stSettle.arm.torque_state, "unknown");
+
+  // 8. Finding #3: 2-axis moveTogether under 6.5V load completes when sibling enters band after >3.5s
+  const hMulti = createOpenPoseHarness(home, {torque: 0});
+  await hMulti.connect();
+  await hMulti.prepareAndRun();
+  let multiStart = null;
+  const origMultiPos = hMulti.bus.positions.bind(hMulti.bus);
+  hMulti.bus.positions = async posOpts => {
+    const out = await origMultiPos(posOpts);
+    const grp = hMulti.writes.find(w => w.reg === 42 && Object.keys(w.values).length === 2);
+    if (grp) {
+      multiStart ??= hMulti.clock();
+      // wrist_flex immediately lags 6 ticks inside band while shoulder_pan creeps steadily under 6.5V load and enters <=5 ticks at t=4000ms!
+      out.wrist_flex = grp.values.wrist_flex - 6;
+      const movedTicks = Math.min(25, Math.floor((hMulti.clock() - multiStart) / 200));
+      out.shoulder_pan = grp.values.shoulder_pan - (25 - movedTicks);
+      hMulti.bus.feedback.wrist_flex.position_raw = out.wrist_flex;
+      hMulti.bus.feedback.shoulder_pan.position_raw = out.shoulder_pan;
+      hMulti.bus.feedback.wrist_flex.voltage = 6.5;
+      hMulti.bus.feedback.shoulder_pan.voltage = 6.5;
+    }
+    return out;
+  };
+  vm.runInContext("hostedPython = { async parse() { return { schema: 'so101-tabletop-route-v2', coordinates: 'lerobot', steps: [{ actions: [{ follower: 'A', joint: 'wrist_flex', position_deg: 2 }, { follower: 'A', joint: 'shoulder_pan', position_deg: 2 }] }] }; } };", hMulti.ctx);
+  const cpMulti = await hMulti.request("compile", {source: "s", mode: "single"});
+  const dpMulti = await hMulti.request("deploy", {preview_id: cpMulti.preview_id});
+  const mvMulti = await hMulti.request("move", {plan_id: dpMulti.plan_id, index: 0});
+  assert.deepEqual([...mvMulti.arms.A.armed_watches], ["wrist_flex"]);
+});
+
+test("UI & workflow (F3, H2, C1): studio-open-pose surfaces watch_alert without dupes, banner hides during setupMotion, save-rest rejects armed watches", async () => {
+  // 1. studio-open-pose surfaces watch_alert on stopped/failed runs via onAlerts and resets stopResult across runs
+  const source = fs.readFileSync(path.join(root, "studio-open-pose.js"), "utf8");
+  const nodes = new Map();
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, {id, hidden: false, disabled: false, textContent: "", setAttribute() {}});
+    return nodes.get(id);
+  };
+  let shownCount = 0;
+  const alertCalls = [], errors = [], armUpdates = [];
+  let responder;
+  const ctx = vm.createContext({
+    JOINTS: Object.fromEntries(joints.map(j => [j, j])),
+    SO101_ROUTE_SETTINGS: {gripperAngles: [-0.174533, 1.74533], limits: Object.fromEntries(joints.map(j => [j, [-180, 180]]))},
+    confirmAction: async () => true,
+    setTimeout: cb => { cb(); return 1; },
+    clearTimeout() {},
+  });
+  vm.runInContext(source + "\nthis.create = createOpenPoseUI;", ctx);
+  const ui = ctx.create({
+    label: "A", get,
+    api: (action, data) => responder(action, data),
+    setBusy() {},
+    render() {},
+    onArm: a => armUpdates.push(a),
+    onAlerts: (alerts, arms) => { alertCalls.push({alerts, arms}); shownCount++; return 1; },
+    onError: msg => errors.push(msg),
+  });
+  ui.sync(false, true);
+
+  const prepared = {
+    plan: {outcome: "checked", steps: [{joint: "wrist_flex", raw_target: 2047, expected_raw: home, bounds: {minimum_m: 0.02, closest_link: "gripper_link"}}], total_count: 1, start_raw: home, targets_raw: home},
+    model_poses: [{wrist_flex: 5}, {wrist_flex: 0}],
+    bench: {model_match: "unverified", conservative_clearance_m: 0.02, nominal_clearance_m: 0.02, closest_link: "gripper_link"},
+    registration: {tracking_rad: Object.fromEntries(joints.map(j => [j, 0.01]))},
+    profile_fingerprint: "fp", requires_model_match: true, token: "t1",
+  };
+  // Failed run with watch_alert -> onAlerts handles alert (returns 1), onError not double-fired:
+  responder = async action => {
+    if (action === "open-pose-prepare") return prepared;
+    if (action === "open-pose-run") return {
+      running: false, arm: {label: "A", armed_watches: [], watch_alert: {code: "SETTLE_WATCH_DROOP_EXCEEDED", message: "Wrist slipped"}},
+      bench: prepared.bench, report: {outcome: "failed", error: "Wrist slipped", steps: []},
+    };
+    return {};
+  };
+  await get("reach-open-pose").onclick();
+  assert.equal(alertCalls.length, 1);
+  assert.equal(alertCalls[0].arms.A.watch_alert.message, "Wrist slipped");
+  assert.equal(errors.length, 0);
+
+  // Drained Stop result (drained: true) with watch_alert surfaces cleanly even if outcome === "stopped"
+  let resolveRun;
+  responder = async action => {
+    if (action === "open-pose-prepare") return prepared;
+    if (action === "open-pose-run") return new Promise(r => { resolveRun = r; });
+    if (action === "stop") return {drained: true, arms: {A: {label: "A", armed_watches: [], watch_alert: {code: "SETTLE_WATCH_DROOP_EXCEEDED", message: "Post-stop slip"}}}, alerts: []};
+    return {};
+  };
+  const stoppedRun = get("reach-open-pose").onclick();
+  for (let i = 0; i < 20 && !resolveRun; i++) await Promise.resolve();
+  await get("open-pose-stop").onclick();
+  resolveRun({running: false, arm: {label: "A", armed_watches: ["wrist_flex"]}, bench: prepared.bench, report: {outcome: "stopped", error: "Stopped", steps: []}});
+  await stoppedRun;
+  assert.equal(armUpdates.at(-1).watch_alert.message, "Post-stop slip");
+  assert.ok(alertCalls.some(c => c.arms?.A?.watch_alert?.message === "Post-stop slip"));
+
+  // Finding #1: Early non-drained stop (drained: false) must NOT overwrite fresher value.arm from open-pose-run
+  let resolveEarlyRun;
+  responder = async action => {
+    if (action === "open-pose-prepare") return prepared;
+    if (action === "open-pose-run") return new Promise(r => { resolveEarlyRun = r; });
+    if (action === "stop") return {drained: false, arms: {A: {label: "A", stale: true}}, alerts: []};
+    return {};
+  };
+  const earlyStoppedRun = get("reach-open-pose").onclick();
+  for (let i = 0; i < 20 && !resolveEarlyRun; i++) await Promise.resolve();
+  await get("open-pose-stop").onclick();
+  resolveEarlyRun({running: false, arm: {label: "A", armed_watches: [], postStopFresh: true}, bench: prepared.bench, report: {outcome: "stopped", error: "Stopped", steps: []}});
+  await earlyStoppedRun;
+  assert.equal(armUpdates.at(-1).postStopFresh, true);
+  assert.equal(armUpdates.at(-1).stale, undefined);
+
+  const beforeNext = armUpdates.length;
+  responder = async action => {
+    if (action === "open-pose-prepare") return prepared;
+    if (action === "open-pose-run") return {running: false, arm: {label: "A", armed_watches: [], fresh: true}, bench: prepared.bench, report: {outcome: "completed", steps: []}};
+    return {};
+  };
+  await get("reach-open-pose").onclick();
+  assert.equal(armUpdates.at(-1).fresh, true, "prior stopResult must not overwrite next run");
+  assert.equal(armUpdates.length, beforeNext + 1);
+
+  // 2. studio.js updateControls() hides watch banner during setupMotion and shows it once cleared
+  const studioSource = fs.readFileSync(path.join(root, "studio.js"), "utf8");
+  const sNodes = new Map();
+  const sGet = id => { if (!sNodes.has(id)) sNodes.set(id, {id, hidden: false, disabled: false, textContent: "", style: {}, dataset: {}}); return sNodes.get(id); };
+  const sCtx = vm.createContext({
+    get: sGet, document: {body: {children: [], append() {}}, querySelector: () => null, querySelectorAll: () => []},
+    deploymentIssue: "", setupMotion: {label: "A", kind: "reach"}, setupWorkflow: undefined, previewFollowers: [],
+    tabs: [], taskStages: new Map(), armCards: new Map(), modeSelector: {}, code: {}, previewId: undefined,
+    missingFollowers: [], initialized: true, armSnapshots: {A: {armed_watches: ["wrist_flex"]}},
+    currentStep: undefined, render: true, moving: false, actionPending: true, returningToRest: false,
+    compiling: false, simulating: false, calibrating: false, pythonEditor: undefined, animation: 0,
+    deploymentStatus: {}, stepStatus: {textContent: ""}, updateComponentCards() {},
+  });
+  vm.runInContext(studioSource.slice(studioSource.indexOf("function updateControls("), studioSource.indexOf("function drawScene(")), sCtx);
+  sCtx.updateControls();
+  assert.equal(sGet("studio-watch-banner").hidden, true, "banner must stay hidden mid-route during setupMotion");
+  sCtx.setupMotion = undefined; sCtx.actionPending = false;
+  sCtx.updateControls();
+  assert.equal(sGet("studio-watch-banner").hidden, false, "banner must appear once setupMotion ends with armed watches");
+
+  // 3. Genuine H4-v5 (Finding #5.3: hold=2052 !== expected=2051), Finding #4 second-route compile+move, and save-rest watch rejection
+  let movePosCount = 0, saggedH4 = false;
+  const hSave = createOpenPoseHarness({...home, shoulder_lift: 2051}, {torque: 0});
+  await hSave.connect();
+  await hSave.prepareAndRun(); // confirm model_match read-only before 5 Program
+  const origPos = hSave.bus.positions.bind(hSave.bus);
+  hSave.bus.positions = async posOpts => {
+    const out = await origPos(posOpts);
+    if (hSave.writes.length === 0 && hSave.deployedNow) {
+      movePosCount++;
+      // Read #1 is verifyFollowers (pages-arm.js:1082), Read #2 is moveTogether (pages-serial.js:979),
+      // and Read #3 is holdCurrentPose's first benchPrewrite (pages-serial.js:793) immediately before `let hold = {...this.current}` (pages-serial.js:821) -> hold=2052 !== expected=2051!
+      if (movePosCount === 3) {
+        out.shoulder_lift = 2052;
+        hSave.bus.feedback.shoulder_lift.position_raw = 2052;
+      }
+    } else if (!saggedH4 && hSave.writes.some(w => w.reg === 40 && Object.values(w.values)[0] === 1)) {
+      // Sag to 2059 (+7 from hold 2052, +8 from expected 2051 — both <= 11 ticks!)
+      out.shoulder_lift = 2059;
+      hSave.bus.feedback.shoulder_lift.position_raw = 2059;
+    }
+    return out;
+  };
+  vm.runInContext("hostedPython = { async parse() { return { schema: 'so101-tabletop-route-v2', coordinates: 'lerobot', steps: [{ follower: 'A', joint: 'elbow_flex', position_deg: 2 }, { follower: 'A', joint: 'wrist_roll', position_deg: 2 }] }; } };", hSave.ctx);
+  const compiled = await hSave.request("compile", {source: "s", mode: "single"});
+  const deployed = await hSave.request("deploy", {preview_id: compiled.preview_id});
+  hSave.writes.length = 0;
+  hSave.deployedNow = true;
+  const m1 = await hSave.request("move", {plan_id: deployed.plan_id, index: 0});
+  hSave.deployedNow = false;
+  const preload6 = hSave.writes.find(w => w.reg === 42 && Object.keys(w.values).length === 6);
+  assert.equal(preload6.values.shoulder_lift, 2052, "holdCurrentPose must capture hold=2052 !== expected=2051 (H4-v5)");
+  assert.deepEqual([...m1.arms.A.armed_watches], ["shoulder_lift"]);
+  const m2 = await hSave.request("move", {plan_id: deployed.plan_id, index: 1});
+  assert.deepEqual([...m2.arms.A.armed_watches], ["shoulder_lift"]);
+  // Finding #4: second Python route compiled after read-pose (with armed watch shifted to 2059) executes cleanly without STATIONARY_JOINT_DRIFT
+  await hSave.request("discard");
+  await hSave.request("read-pose");
+  vm.runInContext("hostedPython = { async parse() { return { schema: 'so101-tabletop-route-v2', coordinates: 'lerobot', steps: [{ follower: 'A', joint: 'elbow_flex', position_deg: 0 }] }; } };", hSave.ctx);
+  const compiled2 = await hSave.request("compile", {source: "s", mode: "single"});
+  const deployed2 = await hSave.request("deploy", {preview_id: compiled2.preview_id});
+  const m3 = await hSave.request("move", {plan_id: deployed2.plan_id, index: 0});
+  assert.deepEqual([...m3.arms.A.armed_watches], ["shoulder_lift"]);
+  saggedH4 = true;
+  await assert.rejects(hSave.request("save-rest", {first_open_rest: true}), /watch/i);
+});

@@ -5,7 +5,7 @@ const source = name => fs.readFileSync(path.join(__dirname,"..",name+".js"),"utf
 // Run the numerical kernel in Node's primary realm, as the planner unit tests
 // do. Crossing a vm proxy for Math.sin at each packed vertex dominates runtime.
 const pure = Function(["so101-route-settings","so101-tabletop-model","so101-viewer","bench-geometry","bench-planner"]
-  .map(source).join("\n") + "\nreturn {SO101_ROUTE_SETTINGS,SO101_MODEL,defaultBenchRegistration,benchFreeze,benchRawPose,benchCanonical,benchRawCorridorAllows,BENCH_TICK_RAD,buildBenchPlan,validateBenchPlan,createBenchGeometry};")();
+  .map(source).join("\n") + "\nreturn {SO101_ROUTE_SETTINGS,SO101_MODEL,DROOP_BAND_DEG,DROOP_BAND_TICKS,droopBandDeg,droopBandTicks,defaultBenchRegistration,benchFreeze,benchRawPose,benchCanonical,benchRawCorridorAllows,BENCH_TICK_RAD,BENCH_DEG_RAD,buildBenchPlan,validateBenchPlan,createBenchGeometry};")();
 
 function loadBench(ctx, {matched = false, packetFeedback = false} = {}) {
   Object.assign(ctx,pure);

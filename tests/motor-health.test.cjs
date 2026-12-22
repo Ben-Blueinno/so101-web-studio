@@ -128,3 +128,33 @@ test("recommended tuning raises arm caps and gravity P, keeps gripper and other 
   assert.deepEqual([...changes], ["Shoulder lift start cap 30% → 100%", "Shoulder lift active cap 30% → 100%",
     "Shoulder lift P 24 → 32", "Elbow flex start cap 25% → 100%", "Elbow flex active cap 25% → 100%"]);
 });
+
+test("medians suppress single-packet thermal and voltage glitches while FAULT fires immediately", () => {
+  const {assessMotorHealth} = load();
+  const feedback = {
+    shoulder_pan: packet(5.5, {temperature: 83, status: 0, sampled_at: 9900}),
+    elbow_flex: packet(7.3, {temperature: 29, status: 0, sampled_at: 9900}),
+  };
+  const medians = {
+    shoulder_pan: {voltage_count: 5, voltage_med: 7.3, temp_count: 5, temp_med: 29},
+    elbow_flex: {voltage_count: 5, voltage_med: 7.3, temp_count: 5, temp_med: 29},
+    wrist_flex: {voltage_count: 5, voltage_med: 5.5, temp_count: 5, temp_med: 70},
+  };
+  // Healthy medians suppress single-packet glitches; stale/absent wrist_flex in packets cannot fire M1-v6.
+  assert.deepEqual([...assessMotorHealth({motors: {}}, feedback, {now: 10000, medians})], []);
+
+  // FAULT fires immediately even when medians are healthy.
+  feedback.shoulder_pan.status = 0b100;
+  const faultOnly = assessMotorHealth({motors: {}}, feedback, {now: 10000, medians});
+  assert.deepEqual([...faultOnly.map(f => f.code)], ["FAULT"]);
+
+  // Fewer than 5 samples never trigger median-gated HOT or LOW_VOLTAGE.
+  feedback.shoulder_pan.status = 0;
+  medians.shoulder_pan = {voltage_count: 4, voltage_med: 5.5, temp_count: 4, temp_med: 75};
+  assert.deepEqual([...assessMotorHealth({motors: {}}, feedback, {now: 10000, medians})], []);
+
+  // At 5+ samples, median HOT and LOW_VOLTAGE trigger on fresh joints.
+  medians.shoulder_pan = {voltage_count: 5, voltage_med: 6.4, temp_count: 5, temp_med: 58};
+  const both = assessMotorHealth({motors: {}}, feedback, {now: 10000, medians});
+  assert.deepEqual([...both.map(f => f.code)].sort(), ["HOT", "LOW_VOLTAGE"]);
+});
