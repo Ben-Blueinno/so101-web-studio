@@ -270,11 +270,13 @@ function createViewer(canvas, model, resetButton = get("camera")) {
         );
         const spun = multiply(wFrame, rotate([0, 0, 1], -(wheelAngles[i] ?? 0)));
         part(unitWheel, scaleMatrix(spun, wr, wr, 1), [0.17, 0.19, 0.22]);
-        part(unitHubBar, scaleMatrix(spun, wr, wr, 1), [0.48, 0.91, 0.77]);
+        part(unitHubBar, scaleMatrix(spun, wr, wr, 1), baseState.highlightWheel === i ? [1, 0.74, 0.20] : [0.48, 0.91, 0.77]);
       });
-      const armRoot = multiply(baseRoot, transform([br * 0.18, 0, deckZ + 0.012], [0, 0, 0]));
-      const inst = instances[0] ?? {};
-      drawArm(inst.label ?? "A", inst.pose ?? {}, inst.motor, armRoot, xleRobotMounts.A.tint);
+      if (baseState.showArm !== false) {
+        const armRoot = multiply(baseRoot, transform([br * 0.18, 0, deckZ + 0.012], [0, 0, 0]));
+        const inst = instances[0] ?? {};
+        drawArm(inst.label ?? "A", inst.pose ?? {}, inst.motor, armRoot, xleRobotMounts.A.tint);
+      }
       return;
     }
     part(view === dualView ? wideBench : bench, tabletop, [0.13,0.21,0.22]);

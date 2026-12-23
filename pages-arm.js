@@ -786,6 +786,9 @@ const hostedArm = (() => {
     }
     if (mode === "lekiwi" && label !== "A") throw new Error("LeKiwi mode connects follower A for the arm.");
     if ((mode === "single" || mode === "lekiwi") && followers.size) throw new Error("Disconnect the current follower before connecting another in this mode.");
+    if (mode === "lekiwi" && lekiwiBase && !lekiwiBase.sharedBus && lekiwiBuildCheck().build.connection.topology === "single_usb") {
+      throw new Error("Disconnect the standalone LeKiwi base before connecting Arm A on Single shared USB.");
+    }
     if (code || followers.has(label) || busy || replay || calibrationSession) throw new Error("Finish calibration or disconnect the active arm first.");
     acquireBusy("connectUSB");
     let bus;
@@ -1822,12 +1825,20 @@ const hostedArm = (() => {
         if (!validation.valid) {
           throw new Error(validation.errors[0]?.message ?? "Fix LeKiwi build electrical/ID errors before connecting.");
         }
-        const sharedBus = validation.build.connection.topology === "single_usb";
+        const standalone = data.standalone === true;
+        const topology = validation.build.connection.topology;
+        if (topology === "single_usb") {
+          if (standalone && followers.get("A")) {
+            throw new Error("Disconnect Arm A before connecting the chassis standalone, or use Arm + Chassis / Dual direct USB.");
+          }
+          if (!standalone && !followers.get("A")) {
+            throw new Error("Connect Arm A first when using Single shared USB, or switch to Chassis only to test the base standalone.");
+          }
+        }
+        const sharedBus = topology === "single_usb" && !standalone;
         let bus;
         if (sharedBus) {
-          const armA = followers.get("A");
-          if (!armA) throw new Error("Connect Arm A first when using Single shared USB.");
-          bus = armA.bus;
+          bus = followers.get("A").bus;
         } else {
           const port = await chooseUSB();
           if ([...followers.values()].some(a => a.bus.port === port)) {
@@ -1837,7 +1848,7 @@ const hostedArm = (() => {
         }
         const candidate = new BrowserBase(bus, validation.build, {
           sharedBus,
-          canDrive: () => (!busy || busyAction === "lekiwi-base-drive") && !replay && !calibrationSession && !verificationRun && !openRun && ![...followers.values()].some(a => a.moving),
+          canDrive: () => (!busy || busyAction === "lekiwi-base-drive" || busyAction === "lekiwi-base-jog-wheel") && !replay && !calibrationSession && !verificationRun && !openRun && ![...followers.values()].some(a => a.moving),
         });
         try {
           const status = await candidate.inspect();
@@ -1860,6 +1871,14 @@ const hostedArm = (() => {
           throw new Error("Stop arm movement before driving the LeKiwi base.");
         }
         result = detached(await lekiwiBase.drive(data, {isStale: () => baseStopRevision !== requestedBaseStopRevision}));
+        return result;
+      }
+      if (action === "lekiwi-base-jog-wheel") {
+        if (!lekiwiBase) throw new Error("Connect the LeKiwi base first.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(a => a.moving)) {
+          throw new Error("Stop arm movement before testing a LeKiwi wheel.");
+        }
+        result = detached(await lekiwiBase.jogWheel(data, {isStale: () => baseStopRevision !== requestedBaseStopRevision}));
         return result;
       }
       if (action === "lekiwi-base-release-torque") {

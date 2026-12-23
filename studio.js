@@ -330,6 +330,7 @@ function updateControls() {
   for (const card of armCards.values()) card.sync();
   setupWorkflow?.sync();
   if (typeof lekiwiUI !== "undefined" && lekiwiUI) lekiwiUI.sync();
+  if (typeof syncLeKiwiLayout === "function") syncLeKiwiLayout();
 
 }
 
@@ -896,13 +897,40 @@ get("program-file").onchange = async event => {
   }
 };
 
+function refreshConnectionBadge() {
+  const labels = Object.keys(armSnapshots).sort();
+  const baseConnected = Boolean(lekiwiUI?.isBaseConnected?.());
+  const status = labels.length && baseConnected
+    ? `Connected · ${labels.join(" and ")} + LeKiwi base`
+    : baseConnected
+      ? "Connected · LeKiwi base"
+      : labels.length
+        ? `Connected · ${labels.join(" and ")}`
+        : "Browser simulator";
+  if (get("connection").textContent !== status) get("connection").textContent = status;
+}
+function syncLeKiwiLayout() {
+  const inLeKiwi = activeMode === "lekiwi";
+  const scope = inLeKiwi ? (lekiwiUI?.getScope?.() ?? "both") : "both";
+  const hideArmSetup = inLeKiwi && scope === "chassis";
+  const scopePicker = get("lekiwi-scope-picker");
+  if (scopePicker) scopePicker.hidden = !inLeKiwi;
+  const setupStages = document.querySelector(".setup-stages");
+  const setupStep = document.querySelector(".setup-step");
+  if (setupStages) setupStages.hidden = hideArmSetup;
+  if (setupStep) setupStep.hidden = hideArmSetup;
+  setupWorkflow?.sync?.();
+}
 function acceptArms(arms) {
   armSnapshots = arms;
   setupWorkflow?.observe();
   initialized = arms.A;
-  const labels = Object.keys(arms).sort();
-  const status = labels.length ? `Connected · ${labels.join(" and ")}` : "Browser simulator";
-  if (get("connection").textContent !== status) get("connection").textContent = status;
+  if (typeof refreshConnectionBadge === "function") refreshConnectionBadge();
+  else {
+    const labels = Object.keys(arms).sort();
+    const status = labels.length ? `Connected · ${labels.join(" and ")}` : "Browser simulator";
+    if (get("connection").textContent !== status) get("connection").textContent = status;
+  }
   for (const label of ["A", "B"]) {
     const indicator = get("usb-status-" + label);
     const arm = arms[label];
@@ -1475,6 +1503,7 @@ function showMode() {
     card.calibration.hidden = card.profile.hidden = label === "B" && !dual;
   }
   updateControls();
+  syncLeKiwiLayout();
   resetGuideDemo();
 }
 
@@ -1594,8 +1623,11 @@ async function boot() {
     lekiwiUI = createStudioLeKiwiUI({
       api, get, confirmAction, showStudioError,
       onBuildChanged: () => { if (activeMode === "lekiwi") updateControls(); },
+      onScopeChanged: () => { syncLeKiwiLayout(); if (activeMode === "lekiwi") updateControls(); },
+      onBaseStatusChanged: () => { refreshConnectionBadge(); updateControls(); },
       onStopAll: () => api("stop", {reason: "lekiwi_stop"}).catch(() => {}),
       isArmMoving: () => Boolean(moving || setupMotion || returningToRest),
+      isArmConnected: () => Boolean(armSnapshots.A),
       getArmPose: () => armSnapshots.A?.model_pose ?? {},
     });
   }
