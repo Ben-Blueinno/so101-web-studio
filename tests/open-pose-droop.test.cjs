@@ -801,3 +801,173 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
   assert.equal(armWatchTest.motionFailure.code, "STATIONARY_JOINT_DRIFT");
   assert.deepEqual(Object.keys(armWatchTest.motionTrace.at(-1).fresh_slack), []);
 });
+
+test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, cleans up on Stop, and smooth continuation enforces strict safety guards", async () => {
+  const start = {...home, shoulder_lift: 2067, elbow_flex: 2080};
+  const makeCountdownHarness = ({sagTicks, stopAfterSag = false}) => {
+    let torqueOn = false;
+    let firstSingleWrite = false;
+    let countdownTick = 0;
+    let stopSent = false;
+    let capturedArm = null;
+    const h = createOpenPoseHarness(start, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 40 && Object.values(values)[0] === 1) torqueOn = true;
+        if (reg === 42 && Object.keys(values).length === 1) firstSingleWrite = true;
+      },
+      sample({pose, bus}) {
+        if (torqueOn && countdownTick >= 1 && !firstSingleWrite) {
+          pose.shoulder_lift = 2067 + sagTicks;
+          bus.feedback.shoulder_lift.position_raw = 2067 + sagTicks;
+        }
+      },
+      onTick({now}) {
+        if (torqueOn && now > 0) {
+          countdownTick++;
+          if (stopAfterSag && countdownTick === 2 && !stopSent) {
+            stopSent = true;
+            void h.request("stop");
+          }
+        }
+      },
+    });
+    vm.runInContext(`
+      const OrigFH = BrowserFollower;
+      globalThis.__holdArms = [];
+      BrowserFollower = class extends OrigFH {
+        constructor(...args) { super(...args); globalThis.__holdArms.push(this); }
+      };
+    `, h.ctx);
+    return {h, getArm: () => h.ctx.__holdArms.at(-1)};
+  };
+
+  // (a) Exact screenshot repro: +6 ticks (0.53 deg) sag during holding_countdown completes cleanly with watches cleared
+  const okSag = makeCountdownHarness({sagTicks: 6});
+  await okSag.h.connect();
+  const rOk = await okSag.h.prepareAndRun();
+  assert.equal(rOk.result.report.outcome, "completed", rOk.result.report.error);
+  assert.deepEqual([...rOk.result.arm.armed_watches], []);
+
+  // (b) +12 ticks (1.05 deg > 1.0 deg) sag during holding_countdown STILL fails with tolerance 1.0 and clears watches
+  const failSag = makeCountdownHarness({sagTicks: 12});
+  await failSag.h.connect();
+  const rFail = await failSag.h.prepareAndRun();
+  assert.equal(rFail.result.report.outcome, "failed");
+  const drift = rFail.result.report.final_snapshot.motion_failure.review_drift;
+  assert.equal(drift.phase, "holding_countdown");
+  assert.equal(drift.joints[0].joint, "shoulder_lift");
+  assert.equal(drift.joints[0].tolerance, 1.0);
+  assert.deepEqual([...rFail.result.arm.armed_watches], []);
+  assert.ok(!failSag.h.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1), "no staged targets after drift");
+
+  // (c) Stop during holding_countdown after 6-tick sag stops cleanly, clears watches, and emits zero staged targets
+  const stopSag = makeCountdownHarness({sagTicks: 6, stopAfterSag: true});
+  await stopSag.h.connect();
+  const rStop = await stopSag.h.prepareAndRun();
+  assert.equal(rStop.result.report.outcome, "stopped");
+  assert.deepEqual([...rStop.result.arm.armed_watches], []);
+  const stopSingleWrites = stopSag.h.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1);
+  assert.deepEqual(stopSingleWrites.map(w => w.values), [{shoulder_lift: 2073}], "only measured watch-freeze write, no staged targets after stop");
+
+  // (d) Smooth continuation criteria guards & lift_away isolation + obstructed droop block
+  const pure = require("./bench-usb-harness.cjs").pure;
+  const geo = pure.createBenchGeometry(pure.SO101_MODEL, pure.SO101_ROUTE_SETTINGS);
+  const reg = pure.defaultBenchRegistration(pure.SO101_MODEL, pure.SO101_ROUTE_SETTINGS, fixture.calibration, fixture.directions);
+  const cfg = {calibration: fixture.calibration, directions: fixture.directions};
+  const contHarness = createOpenPoseHarness({...home, wrist_flex: 2100}, {torque: 1});
+  vm.runInContext(`
+    const OrigFC = BrowserFollower;
+    globalThis.__contArms = [];
+    BrowserFollower = class extends OrigFC {
+      constructor(...args) { super(...args); globalThis.__contArms.push(this); }
+    };
+  `, contHarness.ctx);
+  await contHarness.connect();
+  const contArm = contHarness.ctx.__contArms.at(-1);
+  // Reject hold_ms: 0 without continuous: true, and continuous: true on non-ordinary / multi-joint moves
+  await assert.rejects(contArm.moveTogether({wrist_flex: 2090}, {...home, wrist_flex: 2100}, {hold_ms: 0}), /Invalid movement verification criteria/i);
+  await assert.rejects(contArm.moveTogether({wrist_flex: 2090}, {...home, wrist_flex: 2100}, {continuous: true, hold_ms: 0}), /Invalid movement verification criteria/i);
+  const liftStep = Object.freeze({joint: "wrist_flex", raw_target: 2099, expected_raw: {...home, wrist_flex: 2100}, kind: "lift_away", max_fresh_units: 1});
+  await assert.rejects(contArm.moveTogether({wrist_flex: 2099}, {...home, wrist_flex: 2100}, {continuous: true, hold_ms: 0, bench_step: liftStep}), /Invalid movement verification criteria/i);
+  const multiStep = Object.freeze({joint: "wrist_flex", raw_target: 2090, expected_raw: {...home, wrist_flex: 2100}, kind: "ordinary", max_fresh_units: 3});
+  await assert.rejects(contArm.moveTogether({wrist_flex: 2090, elbow_flex: 2050}, {...home, wrist_flex: 2100}, {continuous: true, hold_ms: 0, bench_step: multiStep}), /Invalid movement verification criteria/i);
+
+  // Obstructed droop joint (drive_pct >= overloadPct) must NOT pass through early on continuous: true
+  let obsArm = null;
+  let issuedWrist = false;
+  let obsStarted = null;
+  const hObs = createOpenPoseHarness({...home, wrist_flex: 2100}, {
+    torque: 0,
+    onWrite({reg: r, values}) {
+      if (r === 42 && Object.keys(values).length === 1 && Object.hasOwn(values, "wrist_flex")) {
+        issuedWrist = true;
+        obsStarted = hObs.clock();
+      }
+    },
+    sample({pose, goals, bus}) {
+      if (issuedWrist) {
+        pose.wrist_flex = goals.wrist_flex + 6; // inside 11-tick droop band
+        bus.feedback.wrist_flex.position_raw = pose.wrist_flex;
+        bus.feedback.wrist_flex.drive_pct = 90; // >= overloadPct (60%)
+        bus.feedback.wrist_flex.current_mA = 900;
+      }
+    },
+  });
+  vm.runInContext(`
+    const OrigFO = BrowserFollower;
+    globalThis.__obsArms = [];
+    BrowserFollower = class extends OrigFO {
+      constructor(...args) { super(...args); globalThis.__obsArms.push(this); }
+    };
+  `, hObs.ctx);
+  await hObs.connect();
+  obsArm = hObs.ctx.__obsArms.at(-1);
+  const pObs = await hObs.request("open-pose-prepare");
+  assert.equal(pObs.plan.outcome, "checked");
+  assert.ok(pObs.plan.steps.length >= 2);
+  await hObs.request("open-pose-previewed", {token: pObs.token});
+  const rObs = await hObs.request("open-pose-run", {token: pObs.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: pObs.profile_fingerprint});
+  assert.equal(rObs.report.outcome, "failed");
+  assert.match(rObs.report.error, /Wrist flex did not reach the target/i);
+  assert.ok(obsStarted !== null);
+  assert.ok(hObs.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1).length <= 2, "must not glide past obstructed step");
+
+  // Confirm lift_away recovery step in open-pose runner always gets full 1s warning & hold_ms=500, never continuous
+  const recPlan = {
+    outcome: "checked",
+    steps: Object.freeze([
+      Object.freeze({joint: "shoulder_lift", raw_target: 2048, expected_raw: {...home}, kind: "lift_away", max_fresh_units: 1}),
+      Object.freeze({joint: "shoulder_lift", raw_target: 2049, expected_raw: {...home, shoulder_lift: 2048}, kind: "lift_away", max_fresh_units: 1}),
+    ]),
+    total_count: 2,
+    start_raw: {...home},
+    targets_raw: {...home, shoulder_lift: 2049},
+  };
+  const recCriteria = [];
+  let recWarnings = 0;
+  let recClock = 0;
+  const fakeRecArm = {
+    current: {...home}, stopped: false, calibration: fixture.calibration, directions: fixture.directions,
+    watches: {}, hasArmedWatches: () => false, armedWatchJoints: () => [],
+    scale: j => j === "gripper" ? 100 / (fixture.calibration.gripper.range_max - fixture.calibration.gripper.range_min) : 360 / 4095,
+    validatePositions() {}, snapshot: () => ({}), bus: {async positions() { return {...fakeRecArm.current}; }},
+    bench: {startFeedbackWindow: () => ({}), readSample: (_p, w) => { if (w) w.observed_through = recClock; return {read_at: recClock}; }, checkPose() {}},
+    recordMotionFailure() {},
+    async moveTogether(t, e, cr) { recCriteria.push(cr); Object.assign(fakeRecArm.current, t); return [{no_write: false, command_start_raw: {...e}}]; },
+  };
+  await hObs.ctx.runOpenPosePlan({
+    arm: fakeRecArm,
+    configuration: {schema_version: 1, robot_model: "so101_follower", calibration: fixture.calibration, directions: fixture.directions, motors: fixture.motors},
+    plan: recPlan,
+    validated: Object.freeze(recPlan),
+    benchConfig: "id",
+    delay: async ms => { recClock += ms; },
+    monotonic: () => recClock,
+    onWarning: () => { recWarnings++; },
+  });
+  assert.equal(recWarnings, 2);
+  assert.equal(recCriteria.length, 2);
+  assert.ok(recCriteria.every(c => c.hold_ms === 500 && !c.continuous));
+  void geo; void reg; void cfg; void obsArm;
+});

@@ -24,7 +24,30 @@ let watchBannerDialog = null, stoppingWatchHold = false;
 const lastShownAlertAt = {};
 const errorNotice = get("studio-error-notice");
 const errorMessage = get("studio-error-message");
-let errorNoticeDialog;
+const errorToggle = get("studio-error-toggle");
+const errorDismiss = get("studio-error-dismiss");
+let errorNoticeDialog, errorMinimizeTimer, errorNoticeCount = 0;
+function clearErrorTimer() {
+  if (errorMinimizeTimer !== undefined && typeof clearTimeout === "function") clearTimeout(errorMinimizeTimer);
+  errorMinimizeTimer = undefined;
+}
+function setErrorMinimized(minimized) {
+  if (errorNotice.dataset) errorNotice.dataset.minimized = minimized ? "true" : "false";
+  if (!errorToggle) return;
+  const label = errorNoticeCount > 1 ? `Alert (${errorNoticeCount}) · Read` : "Alert · Read";
+  errorToggle.textContent = minimized ? label : "Minimize";
+  errorToggle.setAttribute?.("aria-expanded", minimized ? "false" : "true");
+  errorToggle.setAttribute?.("aria-label", minimized ? "Read error notification" : "Minimize notification");
+}
+function scheduleErrorMinimize() {
+  clearErrorTimer();
+  if (typeof setTimeout === "function") {
+    errorMinimizeTimer = setTimeout(() => {
+      errorMinimizeTimer = undefined;
+      if (!errorNotice.hidden) setErrorMinimized(true);
+    }, 5000);
+  }
+}
 function showStudioError(message) {
   const modal = document.querySelector("dialog:modal");
   if (modal) {
@@ -37,10 +60,27 @@ function showStudioError(message) {
       }, {once:true});
     }
   } else if (errorNotice.parentElement !== document.body) document.body.append(errorNotice);
+  errorNoticeCount = errorNotice.hidden ? 1 : errorNoticeCount + 1;
   errorNotice.hidden = false;
   errorMessage.textContent = message;
+  setErrorMinimized(false);
+  scheduleErrorMinimize();
 }
-get("studio-error-dismiss").onclick = () => { errorNotice.hidden = true; errorMessage.textContent = ""; };
+if (errorToggle) {
+  errorToggle.onclick = () => {
+    clearErrorTimer();
+    setErrorMinimized(errorNotice.dataset?.minimized !== "true");
+  };
+}
+if (errorDismiss) {
+  errorDismiss.onclick = () => {
+    clearErrorTimer();
+    errorNoticeCount = 0;
+    setErrorMinimized(false);
+    errorNotice.hidden = true;
+    errorMessage.textContent = "";
+  };
+}
 const modeSelector = get("robot-mode");
 const taskStages = new Map([...document.querySelectorAll("[data-task-stage]")].map(stage => [
   stage.dataset.taskStage, stage,

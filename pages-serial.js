@@ -1184,10 +1184,15 @@ class BrowserFollower {
   }
 
   async moveTogether(targets, expected, criteria = {}) {
+    const step = criteria.bench_step, recovery = step?.kind === "lift_away";
+    const continuous = criteria.continuous === true && step?.kind === "ordinary" && Object.keys(targets).length === 1;
+    if (criteria.continuous === true && !continuous) {
+      throw new Error("Invalid movement verification criteria.");
+    }
     const toleranceUnits = criteria.tolerance ?? 0.5, holdMS = criteria.hold_ms ?? 500;
     const intermediateReference = criteria.stationary_reference === "reviewed_intermediate_pose";
     if (!Number.isFinite(toleranceUnits) || toleranceUnits < 0.1 || toleranceUnits > 5 ||
-        !Number.isInteger(holdMS) || holdMS < 500 || holdMS > 5000) throw new Error("Invalid movement verification criteria.");
+        !Number.isInteger(holdMS) || holdMS < (continuous ? 0 : 500) || holdMS > 5000) throw new Error("Invalid movement verification criteria.");
     if (criteria.stationary_raw !== undefined) {
       if (!criteria.stationary_raw || SERIAL_JOINTS.some(joint => !Number.isInteger(criteria.stationary_raw[joint]))) throw new Error(intermediateReference ? "Invalid stationary reviewed intermediate pose." : "Invalid stationary saved rest.");
       this.validatePositions(criteria.stationary_raw, "saved_rest");
@@ -1197,7 +1202,6 @@ class BrowserFollower {
     this.activeJoints = Object.keys(targets);
     this.resetMotionEvidence();
     let issued = false, protectionAbort = null;
-    const step = criteria.bench_step, recovery = step?.kind === "lift_away";
     const droopBands = criteria.droop_bands;
     const identity = criteria.bench_config ?? this.benchConfig;
     const recoveryState = criteria.recovery_state ?? {};
@@ -1456,7 +1460,8 @@ class BrowserFollower {
           bandedSettledSince = undefined;
           for (const axis of axes) { axis.bandedBaseDrive = undefined; axis.bandedDriveRising = false; }
           const observedThrough = recovery ? recoveryState.watch.window.observed_through : window.observed_through;
-          if (observedThrough - settledSince >= holdMS) {
+          const holdSatisfied = holdMS === 0 ? observedThrough !== undefined : (observedThrough - settledSince >= holdMS);
+          if (holdSatisfied) {
             if (recovery) recoveryState.watch.settled = true;
             for (const axis of axes) this.watches[axis.joint] = {state: "idle"};
             this.resetWatchTimers(axes.map(axis => axis.joint));
@@ -1470,11 +1475,20 @@ class BrowserFollower {
             const err = Math.abs(axis.target - this.current[axis.joint]);
             return progressing && bt > 0 && err > axis.tolerance && err <= bt;
           });
+          const minWaitMs = continuous ? 100 : SETTLE.min_wait_ms;
+          const creepWindowMs = continuous ? 200 : SETTLE.creep_window_ms;
+          const bandedHoldMs = continuous ? 0 : SETTLE.banded_hold_ms;
           const allStrictOrBand = progressing && axes.every(isWithinStrictOrBand) && bandAxes.length > 0;
-          let bandReady = allStrictOrBand && now - start >= SETTLE.min_wait_ms &&
-            bandAxes.every(axis => now - axis.creepRefAt >= SETTLE.creep_window_ms);
+          let bandReady = allStrictOrBand && now - start >= minWaitMs &&
+            bandAxes.every(axis => now - axis.creepRefAt >= creepWindowMs) &&
+            (!continuous || bandAxes.every(axis => Math.sign(axis.target - axis.before) * (this.current[axis.joint] - axis.before) >= 0));
           if (bandReady) {
             for (const axis of bandAxes) {
+              const fb = this.bus.feedback?.[axis.joint];
+              if (continuous && (!fb || fb.status !== 0)) {
+                bandReady = false;
+                break;
+              }
               const hist = this.telemetryHistory[axis.joint].drive_pct;
               if (hist.length > 0) {
                 const driveMed = medians[axis.joint].drive_count >= 5 ? medians[axis.joint].drive_med : serialMedian(hist);
@@ -1492,7 +1506,8 @@ class BrowserFollower {
           }
           if (bandReady) {
             bandedSettledSince ??= now;
-            if (window.observed_through - bandedSettledSince >= SETTLE.banded_hold_ms) {
+            const bandHoldSatisfied = bandedHoldMs === 0 ? window.observed_through !== undefined : (window.observed_through - bandedSettledSince >= bandedHoldMs);
+            if (bandHoldSatisfied) {
               for (const axis of axes) {
                 const err = Math.abs(axis.target - this.current[axis.joint]);
                 if (err <= axis.tolerance) {
@@ -1520,7 +1535,7 @@ class BrowserFollower {
             }
           }
         }
-        await serialDelay(50);
+        await serialDelay(continuous ? 20 : 50);
       }
     } catch (error) {
       this.recordDriveFeedback(this.activeJoints);

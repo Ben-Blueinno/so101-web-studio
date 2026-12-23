@@ -98,24 +98,35 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     }
   };
   let active;
+  const stepDir = s => Math.sign(s.raw_target - s.expected_raw[s.joint]);
+  const sameOrdinaryRun = (a, b) => Boolean(
+    a && b && a.kind === "ordinary" && b.kind === "ordinary" &&
+    a.joint === b.joint && stepDir(a) !== 0 && stepDir(a) === stepDir(b)
+  );
   try {
-    for (const step of validated.steps) {
+    for (let idx = 0; idx < validated.steps.length; idx++) {
+      const step = validated.steps[idx];
+      const isContinuation = sameOrdinaryRun(validated.steps[idx - 1], step);
+      const hasContinuation = sameOrdinaryRun(step, validated.steps[idx + 1]);
       requireRunning();
       const recovery = step.kind === "lift_away";
       const before = await read(recovery);
       requireRunning(); requireExpected(before, step.expected_raw, step, recovery);
-      await onWarning(copy(step));
-      requireRunning();
-      for (let elapsed = 0; elapsed < 1000; elapsed += 100) {
-        await delay(100);
+      if (!isContinuation) {
+        await onWarning(copy(step));
         requireRunning();
-        const actual = await read(recovery);
-        requireRunning(); requireExpected(actual, step.expected_raw, step, recovery);
+        for (let elapsed = 0; elapsed < 1000; elapsed += 100) {
+          await delay(100);
+          requireRunning();
+          const actual = await read(recovery);
+          requireRunning(); requireExpected(actual, step.expected_raw, step, recovery);
+        }
       }
       active = {...copy(step), outcome: "pending", started_at: now()};
       report.steps.push(active);
       const [movement] = await arm.moveTogether({[step.joint]: step.raw_target}, step.expected_raw,
-        {tolerance: .5, hold_ms: 500, stationary_raw: {...step.expected_raw}, stationary_reference: "reviewed_intermediate_pose", bench_step:step, bench_config:benchConfig, recovery_state:recoveryState,
+        {tolerance: .5, hold_ms: hasContinuation ? 0 : 500, ...(hasContinuation ? {continuous: true} : {}),
+          stationary_raw: {...step.expected_raw}, stationary_reference: "reviewed_intermediate_pose", bench_step:step, bench_config:benchConfig, recovery_state:recoveryState,
           ...(!recovery && validated.droop_bands ? {droop_bands: validated.droop_bands} : {})});
       active.no_write = movement.no_write;
       active.command_start_raw = movement.command_start_raw;

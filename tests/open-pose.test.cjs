@@ -44,9 +44,17 @@ test('open plan refuses unverified directions, missing/outside current values an
 });
 test('open runner checks actual feedback, never changes saved rest, and verifies final midpoint and motion accuracy',async()=>{
  const c=config(),h=hardware(c),saved=JSON.stringify(h.arm.rest),plan=await prepare(c,h.arm.current),warnings=[];
- let clock=0;h.arm.clock=()=>clock;const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,validated:plan.validated,now:()=>clock,monotonic:h.arm.clock,delay:async ms=>{clock+=ms;},onWarning:s=>warnings.push(s)});assert.ok(clock>=plan.total_count*1000+500);
- assert.equal(report.outcome,'completed');assert.equal(report.comparison.matched,true);assert.equal(h.writes.length,plan.steps.length);assert.equal(warnings.length,plan.steps.length);assert.equal(JSON.stringify(h.arm.rest),saved);
- for(let i=0;i<h.writes.length;i++){assert.deepEqual(h.writes[i].criteria.stationary_raw,JSON.parse(JSON.stringify(plan.steps[i].expected_raw)));assert.equal(h.writes[i].criteria.tolerance,.5);assert.equal(h.writes[i].criteria.hold_ms,500);}
+ const sameRun=(a,b)=>Boolean(a&&b&&a.kind==='ordinary'&&b.kind==='ordinary'&&a.joint===b.joint&&Math.sign(a.raw_target-a.expected_raw[a.joint])!==0&&Math.sign(a.raw_target-a.expected_raw[a.joint])===Math.sign(b.raw_target-b.expected_raw[b.joint]));
+ const expectedRuns=plan.steps.filter((s,i)=>!sameRun(plan.steps[i-1],s)).length;
+ let clock=0;h.arm.clock=()=>clock;const report=await ctx.runOpenPosePlan({arm:h.arm,configuration:c,plan,validated:plan.validated,now:()=>clock,monotonic:h.arm.clock,delay:async ms=>{clock+=ms;},onWarning:s=>warnings.push(s)});assert.ok(clock>=expectedRuns*1000+500);
+ assert.equal(report.outcome,'completed');assert.equal(report.comparison.matched,true);assert.equal(h.writes.length,plan.steps.length);assert.equal(warnings.length,expectedRuns);assert.equal(JSON.stringify(h.arm.rest),saved);
+ for(let i=0;i<h.writes.length;i++){
+  const hasNext=sameRun(plan.steps[i],plan.steps[i+1]);
+  assert.deepEqual(h.writes[i].criteria.stationary_raw,JSON.parse(JSON.stringify(plan.steps[i].expected_raw)));
+  assert.equal(h.writes[i].criteria.tolerance,.5);
+  assert.equal(h.writes[i].criteria.hold_ms,hasNext?0:500);
+  assert.equal(Boolean(h.writes[i].criteria.continuous),hasNext);
+ }
 });
 test('Stop during warning and fresh prewrite read sends no target and records stopped actual pose',async()=>{
  for(const stopAt of ['warning','read']){

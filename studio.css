@@ -179,7 +179,14 @@ summary { cursor: pointer; }
 }
 .studio-error-notice[hidden] { display: none; }
 .studio-error-notice p { color: var(--ink); margin: 0; overflow-wrap: anywhere; flex: 1; }
-.studio-error-notice button { min-width: 44px; padding: 4px; pointer-events: auto; }
+.studio-error-actions { display: flex; flex-direction: column; gap: 6px; flex-shrink: 0; }
+.studio-error-notice button { min-height: 36px; min-width: 44px; padding: 4px 10px; pointer-events: auto; }
+.studio-error-notice[data-minimized="true"] {
+  width: auto; max-width: min(280px, calc(100vw - 24px)); padding: 6px 8px;
+  align-items: center; overflow: visible;
+}
+.studio-error-notice[data-minimized="true"] p { display: none; }
+.studio-error-notice[data-minimized="true"] .studio-error-actions { flex-direction: row; }
 body.setup-moving .studio-error-notice button { pointer-events: none; }
 .studio-watch-banner {
   position: fixed; z-index: 10; inset: max(12px, env(safe-area-inset-top)) auto auto max(12px, env(safe-area-inset-left));
