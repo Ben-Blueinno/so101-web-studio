@@ -420,8 +420,13 @@ const hostedArm = (() => {
                 }
               }
               if (!globalFault) {
-                try { arm.validatePositions(sinkRaw); arm.bench.pose(sinkRaw); }
-                catch (e) { globalFault = String(e.message ?? e); }
+                try {
+                  arm.validatePositions(sinkRaw);
+                  const poseBound = arm.bench.pose(sinkRaw);
+                  if (!poseBound?.valid) {
+                    globalFault = `Tabletop clearance lost: ${poseBound?.reasons?.join(", ") || "invalid pose"}.`;
+                  }
+                } catch (e) { globalFault = String(e.message ?? e); }
               }
             }
             const driftBreach = Boolean(error?.review_drift);

@@ -804,11 +804,12 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
 
 test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, cleans up on Stop, and smooth continuation enforces strict safety guards", async () => {
   const start = {...home, shoulder_lift: 2067, elbow_flex: 2080};
-  const makeCountdownHarness = ({sagTicks, sagSequence = null, faultOtherAtTick = -1, hotAtTick = -1, stopAfterSag = false}) => {
+  const makeCountdownHarness = ({sagTicks, sagSequence = null, faultOtherAtTick = -1, hotAtTick = -1, invalidPoseAtTick = -1, stopAfterSag = false}) => {
     let torqueOn = false;
     let firstSingleWrite = false;
     let countdownTick = 0;
     let stopSent = false;
+    let posePatched = false;
     const h = createOpenPoseHarness(start, {
       torque: 0,
       onWrite({reg, values}) {
@@ -833,6 +834,13 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
       onTick({now}) {
         if (torqueOn && now > 0) {
           countdownTick++;
+          if (invalidPoseAtTick > 0 && countdownTick >= invalidPoseAtTick && !posePatched) {
+            const arm = h.ctx.__holdArms?.at(-1);
+            if (arm?.bench) {
+              posePatched = true;
+              arm.bench = {...arm.bench, pose: () => ({valid: false, reasons: ["below 10 mm ordinary clearance"]})};
+            }
+          }
           if (stopAfterSag && countdownTick === 2 && !stopSent) {
             stopSent = true;
             void h.request("stop");
@@ -888,6 +896,15 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   assert.equal(rHot.result.report.outcome, "failed");
   assert.equal(rHot.result.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
   assert.deepEqual([...rHot.result.arm.armed_watches], []);
+
+  // (b4) Non-throwing bench.pose() returning valid:false on a non-drift failure invalidates hold & faults watch
+  const badPose = makeCountdownHarness({sagTicks: 6, hotAtTick: 2, invalidPoseAtTick: 2});
+  await badPose.h.connect();
+  const rBadPose = await badPose.h.prepareAndRun();
+  assert.equal(rBadPose.result.report.outcome, "failed");
+  assert.equal(rBadPose.result.arm.holding, false);
+  assert.equal(badPose.getArm().watches.shoulder_lift.state, "faulted");
+  assert.match(rBadPose.result.arm.watch_alert.message, /power cutoff/i);
 
   // (c) Stop during holding_countdown after 6-tick sag stops cleanly, clears watches, and emits zero staged targets
   const stopSag = makeCountdownHarness({sagTicks: 6, stopAfterSag: true});

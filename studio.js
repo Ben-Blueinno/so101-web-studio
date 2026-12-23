@@ -26,7 +26,7 @@ const errorNotice = get("studio-error-notice");
 const errorMessage = get("studio-error-message");
 const errorToggle = get("studio-error-toggle");
 const errorDismiss = get("studio-error-dismiss");
-let errorNoticeDialog, errorMinimizeTimer, errorNoticeCount = 0, errorNoticePinned = false;
+let errorNoticeDialog, errorMinimizeTimer, errorNoticeCount = 0, errorNoticePinned = false, errorNoticeUserExpanded = false;
 function clearErrorTimer() {
   if (errorMinimizeTimer !== undefined && typeof clearTimeout === "function") clearTimeout(errorMinimizeTimer);
   errorMinimizeTimer = undefined;
@@ -65,6 +65,7 @@ function showStudioError(message, {autoMinimize = true} = {}) {
   } else if (errorNotice.parentElement !== document.body) document.body.append(errorNotice);
   errorNoticeCount = errorNotice.hidden ? 1 : errorNoticeCount + 1;
   if (!autoMinimize) errorNoticePinned = true;
+  errorNoticeUserExpanded = false;
   errorNotice.hidden = false;
   errorMessage.textContent = message;
   setErrorMinimized(false);
@@ -73,7 +74,9 @@ function showStudioError(message, {autoMinimize = true} = {}) {
 if (errorToggle) {
   errorToggle.onclick = () => {
     clearErrorTimer();
-    setErrorMinimized(errorNotice.dataset?.minimized !== "true");
+    const nextMinimized = errorNotice.dataset?.minimized !== "true";
+    errorNoticeUserExpanded = !nextMinimized;
+    setErrorMinimized(nextMinimized);
   };
 }
 if (errorDismiss) {
@@ -81,6 +84,7 @@ if (errorDismiss) {
     clearErrorTimer();
     errorNoticeCount = 0;
     errorNoticePinned = false;
+    errorNoticeUserExpanded = false;
     setErrorMinimized(false);
     errorNotice.hidden = true;
     errorMessage.textContent = "";
@@ -88,7 +92,7 @@ if (errorDismiss) {
 }
 if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden && !errorNotice.hidden && errorNotice.dataset?.minimized !== "true" && !errorNoticePinned) {
+    if (!document.hidden && !errorNotice.hidden && errorNotice.dataset?.minimized !== "true" && !errorNoticePinned && !errorNoticeUserExpanded) {
       scheduleErrorMinimize();
     }
   });

@@ -51,12 +51,13 @@ test('error notice auto-minimizes after 5s, expands to read without re-hiding, c
   const nodes = {'studio-error-notice':notice,'studio-error-message':message,'studio-error-toggle':toggle,'studio-error-dismiss':dismiss};
   const body = {append(child) { child.parentElement = this; }};
   const timers = [];
+  const docListeners = {};
   let nextId = 1;
   const source = fs.readFileSync(__dirname + '/../studio.js', 'utf8');
   const segment = source.slice(source.indexOf('const errorNotice ='), source.indexOf('const modeSelector ='));
   const ctx = vm.createContext({
     get: id => nodes[id],
-    document: {body, querySelector: () => null},
+    document: {body, hidden: false, querySelector: () => null, addEventListener: (type, cb) => { docListeners[type] = cb; }},
     setTimeout: (cb, ms) => { const t = {id: nextId++, cb, ms, cleared: false}; timers.push(t); return t.id; },
     clearTimeout: id => { const t = timers.find(x => x.id === id); if (t) t.cleared = true; },
   });
@@ -119,13 +120,30 @@ test('error notice auto-minimizes after 5s, expands to read without re-hiding, c
   assert.equal(timers.length, beforePin, 'remains pinned until cleared');
   dismiss.onclick();
 
-  // Hidden tab skips auto-minimize timer until visible
+  // Hidden tab skips auto-minimize timer until visibilitychange fires
   ctx.document.hidden = true;
   ctx.show('Hidden tab alert');
   assert.equal(timers.length, beforePin);
   ctx.document.hidden = false;
-  ctx.show('Visible tab alert');
+  docListeners.visibilitychange();
   assert.equal(timers.length, beforePin + 1);
   timers.at(-1).cb();
-  assert.equal(toggle.textContent, 'Alert (2) · Read');
+  assert.equal(notice.dataset.minimized, 'true');
+  assert.equal(toggle.textContent, 'Alert · Read');
+
+  // Clicking Read cancels timer and switching tabs away/back does NOT re-arm auto-minimize
+  toggle.onclick();
+  assert.equal(notice.dataset.minimized, 'false');
+  ctx.document.hidden = true;
+  docListeners.visibilitychange();
+  ctx.document.hidden = false;
+  docListeners.visibilitychange();
+  assert.equal(timers.length, beforePin + 1, 'user-expanded alert stays open across visibilitychange');
+
+  // Clear resets state so a fresh alert auto-minimizes normally again
+  dismiss.onclick();
+  ctx.show('Fresh after clear');
+  assert.equal(timers.length, beforePin + 2);
+  timers.at(-1).cb();
+  assert.equal(toggle.textContent, 'Alert · Read');
 });
