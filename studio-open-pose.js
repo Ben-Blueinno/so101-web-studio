@@ -239,7 +239,7 @@ function createOpenPoseUI({label, get, api, setBusy, render, onArm = () => {}, o
       const summary = readOnly ? "" : routeSummary(prepared);
       const prompt = readOnly
         ? "All six joints already match the midpoint. This review reads the encoders without changing goals or torque."
-        : `Review all ${prepared.plan.total_count} checked moves on Arm ${label}, including any temporary detours. Confirming enables holding torque if needed. After holding is verified, clear hands and supports during the 5-second countdown. Each movement has a 1-second warning. Watch the arm and keep Stop within reach.`;
+        : `Review all ${prepared.plan.total_count} checked moves on Arm ${label}, including any temporary detours. Confirming enables holding torque if needed. After holding is verified, clear hands and supports during the 5-second countdown. Consecutive same-joint, same-direction ordinary moves run continuously after the initial 1-second warning; joint switches, reversals, and recovery steps each pause for 1 second. Watch the arm and keep Stop within reach.`;
       const recovery = prepared.recovery_label
         ? " Supervised lift-away checks the nominal path only, up to 1° or 1 gripper percentage point per command. Feedback can detect a deviation after it happens." : "";
       const match = prepared.requires_model_match

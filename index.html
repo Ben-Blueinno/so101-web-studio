@@ -6,9 +6,9 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.12.23-first-use-lekiwi-r5">
-<link rel="stylesheet" href="studio-editor.css?v=2026.12.23-first-use-lekiwi-r5">
-<link rel="stylesheet" href="codebook.css?v=2026.12.23-first-use-lekiwi-r5">
+<link rel="stylesheet" href="studio.css?v=2026.12.23-first-use-lekiwi-r6">
+<link rel="stylesheet" href="studio-editor.css?v=2026.12.23-first-use-lekiwi-r6">
+<link rel="stylesheet" href="codebook.css?v=2026.12.23-first-use-lekiwi-r6">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
   <symbol id="glyph-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 0 1 5.6 0c0 2-2.8 2.1-2.8 4.2"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="glyph-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -721,45 +721,48 @@ run_route(robot)</code></pre>
 </footer>
 <div id="studio-error-notice" class="studio-error-notice" hidden>
   <p id="studio-error-message" role="alert"></p>
-  <button type="button" id="studio-error-dismiss" aria-label="Dismiss error notification">×</button>
+  <div class="studio-error-actions">
+    <button type="button" id="studio-error-toggle" class="studio-error-toggle" aria-expanded="true" aria-controls="studio-error-message" aria-label="Minimize notification">Minimize</button>
+    <button type="button" id="studio-error-dismiss" aria-label="Clear error notification">Clear</button>
+  </div>
 </div>
 <div id="studio-watch-banner" class="studio-watch-banner" hidden role="status" aria-live="polite">
   <p id="studio-watch-message">Holding within gravity-droop band · Press Stop to freeze and clear watches.</p>
   <button type="button" id="stop-watch-hold" class="stop">Stop hold</button>
 </div>
-<script src="so101-tabletop-model.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="so101-route-settings.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="so101-viewer.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="bench-geometry.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="bench-map.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="bench-planner.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="bench-runtime.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="pages-compiler.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="pages-serial.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="arm-config.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="motor-health.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="lekiwi-build.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="lekiwi-base.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="arm-verification.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="open-pose.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="pages-arm.js?v=2026.12.23-first-use-lekiwi-r5"></script>
+<script src="so101-tabletop-model.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="so101-route-settings.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="so101-viewer.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="bench-geometry.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="bench-map.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="bench-planner.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="bench-runtime.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="pages-compiler.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="pages-serial.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="arm-config.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="motor-health.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="lekiwi-build.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="lekiwi-base.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="arm-verification.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="open-pose.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="pages-arm.js?v=2026.12.23-first-use-lekiwi-r6"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
-<script src="python-editor.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="codebook.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-dropdowns.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-arm-config.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="manual-pose-guide.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-range-fault.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-open-pose.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-torque-release.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-arm-verification.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="setup-workflow.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-bench-map.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-setup-workflow.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio-lekiwi.js?v=2026.12.23-first-use-lekiwi-r5"></script>
-<script src="studio.js?v=2026.12.23-first-use-lekiwi-r5"></script>
+<script src="python-editor.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="codebook.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-dropdowns.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-arm-config.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="manual-pose-guide.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-range-fault.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-open-pose.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-torque-release.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-arm-verification.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="setup-workflow.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-bench-map.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-setup-workflow.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio-lekiwi.js?v=2026.12.23-first-use-lekiwi-r6"></script>
+<script src="studio.js?v=2026.12.23-first-use-lekiwi-r6"></script>
 </html>

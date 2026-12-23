@@ -139,11 +139,14 @@ const hostedArm = (() => {
     return {running: Boolean(active), phase: arm?.moving ? "moving" : active?.phase ?? "idle",
       bench: arm?.bench.status(arm.current), warning: active?.warning, progress: active?.progress, arm: arm?.snapshot(), model_pose, report: openReports[label]};
   }
-  function reviewedPoseDrift(arm, reviewed, actual, phase) {
-    const tolerance = 0.5;
+  function reviewedPoseDrift(arm, reviewed, actual, phase, {allowDroop = false} = {}) {
     const joints = SERIAL_JOINTS.flatMap(joint => {
-      const difference = Math.abs(actual[joint] - reviewed[joint]) * arm.scale(joint);
-      if (difference <= tolerance + 1e-9) return [];
+      const band = allowDroop && typeof droopBandDeg === "function" ? droopBandDeg(joint) : 0;
+      const bandTicks = allowDroop && typeof droopBandTicks === "function" ? droopBandTicks(joint) : 0;
+      const tolerance = Math.max(0.5, band);
+      const errTicks = Math.abs(actual[joint] - reviewed[joint]);
+      const difference = errTicks * arm.scale(joint);
+      if (difference <= tolerance + 1e-9 && !(band > 0 && errTicks > bandTicks)) return [];
       return [{joint, reviewed_raw:reviewed[joint], actual_raw:actual[joint],
         reviewed:arm.units(joint,reviewed[joint]), measured:arm.units(joint,actual[joint]),
         error:difference, tolerance, unit:joint === "gripper" ? "%" : "°"}];
@@ -229,8 +232,8 @@ const hostedArm = (() => {
     if (bench.status(arm.current).model_match !== "confirmed" && data.model_match_confirmed !== true)
       throw new Error("Confirm that the measured model, jaw and mounting match the physical arm.");
     if (reviewed.plan.steps.length) requireOutput();
-    const requireReviewedPose = (phase = "before_holding") => {
-      reviewedPoseDrift(arm, reviewed.plan.start_raw, arm.current, phase);
+    const requireReviewedPose = (phase = "before_holding", {allowDroop = false} = {}) => {
+      reviewedPoseDrift(arm, reviewed.plan.start_raw, arm.current, phase, {allowDroop});
       const outside = checkMidpointReference(arm.current, configuration.calibration).unreached;
       if (outside.some(joint => !reviewed.plan.commanded_joints.includes(joint))) throw new Error("An initially aligned joint left the midpoint band. Preview again.");
     };
@@ -316,13 +319,54 @@ const hostedArm = (() => {
       }
       arm.holdUnverified = false;
       const first = validated.steps[0];
-      const guardHolding = raw => bench.checkEdge(raw,{[first.joint]:first.raw_target},first,
-        first.kind === "ordinary" && validated.droop_bands ? {droop_active: true} : undefined);
+      const allowHoldingDroop = Boolean(first.kind === "ordinary" && validated.droop_bands);
+      const syncHoldingWatches = raw => {
+        if (!allowHoldingDroop) return;
+        for (const j of SERIAL_JOINTS) {
+          const band = typeof droopBandDeg === "function" ? droopBandDeg(j) : 0;
+          if (!(band > 0)) continue;
+          const target = reviewed.plan.start_raw[j];
+          const errTicks = Math.abs(raw[j] - target);
+          const errDeg = errTicks * arm.scale(j);
+          const bandTicks = typeof droopBandTicks === "function" ? droopBandTicks(j) : 0;
+          const prev = arm.watches?.[j];
+          if (errDeg > 0.5 + 1e-9 && errDeg <= band + 1e-9 && errTicks <= bandTicks) {
+            const same = prev?.state === "armed" && prev.target_raw === target && prev.expected_raw === target;
+            arm.watches[j] = {state: "armed", target_raw: target, expected_raw: target,
+              band_deg: band, band_ticks: bandTicks, s_eff: Math.sign(raw[j] - target), alerted: false};
+            if (!same) arm.resetWatchTimers?.([j]);
+          } else if (errDeg <= 0.5 + 1e-9 && prev?.state === "armed") {
+            arm.watches[j] = {state: "idle"};
+            if (!arm.hasArmedWatches?.()) arm.resetWatchTimers?.();
+            else arm.resetWatchTimers?.([j]);
+          }
+        }
+      };
+      const guardHolding = raw => {
+        if (!allowHoldingDroop) return bench.checkEdge(raw, {[first.joint]: first.raw_target}, first);
+        const opts = arm.armedWatchOptions(raw, {droopActive: true, expected: first.expected_raw, exactExpected: true});
+        return bench.checkEdge(raw, {[first.joint]: first.raw_target}, first, opts);
+      };
+      const verifyHoldingPostTorque = phase => {
+        unchanged();
+        bench.readSample(arm.current);
+        requireReviewedPose(phase, {allowDroop: allowHoldingDroop});
+        syncHoldingWatches(arm.current);
+        if (arm.hasArmedWatches?.()) {
+          const breaches = arm.evaluateWatchProtection?.(arm.armedWatchJoints()) ?? [];
+          if (breaches.length) {
+            const err = new Error(breaches[0].reason);
+            err.watchBreach = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: breaches[0].joint, reason: breaches[0].reason};
+            throw err;
+          }
+        }
+        guardHolding(arm.current);
+      };
       await holdSupportedPose(arm, reviewed.plan.start_raw, identity, guardHolding, holdingEvidence);
       unchanged();
       arm.current = await arm.bus.positions();
       arm.pushTelemetrySamples?.(SERIAL_JOINTS);
-      unchanged(); bench.readSample(arm.current); requireReviewedPose("preparing_hold"); guardHolding(arm.current);
+      verifyHoldingPostTorque("preparing_hold");
       run.phase = "holding_countdown";
       const deadline = Date.now() + 5000;
       run.warning = {holding: true, delay_ms: 5000, deadline_ms: deadline};
@@ -332,7 +376,7 @@ const hostedArm = (() => {
         unchanged();
         arm.current = await arm.bus.positions();
         arm.pushTelemetrySamples?.(SERIAL_JOINTS);
-        unchanged(); bench.readSample(arm.current); requireReviewedPose("holding_countdown"); guardHolding(arm.current);
+        verifyHoldingPostTorque("holding_countdown");
       }
       run.warning = undefined;
       run.phase = "warning";
@@ -344,11 +388,80 @@ const hostedArm = (() => {
       openReports[label] = {...reviewed.summary,registration:bench.registration,...report};
     } catch (error) {
       arm.stopped = true;
+      let errText = String(error.message ?? error);
       if (["holding", "holding_countdown"].includes(run.phase) && (!run.stopRequested || error.incomplete_scan)) {
         arm.recordMotionFailure(error, {}, {phase:run.phase, ...holdingEvidence});
         if (error.review_drift) arm.motionFailure.review_drift = error.review_drift;
       }
-      const report = {schema_version: 1, operation: "reach_open_pose", outcome: run.stopRequested ? "stopped" : "failed", steps: [], error: String(error.message ?? error), final_pose: null, unrun_count: reviewed.plan.total_count};
+      if (arm.hasArmedWatches?.()) {
+        if (run.stopRequested && !error?.watchBreach && typeof arm.releaseOrAlert === "function") {
+          const res = await arm.releaseOrAlert("stop");
+          if (res?.alert?.message) errText = `${errText} ${res.alert.message}`;
+        } else {
+          const armedJoints = arm.armedWatchJoints();
+          let cleaned = false;
+          try {
+            let scanErr = null;
+            try {
+              arm.current = await arm.bus.positions({allowFaults: true});
+              arm.pushTelemetrySamples?.(SERIAL_JOINTS);
+            } catch (e) {
+              scanErr = e instanceof Error ? e : new Error(String(e));
+            }
+            const sinkRaw = {...arm.current, ...(scanErr?.incomplete_scan?.actual_raw ?? {})};
+            const holdErr = await arm.freezeHealthyWatches(armedJoints, sinkRaw);
+            let globalFault = null;
+            if (!scanErr) {
+              for (const j of SERIAL_JOINTS) {
+                const st = arm.bus.feedback?.[j]?.status ?? 0;
+                if (st !== 0) {
+                  globalFault = `${JOINTS[j] ?? j} reported status 0x${st.toString(16)}.`;
+                  break;
+                }
+              }
+              if (!globalFault) {
+                try {
+                  arm.validatePositions(sinkRaw);
+                  const poseBound = arm.bench.pose(sinkRaw);
+                  if (!poseBound?.valid) {
+                    globalFault = `Tabletop clearance lost: ${poseBound?.reasons?.join(", ") || "invalid pose"}.`;
+                  }
+                } catch (e) { globalFault = String(e.message ?? e); }
+              }
+            }
+            const driftBreach = Boolean(error?.review_drift);
+            const isBreach = Boolean(error?.watchBreach || driftBreach);
+            const unverified = Boolean(scanErr || holdErr || globalFault);
+            if (unverified || driftBreach) arm.invalidateHold?.();
+            arm.resetWatchTimers?.();
+            for (const j of armedJoints) {
+              arm.watches[j] = {state: unverified ? "faulted" : "idle", alerted: Boolean(isBreach || unverified)};
+            }
+            const cutoff = " Keep the arm supported and use the power cutoff if motion continues.";
+            if (isBreach || unverified) {
+              const baseMsg = error?.watchBreach?.reason ??
+                (scanErr ? `Watch freeze scan failed: ${scanErr.message}.` :
+                  globalFault ? `Watch freeze detected fault: ${globalFault}` :
+                    holdErr ? `Watch freeze failed: ${holdErr.message}` : errText);
+              arm.watchAlert = {
+                code: error?.watchBreach?.code ?? (driftBreach ? "SETTLE_WATCH_DROOP_EXCEEDED" : "SETTLE_WATCH_CHECK_FAILED"),
+                joint: error?.watchBreach?.joint ?? error?.review_drift?.joints?.[0]?.joint ?? armedJoints[0],
+                message: baseMsg + (unverified ? cutoff : ""),
+                at: Date.now(),
+              };
+            }
+            if (unverified) errText = `${errText}${cutoff}`;
+            cleaned = true;
+          } finally {
+            if (!cleaned) {
+              arm.invalidateHold?.();
+              arm.resetWatchTimers?.();
+              for (const j of armedJoints) arm.watches[j] = {state: "faulted", alerted: true};
+            }
+          }
+        }
+      }
+      const report = {schema_version: 1, operation: "reach_open_pose", outcome: run.stopRequested ? "stopped" : "failed", steps: [], error: errText, final_pose: null, unrun_count: reviewed.plan.total_count};
       try {
         arm.current = await arm.bus.positions(); arm.validatePositions(arm.current);
         report.final_pose = {...arm.current};

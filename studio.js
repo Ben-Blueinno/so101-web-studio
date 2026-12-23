@@ -24,8 +24,34 @@ let watchBannerDialog = null, stoppingWatchHold = false;
 const lastShownAlertAt = {};
 const errorNotice = get("studio-error-notice");
 const errorMessage = get("studio-error-message");
-let errorNoticeDialog;
-function showStudioError(message) {
+const errorToggle = get("studio-error-toggle");
+const errorDismiss = get("studio-error-dismiss");
+let errorNoticeDialog, errorMinimizeTimer, errorNoticeCount = 0, errorNoticePinned = false, errorNoticeUserExpanded = false;
+function clearErrorTimer() {
+  if (errorMinimizeTimer !== undefined && typeof clearTimeout === "function") clearTimeout(errorMinimizeTimer);
+  errorMinimizeTimer = undefined;
+}
+function setErrorMinimized(minimized) {
+  if (errorNotice.dataset) errorNotice.dataset.minimized = minimized ? "true" : "false";
+  if (!errorToggle) return;
+  const label = errorNoticeCount > 1 ? `Alert (${errorNoticeCount}) · Read` : "Alert · Read";
+  errorToggle.textContent = minimized ? label : "Minimize";
+  errorToggle.setAttribute?.("aria-expanded", minimized ? "false" : "true");
+  errorToggle.setAttribute?.("aria-controls", "studio-error-message");
+  errorToggle.setAttribute?.("aria-label", minimized ? `${label} notification` : "Minimize notification");
+}
+function scheduleErrorMinimize() {
+  clearErrorTimer();
+  if (errorNoticePinned || typeof setTimeout !== "function") return;
+  if (typeof document !== "undefined" && document.hidden) return;
+  errorMinimizeTimer = setTimeout(() => {
+    errorMinimizeTimer = undefined;
+    if (!errorNotice.hidden && !errorNoticePinned && !(typeof document !== "undefined" && document.hidden)) {
+      setErrorMinimized(true);
+    }
+  }, 5000);
+}
+function showStudioError(message, {autoMinimize = true} = {}) {
   const modal = document.querySelector("dialog:modal");
   if (modal) {
     modal.append(errorNotice);
@@ -37,10 +63,40 @@ function showStudioError(message) {
       }, {once:true});
     }
   } else if (errorNotice.parentElement !== document.body) document.body.append(errorNotice);
+  errorNoticeCount = errorNotice.hidden ? 1 : errorNoticeCount + 1;
+  if (!autoMinimize) errorNoticePinned = true;
+  errorNoticeUserExpanded = false;
   errorNotice.hidden = false;
   errorMessage.textContent = message;
+  setErrorMinimized(false);
+  scheduleErrorMinimize();
 }
-get("studio-error-dismiss").onclick = () => { errorNotice.hidden = true; errorMessage.textContent = ""; };
+if (errorToggle) {
+  errorToggle.onclick = () => {
+    clearErrorTimer();
+    const nextMinimized = errorNotice.dataset?.minimized !== "true";
+    errorNoticeUserExpanded = !nextMinimized;
+    setErrorMinimized(nextMinimized);
+  };
+}
+if (errorDismiss) {
+  errorDismiss.onclick = () => {
+    clearErrorTimer();
+    errorNoticeCount = 0;
+    errorNoticePinned = false;
+    errorNoticeUserExpanded = false;
+    setErrorMinimized(false);
+    errorNotice.hidden = true;
+    errorMessage.textContent = "";
+  };
+}
+if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && !errorNotice.hidden && errorNotice.dataset?.minimized !== "true" && !errorNoticePinned && !errorNoticeUserExpanded) {
+      scheduleErrorMinimize();
+    }
+  });
+}
 const modeSelector = get("robot-mode");
 const taskStages = new Map([...document.querySelectorAll("[data-task-stage]")].map(stage => [
   stage.dataset.taskStage, stage,
@@ -65,7 +121,7 @@ function surfaceWatchAlerts(alerts, arms) {
     const key = `${alert.at ?? ""}:${alert.code ?? ""}:${alert.message}`;
     if (lastShownAlertAt[label] === key) continue;
     lastShownAlertAt[label] = key;
-    showStudioError(`Arm ${label} · ${alert.message}`);
+    showStudioError(`Arm ${label} · ${alert.message}`, {autoMinimize: false});
     shown++;
   }
   return shown;
