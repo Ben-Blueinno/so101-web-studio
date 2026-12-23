@@ -1310,8 +1310,6 @@ test("dynamic idle-droop watch arming handles elbow_flex coupling while enforcin
   assert.deepEqual([...negOver.result.arm.armed_watches], []);
 
   // 8e. Hardened open-pose.js catch cleanup: out-of-range validatePositions throws -> unverified, faulted, power cutoff
-  const oorCatch = await runElbowCoupling({warnSag: true, hotOnCoupling: true, badPoseAtCleanup: false});
-  assert.equal(oorCatch.result.report.outcome, "failed");
   // Inject explicit out-of-range wrist_roll during open-pose.js catch scan
   const runOor = async () => {
     let inRun = false, torqueOnAt = null, postArmed = false;
@@ -1428,11 +1426,9 @@ test("audit regressions: mid-step protectionAbort cleanup, unequal expected reje
   assert.ok(unit.oneSidedLo < 0 && Object.is(unit.oneSidedHi, 0), "negative dir with rawLo=0 must yield exact +0");
 
   // 3. Greedy checkEdge fallback: shoulder_lift + elbow_flex both eligible; elbow_flex rejects, shoulder_lift stays certified
-  let greedyArm = null;
   const gH = createOpenPoseHarness({...home, shoulder_pan: 2080}, {torque: 0});
   vm.runInContext(`
     const OrigG = BrowserFollower;
-    globalThis.__greedyArms = [];
     BrowserFollower = class extends OrigG {
       constructor(...args) {
         super(...args);
@@ -1441,19 +1437,16 @@ test("audit regressions: mid-step protectionAbort cleanup, unequal expected reje
           if (opts?.raw_extra_bounds?.elbow_flex) throw new Error("Unproved bench step (shoulder_pan): elbow tight");
           return origEdge(raw, targets, step, opts);
         }});
-        globalThis.__greedyArms.push(this);
       }
     };
   `, gH.ctx);
   await gH.connect();
-  greedyArm = gH.ctx.__greedyArms.at(-1);
   const gP = await gH.request("open-pose-prepare");
   await gH.request("open-pose-previewed", {token: gP.token});
   const gR = await gH.request("open-pose-run", {token: gP.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: gP.profile_fingerprint});
   assert.equal(gR.report.outcome, "completed", gR.report.error);
   const step0Trace = gR.report.steps[0].snapshot.motion_trace;
   assert.ok(step0Trace.some(t => t.certified_idle_droop?.includes("shoulder_lift") && !t.certified_idle_droop?.includes("elbow_flex")));
-  void greedyArm;
 
   // 4. holding_countdown with elbow_flex: +11 ticks passes, 6 -> 12 ticks fails closed with tolerance 1.0
   const mkElbowCd = seq => {

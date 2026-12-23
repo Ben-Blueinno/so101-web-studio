@@ -401,6 +401,19 @@ test('allows bounded low-effort near-target settling without relaxing arrival ac
   assert.equal(run.commands.filter(c => c.register === 42).length, 1);
 });
 
+test('allows bounded low-effort settling up to 1.5 deg for live 12-tick elbow_flex I=1 ramp without relaxing arrival accuracy', async () => {
+  const run = controller({targets: {elbow_flex: 2040},
+    onSample({now, pose, exactAt}) {
+      if (exactAt !== undefined) pose.elbow_flex = now < 5000 ? 2028 : 2040;
+      run.arm.bus.feedback = {elbow_flex: {sampled_at: now, drive_pct: 18.5, current_mA: 130,
+        voltage: 7.2, temperature: 29, status: 0}};
+    },
+  });
+  await run.arm.moveTogether(run.targets, run.expected);
+  assert.ok(run.clock() >= 5500);
+  assert.equal(run.commands.filter(c => c.register === 42).length, 1);
+});
+
 test('near-target settling remains bounded and never accepts a persistent 0.53 degree error', async () => {
   const run = controller({targets: {elbow_flex: 2040},
     onSample({now, pose, exactAt}) {

@@ -1549,7 +1549,7 @@ class BrowserFollower {
           const voltMin = this.healthProfile ? health.lowVoltage : 7;
           const voltMax = this.healthProfile?.maxVoltage ?? 8;
           const tempMax = this.healthProfile ? Math.min(50, health.hotCelsius - 5) : 50;
-          const boundedSettling = !recovery && joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
+          const boundedSettling = !recovery && joint !== "gripper" && error * axis.scale <= 1.5 && now - start < 8000 &&
             feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 &&
             feedback.status === 0 && driveCheck >= 0 && driveCheck <= 30 &&
             feedback.current_mA >= 0 && feedback.current_mA < 800 &&
