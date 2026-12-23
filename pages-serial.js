@@ -570,6 +570,40 @@ class BrowserFollower {
     return {allowed_deg, start_box_rad, raw_extra_bounds, droop_active: Boolean(droopActive)};
   }
 
+  stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts = null) {
+    const merged = {
+      ...(baseOpts ?? {}),
+      start_box_rad: {...(baseOpts?.start_box_rad ?? {})},
+      raw_extra_bounds: {...(baseOpts?.raw_extra_bounds ?? {})},
+    };
+    // Track ONLY newly added idle-joint slack so armed watch joints keep their
+    // existing fromFresh drift check on non-exact Python routes.
+    const addedSlack = {};
+    let expanded = false;
+    const tickRad = (2 * Math.PI) / 4095;
+    for (const j of SERIAL_JOINTS) {
+      if (Object.hasOwn(targets, j) || merged.raw_extra_bounds[j] !== undefined) continue;
+      const ref = stationaryRaw?.[j];
+      const q = raw?.[j];
+      if (!Number.isInteger(ref) || !Number.isInteger(q) || ref === q || Math.abs(q - ref) * this.scale(j) > .5 + 1e-9) continue;
+      const baseDrift = Math.floor((.5 + 1e-9) / this.scale(j));
+      const {range_min, range_max} = this.calibration[j];
+      const lo = Math.max(Math.min(0, ref - q), Math.min(0, range_min + baseDrift - q));
+      const hi = Math.min(Math.max(0, ref - q), Math.max(0, range_max - baseDrift - q));
+      if (lo < 0 || hi > 0) {
+        merged.raw_extra_bounds[j] = [lo, hi];
+        const dir = this.directions?.[j] === -1 ? -1 : 1;
+        const mult = j === "gripper" ? (this.bench?.registration?.jaw_rad_per_motor_rad ?? 1) : 1;
+        const r1 = dir * lo * tickRad * mult || 0;
+        const r2 = dir * hi * tickRad * mult || 0;
+        merged.start_box_rad[j] = [Math.min(r1, r2), Math.max(r1, r2)];
+        addedSlack[j] = [lo, hi];
+        expanded = true;
+      }
+    }
+    return {merged, addedSlack, expanded};
+  }
+
   async freezeHealthyWatches(armedJoints, sinkRaw) {
     const hold = {}, skipped = [];
     if (!this.bus.failure) {
@@ -1167,15 +1201,37 @@ class BrowserFollower {
     const droopBands = criteria.droop_bands;
     const identity = criteria.bench_config ?? this.benchConfig;
     const recoveryState = criteria.recovery_state ?? {};
+    const stationaryRaw = criteria.stationary_raw ?? expected;
+    let certifiedFreshSlack = {};
     const checkEdge = raw => {
       this.bench.requireMatch();
-      if (droopBands && !recovery) {
-        const opts = this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)});
-        this.bench.checkExpected(raw, expected, opts.allowed_deg);
-        return this.bench.checkEdge(raw, targets, step, opts);
+      if (recovery) {
+        this.bench.checkExpected(raw, expected);
+        certifiedFreshSlack = {};
+        return this.bench.checkEdge(raw, targets, step);
       }
-      this.bench.checkExpected(raw, expected);
-      return this.bench.checkEdge(raw, targets, step);
+      const baseOpts = droopBands
+        ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
+        : undefined;
+      this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
+      const {merged, addedSlack, expanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
+      if (expanded) {
+        try {
+          const res = this.bench.checkEdge(raw, targets, step, merged);
+          certifiedFreshSlack = addedSlack;
+          return res;
+        } catch (edgeErr) {
+          if (!/^(Unproved (simultaneous )?bench step|.*movement corridor outside raw calibration)/.test(String(edgeErr?.message ?? ""))) {
+            throw edgeErr;
+          }
+          const res = this.bench.checkEdge(raw, targets, step, baseOpts);
+          certifiedFreshSlack = {};
+          return res;
+        }
+      }
+      const res = this.bench.checkEdge(raw, targets, step, baseOpts);
+      certifiedFreshSlack = {};
+      return res;
     };
     try {
       this.current = await this.bus.positions();
@@ -1272,7 +1328,6 @@ class BrowserFollower {
             }
           }
         }
-        const stationaryRaw = criteria.stationary_raw ?? expected;
         const inactive = SERIAL_JOINTS.filter(joint => !Object.hasOwn(targets, joint));
         const samples = (reference, kind, tolerance) => inactive.map(joint => {
           const armed = droopBands && !recovery && this.watches[joint]?.state === "armed" ? this.watches[joint] : null;
@@ -1306,6 +1361,7 @@ class BrowserFollower {
           reviewed_raw: {...expected},
           stationary_raw: {...stationaryRaw}, stationary_tolerance: criteria.stationary_raw ? toleranceUnits : undefined,
           stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
+          fresh_slack: {...certifiedFreshSlack},
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
         let progressing = true;
@@ -1317,7 +1373,18 @@ class BrowserFollower {
           this.bench.readSample(this.current, window);
           this.bench.checkPose(this.current);
         }
-        const fromFresh = samples(fresh, "bench_start", .5).filter(s=>fresh[s.joint]!==stationaryRaw[s.joint]);
+        const fromFresh = samples(fresh, "bench_start", .5).filter(s => {
+          if (fresh[s.joint] === stationaryRaw[s.joint]) return false;
+          const sl = certifiedFreshSlack[s.joint];
+          if (!sl) return true;
+          const lo = fresh[s.joint] + sl[0], hi = fresh[s.joint] + sl[1];
+          if (s.actual_raw >= lo && s.actual_raw <= hi) return false;
+          const clampedRef = s.actual_raw < lo ? lo : hi;
+          s.expected_raw = clampedRef;
+          s.expected = this.units(s.joint, clampedRef);
+          s.error = Math.abs(s.actual_raw - clampedRef) * this.scale(s.joint);
+          return true;
+        });
         const drift = [...reviewed, ...stationary, ...fromFresh].filter(sample => sample.error > sample.tolerance);
         if (drift.length) {
           this.motionFailure = {code: "STATIONARY_JOINT_DRIFT", joints: drift};
