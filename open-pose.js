@@ -90,10 +90,10 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
         continue;
       }
       if (errTicks * scale > .5 + 1e-9) {
-        const bandDeg = allowIdleArm && !recovery && !frozenTargets && validated.droop_bands &&
-          typeof droopBandDeg === "function" ? droopBandDeg(joint) : 0;
+        const allowThisJoint = allowIdleArm && !recovery && !frozenTargets && (!step || joint !== step.joint) && validated.droop_bands;
+        const bandDeg = allowThisJoint && typeof droopBandDeg === "function" ? droopBandDeg(joint) : 0;
         const bandTicks = bandDeg > 0 && typeof droopBandTicks === "function" ? droopBandTicks(joint) : 0;
-        if (allowIdleArm && !recovery && !frozenTargets && validated.droop_bands &&
+        if (allowThisJoint &&
             arm.watches && typeof arm.armedWatchOptions === "function" &&
             bandDeg > 0 && bandTicks > 0 && errTicks <= bandTicks && errTicks * scale <= bandDeg + 1e-9) {
           const prevWatch = arm.watches[joint];
@@ -317,6 +317,12 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
             arm.invalidateHold?.();
             arm.resetWatchTimers?.();
             for (const j of armedJoints) arm.watches[j] = {state: "faulted", alerted: true};
+            arm.watchAlert ??= {
+              code: "SETTLE_WATCH_CHECK_FAILED",
+              joint: armedJoints[0],
+              message: "Watch cleanup failed unexpectedly. Keep the arm supported and use the power cutoff if motion continues.",
+              at: now(),
+            };
           }
         }
       }

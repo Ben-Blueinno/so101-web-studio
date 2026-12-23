@@ -614,6 +614,7 @@ class BrowserFollower {
       if (!(droopBands[j] > 0 && bandDeg > 0 && bandTicks > 0)) continue;
       if (!Number.isInteger(stationaryRaw?.[j]) || !Number.isInteger(raw?.[j])) continue;
       const exp = Number.isInteger(expected?.[j]) ? expected[j] : stationaryRaw[j];
+      if (exp !== stationaryRaw[j]) continue;
       const scale = this.scale(j);
       if (Math.abs(raw[j] - stationaryRaw[j]) * scale > .5 + 1e-9 || Math.abs(raw[j] - exp) * scale > .5 + 1e-9) continue;
       const minLegal = Math.max(stationaryRaw[j], exp) - bandTicks;
@@ -1244,12 +1245,13 @@ class BrowserFollower {
     this.activeJoints = Object.keys(targets);
     this.resetMotionEvidence();
     let issued = false, protectionAbort = null;
+    const newlyArmedIdle = new Set();
     const droopBands = criteria.droop_bands;
     const identity = criteria.bench_config ?? this.benchConfig;
     const recoveryState = criteria.recovery_state ?? {};
     const stationaryRaw = criteria.stationary_raw ?? expected;
     let certifiedFreshSlack = {}, certifiedIdleDroop = {};
-    const isExpectedEdgeErr = err => /^(Unproved (simultaneous )?bench step|.*movement corridor outside raw calibration)/.test(String(err?.message ?? ""));
+    const isExpectedEdgeErr = err => /^(Unproved (simultaneous )?bench step|[a-z_]+: (grouped )?movement corridor outside raw calibration)/.test(String(err?.message ?? ""));
     const checkEdge = raw => {
       this.bench.requireMatch();
       if (recovery) {
@@ -1426,6 +1428,7 @@ class BrowserFollower {
                 s_eff: Math.sign(this.current[j] - spec.target_raw) || 1,
                 alerted: false,
               };
+              newlyArmedIdle.add(j);
               this.resetWatchTimers([j]);
             }
           }
@@ -1660,24 +1663,87 @@ class BrowserFollower {
         ...(issued ? Object.keys(targets) : watch?.issued ? [watch.joint] : []),
         ...farOrMoving,
         ...armedAll,
+        ...newlyArmedIdle,
       ])];
-      let holdOk = true;
-      try {
-        await this.holdAfterFailure(freezeJoints, error);
-      } catch (holdErr) {
-        holdOk = false;
-        this.invalidateHold();
-        throw holdErr;
-      } finally {
-        for (const j of freezeJoints) this.watches[j] = {state: holdOk ? "idle" : "faulted", ...(protectionAbort ? {alerted: true} : {})};
-        this.resetWatchTimers(freezeJoints);
-        if (protectionAbort) {
+      if (protectionAbort) {
+        let cleaned = false;
+        const cutoff = " Keep the arm supported and use the power cutoff if motion continues.";
+        try {
+          let scanErr = null;
+          try {
+            this.current = await this.bus.positions({allowFaults: true});
+            this.pushTelemetrySamples(SERIAL_JOINTS);
+            if (this.motionFailure) {
+              this.motionFailure.abort_hold_raw = {...this.current};
+              this.motionFailure.abort_read_at = performance.now();
+            }
+          } catch (e) {
+            scanErr = e instanceof Error ? e : new Error(String(e));
+          }
+          const sinkRaw = {...this.current, ...(scanErr?.incomplete_scan?.actual_raw ?? {})};
+          const holdErr = await this.freezeHealthyWatches(freezeJoints, sinkRaw);
+          let globalFault = null;
+          if (!scanErr) {
+            for (const j of SERIAL_JOINTS) {
+              const st = this.bus.feedback?.[j]?.status ?? 0;
+              if (st !== 0) {
+                globalFault = `${JOINTS[j] ?? j} reported status 0x${st.toString(16)}.`;
+                break;
+              }
+            }
+            if (!globalFault) {
+              try {
+                this.validatePositions(sinkRaw);
+                const poseBound = this.bench?.pose?.(sinkRaw);
+                if (poseBound && !poseBound.valid) {
+                  globalFault = `Tabletop clearance lost: ${poseBound.reasons?.join(", ") || "invalid pose"}.`;
+                }
+              } catch (e) {
+                globalFault = String(e.message ?? e);
+              }
+            }
+          }
+          const unverified = Boolean(scanErr || holdErr || globalFault);
+          if (unverified) this.invalidateHold();
+          this.resetWatchTimers();
+          for (const j of freezeJoints) {
+            this.watches[j] = {state: unverified ? "faulted" : "idle", alerted: true};
+          }
+          const detail = scanErr ? ` Watch freeze scan failed: ${scanErr.message}.`
+            : globalFault ? ` Watch freeze detected fault: ${globalFault}`
+              : holdErr ? ` Watch freeze failed: ${holdErr.message}` : "";
           this.watchAlert = {
             code: protectionAbort.code,
             joint: protectionAbort.joint,
-            message: protectionAbort.reason + (holdOk ? "" : " Could not verify holding freeze; keep the arm supported and use the power cutoff if motion continues."),
+            message: protectionAbort.reason + detail + (unverified ? cutoff : ""),
             at: Date.now(),
           };
+          if (unverified) error.message += `${detail}${cutoff}`;
+          cleaned = true;
+        } finally {
+          if (!cleaned) {
+            this.invalidateHold();
+            this.resetWatchTimers();
+            for (const j of freezeJoints) this.watches[j] = {state: "faulted", alerted: true};
+            this.watchAlert ??= {
+              code: protectionAbort.code,
+              joint: protectionAbort.joint,
+              message: protectionAbort.reason + cutoff,
+              at: Date.now(),
+            };
+          }
+        }
+      } else {
+        let holdOk = true;
+        try {
+          await this.holdAfterFailure(freezeJoints, error);
+        } catch (holdErr) {
+          holdOk = false;
+          this.invalidateHold();
+          throw holdErr;
+        } finally {
+          for (const j of freezeJoints) this.watches[j] = {state: holdOk ? "idle" : "faulted"};
+          this.resetWatchTimers(freezeJoints);
         }
       }
       throw error;

@@ -1292,4 +1292,201 @@ test("dynamic idle-droop watch arming handles elbow_flex coupling while enforcin
   assert.equal(badPoseCatch.result.arm.holding, false);
   assert.equal(badPoseCatch.arm.watches.elbow_flex.state, "faulted");
   assert.match(badPoseCatch.result.arm.watch_alert.message, /power cutoff/i);
+
+  // 8c. Positive preFreeze / post-step path: elbow_flex sags 2047 -> 2053 strictly at step-less read #1 -> certifies, freezes, and completes
+  const preOk = await runElbowCoupling({start: {...home, shoulder_lift: 2020}, preFreezeSag: true});
+  assert.equal(preOk.result.report.outcome, "completed", preOk.result.report.error);
+  assert.equal(preOk.freezeWritten(), true);
+  assert.equal(preOk.result.report.final_pose.elbow_flex, 2053);
+  assert.deepEqual([...preOk.result.arm.armed_watches], []);
+
+  // 8d. Negative-direction sag (-11 ticks passes, -12 ticks fails)
+  const negOk = await runElbowCoupling({duringIdle: 2036});
+  assert.equal(negOk.result.report.outcome, "completed", negOk.result.report.error);
+  assert.equal(negOk.result.report.final_pose.elbow_flex, 2036);
+  const negOver = await runElbowCoupling({duringIdle: 2035});
+  assert.equal(negOver.result.report.outcome, "failed");
+  assert.equal(negOver.arm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.deepEqual([...negOver.result.arm.armed_watches], []);
+
+  // 8e. Hardened open-pose.js catch cleanup: out-of-range validatePositions throws -> unverified, faulted, power cutoff
+  const oorCatch = await runElbowCoupling({warnSag: true, hotOnCoupling: true, badPoseAtCleanup: false});
+  assert.equal(oorCatch.result.report.outcome, "failed");
+  // Inject explicit out-of-range wrist_roll during open-pose.js catch scan
+  const runOor = async () => {
+    let inRun = false, torqueOnAt = null, postArmed = false;
+    const h = createOpenPoseHarness({...home, shoulder_lift: 2020}, {
+      torque: 0,
+      onWrite({reg, values, now}) { if (reg === 40 && Object.values(values)[0] === 1 && torqueOnAt === null) torqueOnAt = now; },
+      sample({pose, bus, now}) {
+        if (!inRun || torqueOnAt === null || now - torqueOnAt < 5100) return;
+        pose.elbow_flex = 2053;
+        bus.feedback.elbow_flex.position_raw = 2053;
+        const a = h.ctx.__dynArms?.at(-1);
+        if (a?.watches?.elbow_flex?.state === "armed") {
+          bus.feedback.elbow_flex.temperature = 65;
+          if (postArmed) { pose.wrist_roll = 4096; bus.feedback.wrist_roll.position_raw = 4096; }
+          postArmed = true;
+        }
+      },
+    });
+    vm.runInContext(`const OrigO=BrowserFollower; globalThis.__dynArms=[]; BrowserFollower=class extends OrigO{constructor(...args){super(...args);globalThis.__dynArms.push(this);}};`, h.ctx);
+    await h.connect();
+    const p = await h.request("open-pose-prepare");
+    await h.request("open-pose-previewed", {token: p.token});
+    inRun = true;
+    const r = await h.request("open-pose-run", {token: p.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {r, arm: h.ctx.__dynArms.at(-1)};
+  };
+  const oor = await runOor();
+  assert.equal(oor.r.report.outcome, "failed");
+  assert.equal(oor.r.arm.holding, false);
+  assert.equal(oor.arm.watches.elbow_flex.state, "faulted");
+  assert.match(oor.r.arm.watch_alert.message, /power cutoff/i);
+});
+
+test("audit regressions: mid-step protectionAbort cleanup, unequal expected rejection, negative dir, greedy fallback, and elbow holding countdown", async () => {
+  // 1. Mid-step protectionAbort inside moveTogether (NO warnSag) with non-armed wrist_roll status=0x04
+  const runMidProtection = async ({faultWrist = false, badPose = false}) => {
+    let inRun = false, liftIssued = false;
+    const h = createOpenPoseHarness({...home, shoulder_lift: 1094}, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 42 && Object.keys(values).length === 1 && Object.hasOwn(values, "shoulder_lift")) liftIssued = true;
+      },
+      sample({pose, bus}) {
+        if (!inRun || !liftIssued) return;
+        pose.elbow_flex = 2053;
+        bus.feedback.elbow_flex.position_raw = 2053;
+        bus.feedback.elbow_flex.temperature = 65;
+        const a = h.ctx.__midArms?.at(-1);
+        if (faultWrist && a?.watches?.elbow_flex?.state === "armed") bus.feedback.wrist_roll.status = 0x04;
+      },
+    });
+    vm.runInContext(`
+      const OrigMP = BrowserFollower;
+      globalThis.__midArms = [];
+      BrowserFollower = class extends OrigMP {
+        constructor(...args) {
+          super(...args);
+          if (${badPose}) {
+            const origPose = this.bench.pose;
+            this.bench = Object.freeze({...this.bench, pose: (raw, opts) => {
+              if (this.watches?.elbow_flex?.state === "armed" && this.bus.feedback?.elbow_flex?.temperature >= 65) {
+                return {valid: false, reasons: ["below 10 mm ordinary clearance"]};
+              }
+              return origPose(raw, opts);
+            }});
+          }
+          globalThis.__midArms.push(this);
+        }
+      };
+    `, h.ctx);
+    await h.connect();
+    const p = await h.request("open-pose-prepare");
+    await h.request("open-pose-previewed", {token: p.token});
+    inRun = true;
+    const r = await h.request("open-pose-run", {token: p.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {h, r, arm: h.ctx.__midArms.at(-1)};
+  };
+
+  const midFault = await runMidProtection({faultWrist: true});
+  assert.equal(midFault.r.report.outcome, "failed");
+  assert.equal(midFault.r.arm.holding, false);
+  assert.equal(midFault.arm.watches.elbow_flex.state, "faulted");
+  assert.match(midFault.r.arm.watch_alert.message, /power cutoff/i);
+  assert.ok(!midFault.h.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1 && Object.hasOwn(w.values, "wrist_roll")), "must not write goal to faulting wrist_roll");
+
+  const midBadPose = await runMidProtection({badPose: true});
+  assert.equal(midBadPose.r.report.outcome, "failed");
+  assert.equal(midBadPose.r.arm.holding, false);
+  assert.equal(midBadPose.arm.watches.elbow_flex.state, "faulted");
+  assert.match(midBadPose.r.arm.watch_alert.message, /power cutoff/i);
+
+  // 2. idleDroopCandidates rejects unequal expected !== stationaryRaw; mergeIdleDroopOptions handles dir=-1 and avoids -0
+  const uH = createOpenPoseHarness(home);
+  await uH.connect();
+  const unit = vm.runInContext(`(() => {
+    const hPose = ${JSON.stringify(home)};
+    const negDirs = {...${JSON.stringify(fixture.directions)}, elbow_flex: -1};
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, negDirs, hPose);
+    const unequal = a.idleDroopCandidates(hPose, hPose, {...hPose, elbow_flex: 2050}, {shoulder_pan: 2055}, DROOP_BAND_DEG);
+    const valid = a.idleDroopCandidates(hPose, hPose, hPose, {shoulder_pan: 2055}, DROOP_BAND_DEG);
+    const merged = a.mergeIdleDroopOptions(null, hPose, valid);
+    const oneSided = a.mergeIdleDroopOptions(null, hPose, [{joint: "elbow_flex", minLegal: 2047, maxLegal: 2058}]);
+    return {
+      unequalJoints: unequal.map(x => x.joint),
+      validJoints: valid.map(x => x.joint),
+      elbowBox: merged.start_box_rad.elbow_flex,
+      oneSidedLo: oneSided.start_box_rad.elbow_flex[0],
+      oneSidedHi: oneSided.start_box_rad.elbow_flex[1],
+    };
+  })()`, uH.ctx);
+  assert.ok(!unit.unequalJoints.includes("elbow_flex"), "must reject unequal expected !== stationaryRaw");
+  assert.ok(unit.validJoints.includes("elbow_flex"));
+  assert.ok(unit.elbowBox[0] < 0 && unit.elbowBox[1] > 0);
+  assert.ok(unit.oneSidedLo < 0 && Object.is(unit.oneSidedHi, 0), "negative dir with rawLo=0 must yield exact +0");
+
+  // 3. Greedy checkEdge fallback: shoulder_lift + elbow_flex both eligible; elbow_flex rejects, shoulder_lift stays certified
+  let greedyArm = null;
+  const gH = createOpenPoseHarness({...home, shoulder_pan: 2080}, {torque: 0});
+  vm.runInContext(`
+    const OrigG = BrowserFollower;
+    globalThis.__greedyArms = [];
+    BrowserFollower = class extends OrigG {
+      constructor(...args) {
+        super(...args);
+        const origEdge = this.bench.checkEdge;
+        this.bench = Object.freeze({...this.bench, checkEdge: (raw, targets, step, opts) => {
+          if (opts?.raw_extra_bounds?.elbow_flex) throw new Error("Unproved bench step (shoulder_pan): elbow tight");
+          return origEdge(raw, targets, step, opts);
+        }});
+        globalThis.__greedyArms.push(this);
+      }
+    };
+  `, gH.ctx);
+  await gH.connect();
+  greedyArm = gH.ctx.__greedyArms.at(-1);
+  const gP = await gH.request("open-pose-prepare");
+  await gH.request("open-pose-previewed", {token: gP.token});
+  const gR = await gH.request("open-pose-run", {token: gP.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: gP.profile_fingerprint});
+  assert.equal(gR.report.outcome, "completed", gR.report.error);
+  const step0Trace = gR.report.steps[0].snapshot.motion_trace;
+  assert.ok(step0Trace.some(t => t.certified_idle_droop?.includes("shoulder_lift") && !t.certified_idle_droop?.includes("elbow_flex")));
+  void greedyArm;
+
+  // 4. holding_countdown with elbow_flex: +11 ticks passes, 6 -> 12 ticks fails closed with tolerance 1.0
+  const mkElbowCd = seq => {
+    let torqueOn = false, firstSingle = false, tick = 0;
+    const h = createOpenPoseHarness({...home, shoulder_lift: 2067, elbow_flex: 2080}, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 40 && Object.values(values)[0] === 1) torqueOn = true;
+        if (reg === 42 && Object.keys(values).length === 1) firstSingle = true;
+      },
+      sample({pose, bus}) {
+        if (torqueOn && tick >= 1 && !firstSingle) {
+          const sag = Array.isArray(seq) ? seq[Math.min(tick - 1, seq.length - 1)] : seq;
+          pose.elbow_flex = 2080 + sag;
+          bus.feedback.elbow_flex.position_raw = 2080 + sag;
+        }
+      },
+      onTick({now}) { if (torqueOn && now > 0) tick++; },
+    });
+    return h;
+  };
+  const eOk = mkElbowCd(11);
+  await eOk.connect();
+  const rEOk = await eOk.prepareAndRun();
+  assert.equal(rEOk.result.report.outcome, "completed", rEOk.result.report.error);
+  assert.deepEqual([...rEOk.result.arm.armed_watches], []);
+
+  const eFail = mkElbowCd([6, 12]);
+  await eFail.connect();
+  const rEFail = await eFail.prepareAndRun();
+  assert.equal(rEFail.result.report.outcome, "failed");
+  assert.equal(rEFail.result.arm.holding, false);
+  assert.equal(rEFail.result.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.equal(rEFail.result.arm.motion_failure.review_drift.joints[0].tolerance, 1.0);
+  assert.deepEqual([...rEFail.result.arm.armed_watches], []);
 });
