@@ -604,6 +604,48 @@ class BrowserFollower {
     return {merged, addedSlack, expanded};
   }
 
+  idleDroopCandidates(raw, stationaryRaw, expected, targets, droopBands) {
+    if (!droopBands || typeof droopBands !== "object") return [];
+    const items = [];
+    for (const j of SERIAL_JOINTS) {
+      if (Object.hasOwn(targets, j) || this.watches[j]?.state === "armed") continue;
+      const bandDeg = serialDroopDeg(j);
+      const bandTicks = serialDroopTicks(j);
+      if (!(droopBands[j] > 0 && bandDeg > 0 && bandTicks > 0)) continue;
+      if (!Number.isInteger(stationaryRaw?.[j]) || !Number.isInteger(raw?.[j])) continue;
+      const exp = Number.isInteger(expected?.[j]) ? expected[j] : stationaryRaw[j];
+      const scale = this.scale(j);
+      if (Math.abs(raw[j] - stationaryRaw[j]) * scale > .5 + 1e-9 || Math.abs(raw[j] - exp) * scale > .5 + 1e-9) continue;
+      const minLegal = Math.max(stationaryRaw[j], exp) - bandTicks;
+      const maxLegal = Math.min(stationaryRaw[j], exp) + bandTicks;
+      if (minLegal > maxLegal) continue;
+      items.push({joint: j, target_raw: stationaryRaw[j], expected_raw: exp, band_deg: bandDeg, band_ticks: bandTicks, minLegal, maxLegal});
+    }
+    return items;
+  }
+
+  mergeIdleDroopOptions(baseOpts, raw, items) {
+    const merged = {
+      ...(baseOpts ?? {}),
+      start_box_rad: {...(baseOpts?.start_box_rad ?? {})},
+      raw_extra_bounds: {...(baseOpts?.raw_extra_bounds ?? {})},
+    };
+    const tickRad = (2 * Math.PI) / 4095;
+    for (const item of items) {
+      const j = item.joint;
+      const prev = merged.raw_extra_bounds[j];
+      const rawLo = Math.min(prev ? prev[0] : 0, item.minLegal - raw[j]);
+      const rawHi = Math.max(prev ? prev[1] : 0, item.maxLegal - raw[j]);
+      merged.raw_extra_bounds[j] = [rawLo, rawHi];
+      const dir = this.directions?.[j] === -1 ? -1 : 1;
+      const mult = j === "gripper" ? (this.bench?.registration?.jaw_rad_per_motor_rad ?? 1) : 1;
+      const r1 = dir * rawLo * tickRad * mult || 0;
+      const r2 = dir * rawHi * tickRad * mult || 0;
+      merged.start_box_rad[j] = [Math.min(r1, r2) || 0, Math.max(r1, r2) || 0];
+    }
+    return merged;
+  }
+
   async freezeHealthyWatches(armedJoints, sinkRaw) {
     const hold = {}, skipped = [];
     if (!this.bus.failure) {
@@ -1206,35 +1248,78 @@ class BrowserFollower {
     const identity = criteria.bench_config ?? this.benchConfig;
     const recoveryState = criteria.recovery_state ?? {};
     const stationaryRaw = criteria.stationary_raw ?? expected;
-    let certifiedFreshSlack = {};
+    let certifiedFreshSlack = {}, certifiedIdleDroop = {};
+    const isExpectedEdgeErr = err => /^(Unproved (simultaneous )?bench step|.*movement corridor outside raw calibration)/.test(String(err?.message ?? ""));
     const checkEdge = raw => {
       this.bench.requireMatch();
       if (recovery) {
         this.bench.checkExpected(raw, expected);
         certifiedFreshSlack = {};
+        certifiedIdleDroop = {};
         return this.bench.checkEdge(raw, targets, step);
       }
       const baseOpts = droopBands
         ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
         : undefined;
       this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
-      const {merged, addedSlack, expanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
-      if (expanded) {
+      const {merged: unionOpts, addedSlack: unionSlack, expanded: unionExpanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
+      const eligibleIdle = droopBands ? this.idleDroopCandidates(raw, stationaryRaw, expected, targets, droopBands) : [];
+      if (eligibleIdle.length) {
+        const startOpts = unionExpanded ? unionOpts : baseOpts;
+        const startSlack = unionExpanded ? unionSlack : {};
         try {
-          const res = this.bench.checkEdge(raw, targets, step, merged);
-          certifiedFreshSlack = addedSlack;
+          const res = this.bench.checkEdge(raw, targets, step, this.mergeIdleDroopOptions(startOpts, raw, eligibleIdle));
+          certifiedFreshSlack = startSlack;
+          certifiedIdleDroop = Object.fromEntries(eligibleIdle.map(it => [it.joint, it]));
           return res;
         } catch (edgeErr) {
-          if (!/^(Unproved (simultaneous )?bench step|.*movement corridor outside raw calibration)/.test(String(edgeErr?.message ?? ""))) {
-            throw edgeErr;
+          if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
+        }
+        let accOpts = baseOpts, accSlack = {}, accRes;
+        if (unionExpanded) {
+          try {
+            accRes = this.bench.checkEdge(raw, targets, step, unionOpts);
+            accOpts = unionOpts;
+            accSlack = unionSlack;
+          } catch (unionErr) {
+            if (!isExpectedEdgeErr(unionErr)) throw unionErr;
+            accRes = this.bench.checkEdge(raw, targets, step, baseOpts);
           }
+        } else {
+          accRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+        }
+        const accIdle = {};
+        for (const item of eligibleIdle) {
+          const trialOpts = this.mergeIdleDroopOptions(accOpts, raw, [item]);
+          try {
+            accRes = this.bench.checkEdge(raw, targets, step, trialOpts);
+            accOpts = trialOpts;
+            accIdle[item.joint] = item;
+          } catch (itemErr) {
+            if (!isExpectedEdgeErr(itemErr)) throw itemErr;
+          }
+        }
+        certifiedFreshSlack = accSlack;
+        certifiedIdleDroop = accIdle;
+        return accRes;
+      }
+      if (unionExpanded) {
+        try {
+          const res = this.bench.checkEdge(raw, targets, step, unionOpts);
+          certifiedFreshSlack = unionSlack;
+          certifiedIdleDroop = {};
+          return res;
+        } catch (edgeErr) {
+          if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
           const res = this.bench.checkEdge(raw, targets, step, baseOpts);
           certifiedFreshSlack = {};
+          certifiedIdleDroop = {};
           return res;
         }
       }
       const res = this.bench.checkEdge(raw, targets, step, baseOpts);
       certifiedFreshSlack = {};
+      certifiedIdleDroop = {};
       return res;
     };
     try {
@@ -1323,6 +1408,27 @@ class BrowserFollower {
           }
         }
         if (!recovery && droopBands) {
+          for (const [j, spec] of Object.entries(certifiedIdleDroop)) {
+            if (this.watches[j]?.state === "armed" || !Number.isInteger(this.current[j])) continue;
+            const scale = this.scale(j);
+            const maxErrTicks = Math.max(Math.abs(this.current[j] - spec.target_raw), Math.abs(this.current[j] - spec.expected_raw));
+            const maxErrDeg = maxErrTicks * scale;
+            const fromFreshTicks = Math.abs(this.current[j] - fresh[j]);
+            const fromFreshDeg = fromFreshTicks * scale;
+            if (maxErrDeg > .5 + 1e-9 && maxErrTicks <= spec.band_ticks && maxErrDeg <= spec.band_deg + 1e-9 &&
+                fromFreshTicks <= spec.band_ticks && fromFreshDeg <= spec.band_deg + 1e-9) {
+              this.watches[j] = {
+                state: "armed",
+                target_raw: spec.target_raw,
+                expected_raw: spec.expected_raw,
+                band_deg: spec.band_deg,
+                band_ticks: spec.band_ticks,
+                s_eff: Math.sign(this.current[j] - spec.target_raw) || 1,
+                alerted: false,
+              };
+              this.resetWatchTimers([j]);
+            }
+          }
           const inactiveArmed = SERIAL_JOINTS.filter(j => !Object.hasOwn(targets, j) && this.watches[j]?.state === "armed");
           if (inactiveArmed.length) {
             const breaches = this.evaluateWatchProtection(inactiveArmed);
@@ -1366,6 +1472,7 @@ class BrowserFollower {
           stationary_raw: {...stationaryRaw}, stationary_tolerance: criteria.stationary_raw ? toleranceUnits : undefined,
           stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
           fresh_slack: {...certifiedFreshSlack},
+          certified_idle_droop: Object.keys(certifiedIdleDroop),
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
         let progressing = true;

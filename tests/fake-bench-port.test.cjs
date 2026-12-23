@@ -141,13 +141,13 @@ test('short browser fixture reaches all midpoints through hostedArm and real STS
   const p=await request('open-pose-prepare');
   assert.equal(p.requires_model_match,true);
   assert.equal(p.plan.outcome,'checked');
-  assert.equal(p.plan.total_count,1);
+  assert.equal(p.plan.total_count,2);
   assert.equal(ctx.port.snapshot().goalWrites,0);
   await request('open-pose-previewed',{token:p.token});
   const r=await request('open-pose-run',{token:p.token,confirmed:true,profile_fingerprint:p.profile_fingerprint,model_match_confirmed:true});
   assert.equal(r.report.outcome,'completed',r.report.error);
   assert.ok(Object.values(ctx.port.snapshot().actual).every(v=>v===2047));
-  assert.deepEqual([ctx.port.snapshot().goalWrites,ctx.port.snapshot().torqueWrites],[2,1]);
+  assert.deepEqual([ctx.port.snapshot().goalWrites,ctx.port.snapshot().torqueWrites],[3,1]);
   await request('disconnect');
 });
 

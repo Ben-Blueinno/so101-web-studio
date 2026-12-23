@@ -182,16 +182,26 @@ test("C1-v4 / L1-v5: banded arrival settles within 1.0 deg, keeps strict elbow, 
   assert.equal(ok.arm.watches.shoulder_lift.band_ticks, 11);
   assert.equal(ok.arm.watches.shoulder_lift.s_eff, -1);
 
-  // 2. elbow_flex has band 0 -> still requires strict 0.5 deg arrival.
-  const strictElbow = createController({
+  // 2. shoulder_pan has band 0 -> still requires strict 0.5 deg arrival; elbow_flex has band 1.0 deg -> settles & arms watch.
+  const strictPan = createController({
+    onSample({pose, goals}) {
+      if (goals.shoulder_pan === 2067 && pose.shoulder_pan > 2059) pose.shoulder_pan = 2059;
+    },
+  });
+  await assert.rejects(
+    strictPan.arm.moveTogether({shoulder_pan: 2067}, {...home}, {droop_bands: strictPan.context.DROOP_BAND_DEG}),
+    /did not reach/,
+  );
+
+  const okElbow = createController({
     onSample({pose, goals}) {
       if (goals.elbow_flex === 2067 && pose.elbow_flex > 2059) pose.elbow_flex = 2059;
     },
   });
-  await assert.rejects(
-    strictElbow.arm.moveTogether({elbow_flex: 2067}, {...home}, {droop_bands: strictElbow.context.DROOP_BAND_DEG}),
-    /did not reach/,
-  );
+  await okElbow.arm.moveTogether({elbow_flex: 2067}, {...home}, {droop_bands: okElbow.context.DROOP_BAND_DEG});
+  assert.equal(okElbow.arm.watches.elbow_flex.state, "armed");
+  assert.equal(okElbow.arm.watches.elbow_flex.target_raw, 2067);
+  assert.equal(okElbow.arm.watches.elbow_flex.band_ticks, 11);
 
   // 3. C1-v4: rising drive_med > +3% never resets lastProgress and aborts around 3000 ms.
   const obstructed = createController({

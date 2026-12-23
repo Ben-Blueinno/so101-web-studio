@@ -509,7 +509,7 @@ test('failed open reach retains stationary drift evidence through abort and fina
  bus.positions=async()=>{
   const actual=await positions(),last=bus.writes.at(-1);
   if(!drifted&&last?.[0]===42&&Object.keys(last[1]).join()==='gripper'){
-   drifted=true;actual.wrist_flex+=7;
+   drifted=true;actual.wrist_flex+=12;
   }
   return actual;
  };
@@ -519,8 +519,8 @@ test('failed open reach retains stationary drift evidence through abort and fina
  assert.equal(value.report.steps.length,firstGripper+1);const failed=value.report.steps.at(-1);
  assert.equal(failed.snapshot.motion_failure.joints[0].joint,'wrist_flex');
  assert.equal(failed.snapshot.motion_failure.joints[0].reference,'reviewed_intermediate_pose');
- assert.equal(failed.snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+7);
- assert.equal(value.report.final_snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+7);
+ assert.equal(failed.snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+12);
+ assert.equal(value.report.final_snapshot.motion_trace.at(-1).actual_raw.wrist_flex,failed.expected_raw.wrist_flex+12);
  assert.equal(value.report.final_pose.wrist_flex,failed.expected_raw.wrist_flex);
  const singleGoals=bus.writes.filter(([reg,values])=>reg===42&&Object.keys(values).length===1);
  assert.equal(singleGoals.length,firstGripper+2,'previously completed steps, one gripper target and measured abort hold');
@@ -570,10 +570,10 @@ test('open route reports each reviewed-start deviation before holding without is
 });
 test('open route preserves decisive reviewed-start drift during holding countdown',async()=>{
  const f=fixture(),buses=await openReady(f),bus=buses[0];const p=await f.api.request('open-pose-prepare',{label:'A'});await f.api.request('open-pose-previewed',{label:'A',token:p.token});
- const timer=f.ctx.setTimeout;let injected=false;f.ctx.setTimeout=(cb,ms)=>{if(ms===500&&!injected){injected=true;bus.goals.elbow_flex+=8;}return timer(cb,ms);};
+ const timer=f.ctx.setTimeout;let injected=false;f.ctx.setTimeout=(cb,ms)=>{if(ms===500&&!injected){injected=true;bus.goals.shoulder_pan+=8;}return timer(cb,ms);};
  const result=await f.api.request('open-pose-run',{label:'A',token:p.token,confirmed:true});
- assert.equal(result.report.outcome,'failed');assert.match(result.report.error,/holding countdown.*elbow_flex.*measured.*reviewed.*tolerance/is);
- const drift=result.report.final_snapshot.motion_failure.review_drift;assert.equal(drift.phase,'holding_countdown');assert.equal(drift.joints[0].joint,'elbow_flex');assert.equal(drift.joints[0].actual_raw,p.plan.start_raw.elbow_flex+8);assert.equal(drift.joints[0].tolerance,0.5);
+ assert.equal(result.report.outcome,'failed');assert.match(result.report.error,/holding countdown.*shoulder_pan.*measured.*reviewed.*tolerance/is);
+ const drift=result.report.final_snapshot.motion_failure.review_drift;assert.equal(drift.phase,'holding_countdown');assert.equal(drift.joints[0].joint,'shoulder_pan');assert.equal(drift.joints[0].actual_raw,p.plan.start_raw.shoulder_pan+8);assert.equal(drift.joints[0].tolerance,0.5);
  assert.ok(!bus.writes.some(([reg,values])=>reg===42&&Object.keys(values).length===1),'no staged targets after drift');
 });
 test('open route preserves 0.5 degree start gate at the five/six tick boundary',async()=>{
