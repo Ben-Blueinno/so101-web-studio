@@ -657,7 +657,7 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
           ${rejectExpanded ? `
           const origEdge = this.bench.checkEdge;
           const wrappedBench = {...this.bench, checkEdge: (raw, targets, step, opts) => {
-            if (opts?.raw_extra_bounds?.shoulder_lift) throw new Error("stubbed tight tabletop clearance");
+            if (opts?.raw_extra_bounds?.shoulder_lift) throw new Error("Unproved bench step (gripper): stubbed tight tabletop clearance");
             return origEdge(raw, targets, step, opts);
           }};
           this.bench = Object.freeze(wrappedBench);
@@ -707,7 +707,7 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
   assert.equal(clampedOut.expanded, false);
   assert.equal(clampedOut.merged.raw_extra_bounds.shoulder_lift, undefined);
 
-  // (d) Negative direction (-1) produces valid start_box_rad with box[0] <= 0 && box[1] >= 0
+  // (d) Negative direction (-1) produces valid start_box_rad with box[0] <= 0 && box[1] >= 0 (no -0)
   const negDirs = {...fixture.directions, shoulder_lift: -1};
   const negOut = vm.runInContext(`(() => {
     const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(negDirs)}, ${JSON.stringify(home)});
@@ -718,12 +718,86 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
   assert.equal(negOut.expanded, true);
   assert.deepEqual([...negOut.merged.raw_extra_bounds.shoulder_lift], [0, 2]);
   assert.ok(negOut.merged.start_box_rad.shoulder_lift[0] < 0);
-  assert.equal(negOut.merged.start_box_rad.shoulder_lift[1], 0);
+  assert.equal(Object.is(negOut.merged.start_box_rad.shoulder_lift[1], 0), true);
   assert.ok(Math.abs(negOut.merged.start_box_rad.shoulder_lift[0] + 2 * (2 * Math.PI / 4095)) < 1e-12);
 
-  // (e) Tight-clearance fallback: when checkEdge rejects expanded merged box, fallback drops idle slack so 2045 -> 2051 STILL fails
+  // (e) Tight-clearance fallback: when checkEdge rejects expanded merged box with Unproved bench step, fallback drops idle slack so 2045 -> 2051 STILL fails
   const fallbackFail = await runShoulderGripperCase({freshShoulder: 2045, duringShoulder: 2051, rejectExpanded: true});
   assert.equal(fallbackFail.res.result.report.outcome, "failed");
   assert.equal(fallbackFail.capturedArm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
   assert.match(fallbackFail.res.result.report.error, /Shoulder lift.*2051.*2045/i);
+
+  // (f) Additional auditor edge cases: fresh > stationaryRaw, partial range_max/range_min clamps, gripper mult, multi-axis benchGroupBounds, and armed-watch preservation
+  const edgeCases = vm.runInContext(`(() => {
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, ${JSON.stringify(home)});
+    const baseDrift = Math.floor((.5 + 1e-9) / a.scale("shoulder_lift"));
+    const rMax = a.calibration.shoulder_lift.range_max;
+    const rMin = a.calibration.shoulder_lift.range_min;
+    const down = a.stationaryUnionOptions({...a.current, shoulder_lift: 2049}, {...a.current, shoulder_lift: 2047}, {gripper: 2047}, null);
+    const partialMax = a.stationaryUnionOptions({...a.current, shoulder_lift: rMax - baseDrift - 1}, {...a.current, shoulder_lift: rMax - baseDrift + 2}, {gripper: 2047}, null);
+    const partialMin = a.stationaryUnionOptions({...a.current, shoulder_lift: rMin + baseDrift + 1}, {...a.current, shoulder_lift: rMin + baseDrift - 2}, {gripper: 2047}, null);
+    const gScale = a.scale("gripper");
+    const gStat = Math.floor(0.4 / gScale);
+    const origMult = a.bench.registration.jaw_rad_per_motor_rad;
+    const customArm = Object.create(a);
+    customArm.bench = {...a.bench, registration: {...a.bench.registration, jaw_rad_per_motor_rad: 2.0}};
+    const gripOut = customArm.stationaryUnionOptions({...a.current, gripper: 2047 - gStat}, {...a.current, gripper: 2047}, {shoulder_pan: 2050}, null);
+    // Multi-axis simultaneous benchGroupBounds check with expanded idle shoulder_lift
+    const grp = a.bench.checkEdge({...a.current, shoulder_lift: 2045}, {shoulder_pan: 2060, wrist_roll: 2060}, undefined,
+      a.stationaryUnionOptions({...a.current, shoulder_lift: 2045}, {...a.current, shoulder_lift: 2047}, {shoulder_pan: 2060, wrist_roll: 2060}, null).merged);
+    // Armed watch joint must NOT appear in addedSlack
+    a.watches.shoulder_lift = {state: "armed", target_raw: 2052, expected_raw: 2051, band_ticks: 11, band_deg: 1.0};
+    const baseWatch = a.armedWatchOptions({...a.current, shoulder_lift: 2055}, {droopActive: true, expected: {...a.current, shoulder_lift: 2059}, exactExpected: false});
+    const armedOut = a.stationaryUnionOptions({...a.current, shoulder_lift: 2055}, {...a.current, shoulder_lift: 2059}, {elbow_flex: 2060}, baseWatch);
+    return {down, partialMax, partialMin, gStat, origMult, gripOut, grpValid: grp.valid, armedAdded: Object.keys(armedOut.addedSlack)};
+  })()`, unitHarness.ctx);
+  assert.deepEqual([...edgeCases.down.addedSlack.shoulder_lift], [-2, 0]);
+  assert.equal(Object.is(edgeCases.down.merged.start_box_rad.shoulder_lift[1], 0), true);
+  assert.deepEqual([...edgeCases.partialMax.addedSlack.shoulder_lift], [0, 1]);
+  assert.deepEqual([...edgeCases.partialMin.addedSlack.shoulder_lift], [-1, 0]);
+  assert.ok(edgeCases.gStat >= 1);
+  assert.ok(Math.abs(edgeCases.gripOut.merged.start_box_rad.gripper[1] - edgeCases.gStat * (2 * Math.PI / 4095) * 2.0) < 1e-12);
+  assert.equal(edgeCases.grpValid, true);
+  assert.deepEqual([...edgeCases.armedAdded], []);
+
+  // (g) Non-exact Python route with armed watch: fresh=2055, expected=2059, target=2052 (band [2041,2062]) drifting to 2063 MUST still fail!
+  let armWatchTest = null;
+  let pyMoving = false;
+  let pyMoved = false;
+  const hw = createOpenPoseHarness({...home, shoulder_lift: 2059}, {torque: 1});
+  vm.runInContext(`
+    const OrigFW = BrowserFollower;
+    globalThis.__watchArms = [];
+    BrowserFollower = class extends OrigFW {
+      constructor(...args) { super(...args); globalThis.__watchArms.push(this); }
+    };
+  `, hw.ctx);
+  await hw.connect();
+  armWatchTest = hw.ctx.__watchArms.at(-1);
+  await hw.prepareAndRun(); // confirm model_match read-only before Python route
+  const origPosW = hw.bus.positions.bind(hw.bus);
+  hw.bus.positions = async posOpts => {
+    const out = await origPosW(posOpts);
+    if (pyMoving) {
+      const val = pyMoved ? 2063 : 2055;
+      out.shoulder_lift = val;
+      hw.bus.feedback.shoulder_lift.position_raw = val;
+    }
+    return out;
+  };
+  const origWriteW = hw.bus.write.bind(hw.bus);
+  hw.bus.write = async (reg, vals) => {
+    if (reg === 42 && pyMoving && Object.hasOwn(vals, "elbow_flex")) pyMoved = true;
+    return origWriteW(reg, vals);
+  };
+  armWatchTest.watches.shoulder_lift = {state: "armed", target_raw: 2052, expected_raw: 2051, band_ticks: 11, band_deg: 1.0};
+  armWatchTest.holding = true;
+  armWatchTest.torqueState = "on";
+  pyMoving = true;
+  await assert.rejects(
+    armWatchTest.moveTogether({elbow_flex: 2060}, {...home, shoulder_lift: 2059}, {droop_bands: hw.ctx.DROOP_BAND_DEG}),
+    /Shoulder lift.*2063.*2055/i,
+  );
+  assert.equal(armWatchTest.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.deepEqual(Object.keys(armWatchTest.motionTrace.at(-1).fresh_slack), []);
 });

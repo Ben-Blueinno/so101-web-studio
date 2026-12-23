@@ -571,16 +571,14 @@ class BrowserFollower {
   }
 
   stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts = null) {
-    const baseSlack = {};
-    for (const [k, pair] of Object.entries(baseOpts?.raw_extra_bounds ?? {})) {
-      if (Array.isArray(pair) && pair.length === 2) baseSlack[k] = [pair[0], pair[1]];
-    }
     const merged = {
       ...(baseOpts ?? {}),
       start_box_rad: {...(baseOpts?.start_box_rad ?? {})},
       raw_extra_bounds: {...(baseOpts?.raw_extra_bounds ?? {})},
     };
-    const mergedSlack = {...baseSlack};
+    // Track ONLY newly added idle-joint slack so armed watch joints keep their
+    // existing fromFresh drift check on non-exact Python routes.
+    const addedSlack = {};
     let expanded = false;
     const tickRad = (2 * Math.PI) / 4095;
     for (const j of SERIAL_JOINTS) {
@@ -599,11 +597,11 @@ class BrowserFollower {
         const r1 = dir * lo * tickRad * mult || 0;
         const r2 = dir * hi * tickRad * mult || 0;
         merged.start_box_rad[j] = [Math.min(r1, r2), Math.max(r1, r2)];
-        mergedSlack[j] = [lo, hi];
+        addedSlack[j] = [lo, hi];
         expanded = true;
       }
     }
-    return {merged, mergedSlack, baseSlack, expanded};
+    return {merged, addedSlack, expanded};
   }
 
   async freezeHealthyWatches(armedJoints, sinkRaw) {
@@ -1216,20 +1214,23 @@ class BrowserFollower {
         ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
         : undefined;
       this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
-      const {merged, mergedSlack, baseSlack, expanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
+      const {merged, addedSlack, expanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
       if (expanded) {
         try {
           const res = this.bench.checkEdge(raw, targets, step, merged);
-          certifiedFreshSlack = mergedSlack;
+          certifiedFreshSlack = addedSlack;
           return res;
-        } catch {
+        } catch (edgeErr) {
+          if (!/^(Unproved (simultaneous )?bench step|.*movement corridor outside raw calibration)/.test(String(edgeErr?.message ?? ""))) {
+            throw edgeErr;
+          }
           const res = this.bench.checkEdge(raw, targets, step, baseOpts);
-          certifiedFreshSlack = baseSlack;
+          certifiedFreshSlack = {};
           return res;
         }
       }
       const res = this.bench.checkEdge(raw, targets, step, baseOpts);
-      certifiedFreshSlack = baseSlack;
+      certifiedFreshSlack = {};
       return res;
     };
     try {
@@ -1360,6 +1361,7 @@ class BrowserFollower {
           reviewed_raw: {...expected},
           stationary_raw: {...stationaryRaw}, stationary_tolerance: criteria.stationary_raw ? toleranceUnits : undefined,
           stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
+          fresh_slack: {...certifiedFreshSlack},
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
         let progressing = true;
