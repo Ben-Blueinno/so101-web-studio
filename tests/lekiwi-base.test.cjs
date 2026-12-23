@@ -634,9 +634,10 @@ test("studio-lekiwi mock-DOM walkthrough: conflict banner, savedBuild isolation,
       this.children = [];
       this.options = [];
       this.attributes = {};
-      this.dataset = {};
+      this._dataset = {};
       this.listeners = new Map();
     }
+    get dataset() { return this._dataset; }
     get textContent() {
       if (this._text !== null) return this._text;
       return this.children.map(c => (typeof c === "string" ? c : c.textContent)).join("");
@@ -1006,9 +1007,10 @@ test("studio-lekiwi scope switcher and per-wheel bench test work separately in s
       this.children = [];
       this.options = [];
       this.attributes = {};
-      this.dataset = {};
+      this._dataset = {};
       this.listeners = new Map();
     }
+    get dataset() { return this._dataset; }
     get textContent() {
       if (this._text !== null) return this._text;
       return this.children.map(c => (typeof c === "string" ? c : c.textContent)).join("");
@@ -1020,7 +1022,7 @@ test("studio-lekiwi scope switcher and per-wheel bench test work separately in s
       if (k === "id") this.id = s;
       if (k.startsWith("data-")) {
         const key = k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase());
-        this.dataset[key] = s;
+        this._dataset[key] = s;
       }
     }
     getAttribute(k) { return this.attributes[k] ?? null; }
@@ -1160,6 +1162,7 @@ test("studio-lekiwi scope switcher and per-wheel bench test work separately in s
 
   // Per-wheel bench jog in sim mode spins ONLY wheelAngles[0] without moving x/y/yaw
   const jogLeftFwd = queryId("lekiwi-jog-left-fwd");
+  rafCb(5); // idle frame clears stopLatched set by setScope("chassis")
   jogLeftFwd.dispatch("pointerdown");
   rafCb(10);
   rafCb(110);
@@ -1186,11 +1189,11 @@ test("studio-lekiwi scope switcher and per-wheel bench test work separately in s
   assert.equal(jogCalls.length, 1);
   assert.equal(jogCalls[0].data.wheel, "left");
   assert.equal(jogCalls[0].data.speed_raw, 780);
-  jogLeftFwd.dispatch("pointerup");
   const stopsBefore = apiCalls.filter(c => c.action === "lekiwi-base-stop").length;
-  rafCb(450);
+  jogLeftFwd.dispatch("pointerup");
   await flush();
   assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-stop").length, stopsBefore + 1);
+  assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-drive").length, 0);
 
   // Enter Arm only: parks base with sendStop("scope_arm_only"), hides chassisCard & driveCard, keeps armCard visible
   scopeBtns.arm.click();
@@ -1202,10 +1205,136 @@ test("studio-lekiwi scope switcher and per-wheel bench test work separately in s
   assert.ok(apiCalls.some(c => c.action === "lekiwi-base-stop" && c.data?.reason === "scope_arm_only"));
   assert.deepEqual(scopeChanges, ["chassis", "arm"]);
 
-  // Return to Arm + Chassis: all cards visible again
+  // Return to Arm + Chassis: all cards visible again and sends scope_change stop
+  const stopsBeforeBoth = apiCalls.filter(c => c.action === "lekiwi-base-stop").length;
   scopeBtns.both.click();
+  await flush();
+  assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-stop").length, stopsBeforeBoth + 1);
   assert.equal(armCard.hidden, false);
   assert.equal(chassisCard.hidden, false);
   assert.equal(driveCard.hidden, false);
   assert.equal(lastViewerBase.showArm, true);
+});
+
+test("studio-lekiwi audit regressions: stop coalescing on failure, dead-man jog release blocks deflected stick, and stale poll ignored", async () => {
+  const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.id = ""; this.className = ""; this.hidden = false; this.disabled = false; this.value = "";
+      this._text = null; this.children = []; this.options = []; this.attributes = {}; this._dataset = {}; this.listeners = new Map();
+    }
+    get dataset() { return this._dataset; }
+    get textContent() { return this._text !== null ? this._text : this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; }
+    setAttribute(k, v) {
+      const s = String(v); this.attributes[k] = s;
+      if (k === "id") this.id = s;
+      if (k.startsWith("data-")) this._dataset[k.slice(5).replace(/-([a-z])/g, (_, ch) => ch.toUpperCase())] = s;
+    }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    append(...nodes) { this._text = null; this.children.push(...nodes); }
+    replaceChildren(...nodes) { this._text = null; this.children = [...nodes]; }
+    add(opt) { this.options.push(opt); this.children.push(opt); if (this.options.length === 1 && !this.value) this.value = opt.value; }
+    addEventListener(type, fn) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(fn); }
+    dispatch(type, event = {}) { for (const fn of this.listeners.get(type) ?? []) fn({target: this, preventDefault() {}, ...event}); if (typeof this["on" + type] === "function") this["on" + type]({target: this, preventDefault() {}, ...event}); }
+    click() { this.dispatch("click"); }
+    closest() { return null; }
+    querySelectorAll(selector) {
+      const m = selector.match(/^([a-z]*)\[([a-z-]+)\]$/i);
+      const out = [];
+      const tags = new Set(selector.split(",").map(s => s.trim().toUpperCase()));
+      const walk = node => {
+        if (!node || typeof node === "string") return;
+        if (m ? ((!m[1] || node.tagName === m[1].toUpperCase()) && m[2] in (node.attributes ?? {})) : tags.has(node.tagName)) out.push(node);
+        for (const ch of node.children ?? []) walk(ch);
+      };
+      for (const ch of this.children) walk(ch);
+      return out;
+    }
+  }
+  const byId = new Map();
+  const findById = (n, id) => { if (!n || typeof n === "string") return null; if (n.id === id) return n; for (const ch of n.children ?? []) { const f = findById(ch, id); if (f) return f; } return null; };
+  const rootEl = new FakeElement("section"); rootEl.id = "lekiwi-workspace"; rootEl.hidden = true;
+  const setupEl = new FakeElement("section"); setupEl.id = "setup"; setupEl.hidden = false;
+  const pickerEl = new FakeElement("div"); pickerEl.id = "lekiwi-scope-picker";
+  const scopeBtns = {};
+  for (const s of ["both", "chassis", "arm"]) {
+    const b = new FakeElement("button"); b.setAttribute("data-lekiwi-scope", s); b.setAttribute("aria-pressed", String(s === "both"));
+    pickerEl.append(b); scopeBtns[s] = b;
+  }
+  byId.set("lekiwi-workspace", rootEl); byId.set("setup", setupEl); byId.set("lekiwi-scope-picker", pickerEl);
+  const queryId = id => byId.get(id) ?? findById(rootEl, id);
+
+  let rafCb = null;
+  let gamepads = [];
+  let resolvePoll = null;
+  let rejectStop = null;
+  let firstStop = true;
+  const stopReasons = [];
+  const apiCalls = [];
+  const uiCtx = vm.createContext({
+    JOINTS: Object.fromEntries(joints.map(j => [j, j])),
+    activeMode: "lekiwi", SO101_MODEL: {},
+    Option: function(t, v) { const o = new FakeElement("option"); o.textContent = t; o.value = v; return o; },
+    document: {hidden: false, createElement: tag => new FakeElement(tag), addEventListener() {}},
+    window: {addEventListener() {}},
+    navigator: {getGamepads: () => gamepads},
+    requestAnimationFrame: cb => { rafCb = cb; return 1; },
+    cancelAnimationFrame: () => { rafCb = null; },
+    createViewer: () => ({scene() {}, base() {}}),
+    downloadArmJSON() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-build.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-base.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-lekiwi.js"), "utf8"), uiCtx);
+
+  const initialBuild = uiCtx.defaultLeKiwiBuild();
+  const ui = uiCtx.createStudioLeKiwiUI({
+    api: (action, data) => {
+      apiCalls.push({action, data});
+      if (action === "lekiwi-build-get") return Promise.resolve({build: JSON.parse(JSON.stringify(initialBuild))});
+      if (action === "lekiwi-base-status") return Promise.resolve({base: null});
+      if (action === "lekiwi-base-poll") return new Promise(resolve => { resolvePoll = resolve; });
+      if (action === "lekiwi-base-stop") {
+        stopReasons.push(data.reason);
+        if (firstStop) {
+          firstStop = false;
+          return new Promise((_, reject) => { rejectStop = reject; });
+        }
+        return Promise.resolve({base: {connected: true, driving: false, wheels: {}}});
+      }
+      return Promise.resolve({driving: true});
+    },
+    get: queryId, confirmAction: async () => true, showStudioError() {}, isArmMoving: () => false, isArmConnected: () => false,
+  });
+  await flush();
+  ui.sync();
+  ui.setBaseStatus({connected: true, driving: false, shared_bus: false, standalone: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {}});
+  queryId("lekiwi-target-usb").click();
+  rafCb(10); await flush();
+
+  // 1. Dead-man jog release with deflected gamepad MUST stop and MUST NOT jump into lekiwi-base-drive
+  const jogLeftFwd = queryId("lekiwi-jog-left-fwd");
+  jogLeftFwd.dispatch("pointerdown", {button: 0});
+  rafCb(150); await flush();
+  assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-jog-wheel").length, 1);
+  gamepads = [{connected: true, id: "PS2", axes: [0, -1, 0], buttons: []}];
+  jogLeftFwd.dispatch("pointerup");
+  rafCb(300); await flush();
+  assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-drive").length, 0);
+  // First stop is still in flight; switching to Arm only MUST coalesce and retry after first stop rejects
+  scopeBtns.arm.click();
+  rejectStop(new Error("transient stop error"));
+  await flush();
+  assert.deepEqual(stopReasons, ["jog_release", "scope_arm_only"]);
+
+  // 2. Stale poll resolving after a newer stop MUST NOT restore driving=true / stale alert
+  gamepads = [];
+  scopeBtns.both.click(); await flush();
+  rafCb(1200); await flush(); // starts lekiwi-base-poll (pending)
+  queryId("lekiwi-stop-all").onclick(); await flush(); // bumps baseStatusRev
+  resolvePoll({base: {connected: true, driving: true, wheels: {}, alert: {code: "STALE", message: "Stale poll alert", at: 1}}});
+  await flush();
+  assert.doesNotMatch(queryId("lekiwi-base-usb-status").textContent, /Stale poll alert/);
 });

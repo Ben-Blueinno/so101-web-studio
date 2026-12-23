@@ -328,9 +328,9 @@ function updateControls() {
   if (pythonEditor && pythonEditor.getOption("readOnly") !== code.readOnly) pythonEditor.setOption("readOnly", code.readOnly);
   updateComponentCards();
   for (const card of armCards.values()) card.sync();
+  if (typeof syncLeKiwiLayout === "function") syncLeKiwiLayout(false);
   setupWorkflow?.sync();
   if (typeof lekiwiUI !== "undefined" && lekiwiUI) lekiwiUI.sync();
-  if (typeof syncLeKiwiLayout === "function") syncLeKiwiLayout();
 
 }
 
@@ -909,7 +909,7 @@ function refreshConnectionBadge() {
         : "Browser simulator";
   if (get("connection").textContent !== status) get("connection").textContent = status;
 }
-function syncLeKiwiLayout() {
+function syncLeKiwiLayout(resyncWorkflow = true) {
   const inLeKiwi = activeMode === "lekiwi";
   const scope = inLeKiwi ? (lekiwiUI?.getScope?.() ?? "both") : "both";
   const hideArmSetup = inLeKiwi && scope === "chassis";
@@ -919,7 +919,7 @@ function syncLeKiwiLayout() {
   const setupStep = document.querySelector(".setup-step");
   if (setupStages) setupStages.hidden = hideArmSetup;
   if (setupStep) setupStep.hidden = hideArmSetup;
-  setupWorkflow?.sync?.();
+  if (resyncWorkflow) setupWorkflow?.sync?.();
 }
 function acceptArms(arms) {
   armSnapshots = arms;
@@ -1503,7 +1503,6 @@ function showMode() {
     card.calibration.hidden = card.profile.hidden = label === "B" && !dual;
   }
   updateControls();
-  syncLeKiwiLayout();
   resetGuideDemo();
 }
 
@@ -1620,13 +1619,21 @@ async function boot() {
   setupWorkflow = createStudioSetupWorkflow();
   setupWorkflow.observe();
   if (typeof createStudioLeKiwiUI === "function") {
+    let lastBaseStateKey = "";
     lekiwiUI = createStudioLeKiwiUI({
       api, get, confirmAction, showStudioError,
       onBuildChanged: () => { if (activeMode === "lekiwi") updateControls(); },
-      onScopeChanged: () => { syncLeKiwiLayout(); if (activeMode === "lekiwi") updateControls(); },
-      onBaseStatusChanged: () => { refreshConnectionBadge(); updateControls(); },
+      onScopeChanged: () => { if (activeMode === "lekiwi") updateControls(); },
+      onBaseStatusChanged: base => {
+        refreshConnectionBadge();
+        const key = `${Boolean(base?.connected)}:${Boolean(base?.voltage_unsafe)}:${Boolean(base?.needs_velocity_mode)}:${Boolean(base?.driving)}:${Boolean(base?.standalone)}`;
+        if (key !== lastBaseStateKey) {
+          lastBaseStateKey = key;
+          updateControls();
+        }
+      },
       onStopAll: () => api("stop", {reason: "lekiwi_stop"}).catch(() => {}),
-      isArmMoving: () => Boolean(moving || setupMotion || returningToRest),
+      isArmMoving: () => Boolean(moving || setupMotion || returningToRest || calibrating || actionPending || currentStep || armSnapshots.A?.moving),
       isArmConnected: () => Boolean(armSnapshots.A),
       getArmPose: () => armSnapshots.A?.model_pose ?? {},
     });

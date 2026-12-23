@@ -664,6 +664,7 @@ body.setup-moving main { padding-bottom:calc(30dvh + 5rem); }
 .lekiwi-pad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .45rem; }
 .lekiwi-pad-btn { min-height: 48px; touch-action: none; user-select: none; }
 .lekiwi-readout { margin: 0; padding: .6rem .7rem; border-radius: 10px; border: 1px solid var(--edge); background: var(--input); font-size: .84rem; }
+.lekiwi-workspace[data-scope="chassis"] .lekiwi-header { order: -2; }
 .lekiwi-workspace[data-scope="chassis"] .lekiwi-drive-card { order: -1; }
 .lekiwi-wheel-bench { margin-top: .85rem; padding-top: .75rem; border-top: 1px solid var(--edge); display: grid; gap: .45rem; }
 .lekiwi-wheel-bench h4 { margin: 0; font-size: .95rem; }
