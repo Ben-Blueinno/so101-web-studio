@@ -1252,6 +1252,32 @@ class BrowserFollower {
     const stationaryRaw = criteria.stationary_raw ?? expected;
     let certifiedFreshSlack = {}, certifiedIdleDroop = {};
     const isExpectedEdgeErr = err => /^(Unproved (simultaneous )?bench step|[a-z_]+: (grouped )?movement corridor outside raw calibration)/.test(String(err?.message ?? ""));
+    const armPrewriteDroop = raw => {
+      const rollback = [];
+      if (recovery || !droopBands || step?.kind !== "ordinary") return rollback;
+      for (const j of SERIAL_JOINTS) {
+        if (this.watches[j]?.state === "armed" || !Number.isInteger(raw?.[j]) || !Number.isInteger(expected?.[j])) continue;
+        if (expected[j] !== stationaryRaw[j]) continue;
+        const bandDeg = serialDroopDeg(j);
+        const bandTicks = serialDroopTicks(j);
+        if (!(droopBands[j] > 0 && bandDeg > 0 && bandTicks > 0)) continue;
+        const errTicks = Math.abs(raw[j] - expected[j]);
+        const errDeg = errTicks * this.scale(j);
+        if (errDeg > .5 + 1e-9 && errTicks <= bandTicks && errDeg <= bandDeg + 1e-9) {
+          rollback.push([j, this.watches[j]]);
+          this.watches[j] = {
+            state: "armed",
+            target_raw: expected[j],
+            expected_raw: expected[j],
+            band_deg: bandDeg,
+            band_ticks: bandTicks,
+            s_eff: Math.sign(raw[j] - expected[j]) || 1,
+            alerted: false,
+          };
+        }
+      }
+      return rollback;
+    };
     const checkEdge = raw => {
       this.bench.requireMatch();
       if (recovery) {
@@ -1260,69 +1286,90 @@ class BrowserFollower {
         certifiedIdleDroop = {};
         return this.bench.checkEdge(raw, targets, step);
       }
-      const baseOpts = droopBands
-        ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
-        : undefined;
-      this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
-      const {merged: unionOpts, addedSlack: unionSlack, expanded: unionExpanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
-      const eligibleIdle = droopBands ? this.idleDroopCandidates(raw, stationaryRaw, expected, targets, droopBands) : [];
-      if (eligibleIdle.length) {
-        const startOpts = unionExpanded ? unionOpts : baseOpts;
-        const startSlack = unionExpanded ? unionSlack : {};
-        try {
-          const res = this.bench.checkEdge(raw, targets, step, this.mergeIdleDroopOptions(startOpts, raw, eligibleIdle));
-          certifiedFreshSlack = startSlack;
-          certifiedIdleDroop = Object.fromEntries(eligibleIdle.map(it => [it.joint, it]));
-          return res;
-        } catch (edgeErr) {
-          if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
-        }
-        let accOpts = baseOpts, accSlack = {}, accRes;
-        if (unionExpanded) {
+      const rollback = armPrewriteDroop(raw);
+      let outRes;
+      try {
+        const baseOpts = droopBands
+          ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
+          : undefined;
+        this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
+        const {merged: unionOpts, addedSlack: unionSlack, expanded: unionExpanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
+        const eligibleIdle = droopBands ? this.idleDroopCandidates(raw, stationaryRaw, expected, targets, droopBands) : [];
+        if (eligibleIdle.length) {
+          const startOpts = unionExpanded ? unionOpts : baseOpts;
+          const startSlack = unionExpanded ? unionSlack : {};
+          let matched = false;
           try {
-            accRes = this.bench.checkEdge(raw, targets, step, unionOpts);
-            accOpts = unionOpts;
-            accSlack = unionSlack;
-          } catch (unionErr) {
-            if (!isExpectedEdgeErr(unionErr)) throw unionErr;
-            accRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+            outRes = this.bench.checkEdge(raw, targets, step, this.mergeIdleDroopOptions(startOpts, raw, eligibleIdle));
+            certifiedFreshSlack = startSlack;
+            certifiedIdleDroop = Object.fromEntries(eligibleIdle.map(it => [it.joint, it]));
+            matched = true;
+          } catch (edgeErr) {
+            if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
+          }
+          if (!matched) {
+            let accOpts = baseOpts, accSlack = {};
+            if (unionExpanded) {
+              try {
+                outRes = this.bench.checkEdge(raw, targets, step, unionOpts);
+                accOpts = unionOpts;
+                accSlack = unionSlack;
+              } catch (unionErr) {
+                if (!isExpectedEdgeErr(unionErr)) throw unionErr;
+                outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+              }
+            } else {
+              outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+            }
+            const accIdle = {};
+            for (const item of eligibleIdle) {
+              const trialOpts = this.mergeIdleDroopOptions(accOpts, raw, [item]);
+              try {
+                outRes = this.bench.checkEdge(raw, targets, step, trialOpts);
+                accOpts = trialOpts;
+                accIdle[item.joint] = item;
+              } catch (itemErr) {
+                if (!isExpectedEdgeErr(itemErr)) throw itemErr;
+              }
+            }
+            certifiedFreshSlack = accSlack;
+            certifiedIdleDroop = accIdle;
+          }
+        } else if (unionExpanded) {
+          try {
+            outRes = this.bench.checkEdge(raw, targets, step, unionOpts);
+            certifiedFreshSlack = unionSlack;
+            certifiedIdleDroop = {};
+          } catch (edgeErr) {
+            if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
+            outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+            certifiedFreshSlack = {};
+            certifiedIdleDroop = {};
           }
         } else {
-          accRes = this.bench.checkEdge(raw, targets, step, baseOpts);
-        }
-        const accIdle = {};
-        for (const item of eligibleIdle) {
-          const trialOpts = this.mergeIdleDroopOptions(accOpts, raw, [item]);
-          try {
-            accRes = this.bench.checkEdge(raw, targets, step, trialOpts);
-            accOpts = trialOpts;
-            accIdle[item.joint] = item;
-          } catch (itemErr) {
-            if (!isExpectedEdgeErr(itemErr)) throw itemErr;
-          }
-        }
-        certifiedFreshSlack = accSlack;
-        certifiedIdleDroop = accIdle;
-        return accRes;
-      }
-      if (unionExpanded) {
-        try {
-          const res = this.bench.checkEdge(raw, targets, step, unionOpts);
-          certifiedFreshSlack = unionSlack;
-          certifiedIdleDroop = {};
-          return res;
-        } catch (edgeErr) {
-          if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
-          const res = this.bench.checkEdge(raw, targets, step, baseOpts);
+          outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
           certifiedFreshSlack = {};
           certifiedIdleDroop = {};
-          return res;
         }
+        if (rollback.length) {
+          const preArmed = rollback.map(([j]) => j);
+          const breaches = this.evaluateWatchProtection(preArmed);
+          if (breaches.length) {
+            protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: breaches[0].joint, reason: breaches[0].reason};
+            throw new Error(breaches[0].reason);
+          }
+          this.resetWatchTimers(preArmed);
+          for (const j of preArmed) newlyArmedIdle.add(j);
+        }
+        return outRes;
+      } catch (err) {
+        if (!protectionAbort) {
+          for (const [j, prev] of rollback) this.watches[j] = prev;
+        } else {
+          for (const [j] of rollback) newlyArmedIdle.add(j);
+        }
+        throw err;
       }
-      const res = this.bench.checkEdge(raw, targets, step, baseOpts);
-      certifiedFreshSlack = {};
-      certifiedIdleDroop = {};
-      return res;
     };
     try {
       this.current = await this.bus.positions();
@@ -1338,6 +1385,12 @@ class BrowserFollower {
           ? this.watches[joint] : null;
         const err = Math.abs(this.current[joint] - reviewed);
         if (w) return err > w.band_ticks || err * this.scale(joint) > w.band_deg + 1e-9;
+        if (droopBands && !recovery && step?.kind === "ordinary" &&
+            expected[joint] === criteria.stationary_raw[joint] &&
+            droopBands[joint] > 0 && serialDroopDeg(joint) > 0 && serialDroopTicks(joint) > 0 &&
+            err <= serialDroopTicks(joint) && err * this.scale(joint) <= serialDroopDeg(joint) + 1e-9) {
+          return false;
+        }
         return err * this.scale(joint) > toleranceUnits;
       })) throw new Error(intermediateReference ? "The verification starting pose left the reviewed intermediate pose/target tolerance." : "The verification starting pose left the reviewed saved rest/target tolerance.");
       checkEdge(this.current);

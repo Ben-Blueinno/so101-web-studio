@@ -56,7 +56,7 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
     return {...arm.current};
   };
   const movedJoints = new Set(validated.steps.map(s=>s.joint));
-  const requireExpected = (actual, expected, step, recovery = false, frozenTargets = null, allowIdleArm = false) => {
+  const requireExpected = (actual, expected, step, recovery = false, frozenTargets = null, allowDroopArm = false) => {
     if (checkMidpointReference(actual, configuration.calibration).unreached.some(j=>!movedJoints.has(j)))
       throw new Error("An initially aligned joint left the midpoint band. Preview again.");
     for (const joint of SERIAL_JOINTS) {
@@ -90,7 +90,7 @@ async function runOpenPosePlan({arm, configuration, plan, validated, benchConfig
         continue;
       }
       if (errTicks * scale > .5 + 1e-9) {
-        const allowThisJoint = allowIdleArm && !recovery && !frozenTargets && (!step || joint !== step.joint) && validated.droop_bands;
+        const allowThisJoint = allowDroopArm && !recovery && !frozenTargets && validated.droop_bands;
         const bandDeg = allowThisJoint && typeof droopBandDeg === "function" ? droopBandDeg(joint) : 0;
         const bandTicks = bandDeg > 0 && typeof droopBandTicks === "function" ? droopBandTicks(joint) : 0;
         if (allowThisJoint &&

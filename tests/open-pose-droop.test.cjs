@@ -1483,3 +1483,86 @@ test("audit regressions: mid-step protectionAbort cleanup, unequal expected reje
   assert.equal(rEFail.result.arm.motion_failure.review_drift.joints[0].tolerance, 1.0);
   assert.deepEqual([...rEFail.result.arm.armed_watches], []);
 });
+
+test("continuous ordinary step coast overshoot on active droop joint live-certifies at before read and benchPrewrite, rejects >1.0 deg and tight clearance", async () => {
+  // Repro of live task-4350 Step 31: elbow_flex coasts 7 ticks (0.62 deg) past expected_raw toward raw_target
+  const runCoast = async ({phase, overshootTicks, rejectEdge = false}) => {
+    let step1Done = false, step2Prewrite = false, injected = false, capturedArm = null;
+    const h = createOpenPoseHarness({...home, elbow_flex: 2080}, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 42 && Object.keys(values).length === 1 && values.elbow_flex === 2058) step1Done = true;
+      },
+      sample({pose, bus}) {
+        const arm = h.ctx.__coastArms?.at(-1);
+        if (phase === "before" && step1Done && arm && !arm.moving && !injected && pose.elbow_flex === 2058) {
+          injected = true;
+          pose.elbow_flex = 2058 - overshootTicks;
+          bus.feedback.elbow_flex.position_raw = pose.elbow_flex;
+        }
+        if (phase === "prewrite" && step2Prewrite && !injected) {
+          injected = true;
+          pose.elbow_flex = 2058 - overshootTicks;
+          bus.feedback.elbow_flex.position_raw = pose.elbow_flex;
+        }
+      },
+    });
+    vm.runInContext(`
+      const OrigC = BrowserFollower;
+      globalThis.__coastArms = [];
+      BrowserFollower = class extends OrigC {
+        constructor(...args) {
+          super(...args);
+          if (${rejectEdge}) {
+            const origEdge = this.bench.checkEdge;
+            this.bench = Object.freeze({...this.bench, checkEdge: (raw, targets, step, opts) => {
+              if (opts?.raw_extra_bounds?.elbow_flex) throw new Error("Unproved bench step (elbow_flex): stubbed tight clearance");
+              return origEdge(raw, targets, step, opts);
+            }});
+          }
+          globalThis.__coastArms.push(this);
+        }
+      };
+    `, h.ctx);
+    await h.connect();
+    capturedArm = h.ctx.__coastArms.at(-1);
+    const origCheck = capturedArm.bench.checkConfig.bind(capturedArm.bench);
+    capturedArm.bench = Object.freeze({...capturedArm.bench, checkConfig: async (...args) => {
+      if (step1Done && phase === "prewrite") step2Prewrite = true;
+      return origCheck(...args);
+    }});
+    const p = await h.request("open-pose-prepare");
+    assert.equal(p.plan.steps.length, 2);
+    await h.request("open-pose-previewed", {token: p.token});
+    const r = await h.request("open-pose-run", {token: p.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {r, arm: capturedArm, injected};
+  };
+
+  // 1. before read 7-tick coast overshoot completes cleanly with armed_watches []
+  const okBefore = await runCoast({phase: "before", overshootTicks: 7});
+  assert.equal(okBefore.injected, true);
+  assert.equal(okBefore.r.report.outcome, "completed", okBefore.r.report.error);
+  assert.deepEqual([...okBefore.r.arm.armed_watches], []);
+
+  // 2. before read 12-tick coast (>1.0 deg) fails closed
+  const badBefore = await runCoast({phase: "before", overshootTicks: 12});
+  assert.equal(badBefore.r.report.outcome, "failed");
+  assert.deepEqual([...badBefore.r.arm.armed_watches], []);
+
+  // 3. before read 7-tick coast with tight clearance fails closed
+  const tightBefore = await runCoast({phase: "before", overshootTicks: 7, rejectEdge: true});
+  assert.equal(tightBefore.r.report.outcome, "failed");
+  assert.deepEqual([...tightBefore.r.arm.armed_watches], []);
+
+  // 4. benchPrewrite 7-tick coast completes cleanly via armPrewriteDroop
+  const okPrewrite = await runCoast({phase: "prewrite", overshootTicks: 7});
+  assert.equal(okPrewrite.injected, true);
+  assert.equal(okPrewrite.r.report.outcome, "completed", okPrewrite.r.report.error);
+  assert.deepEqual([...okPrewrite.r.arm.armed_watches], []);
+
+  // 5. benchPrewrite 7-tick coast rejected by checkEdge rolls back watches.elbow_flex to idle & fails closed
+  const tightPrewrite = await runCoast({phase: "prewrite", overshootTicks: 7, rejectEdge: true});
+  assert.equal(tightPrewrite.r.report.outcome, "failed");
+  assert.equal(tightPrewrite.arm.watches.elbow_flex?.state ?? "idle", "idle");
+  assert.deepEqual([...tightPrewrite.r.arm.armed_watches], []);
+});
