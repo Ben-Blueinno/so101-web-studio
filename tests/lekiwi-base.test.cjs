@@ -1404,6 +1404,25 @@ test("ServoSerial.probeRead does not latch failure on timeout/collision and writ
   assert.deepEqual(pkt.slice(0, 6), [255, 255, 1, 4, 3, 5]);
   assert.equal(pkt[6], 7);
   assert.equal(pkt[7], cksum(pkt.slice(2, 7)));
+
+  // 5. writeReg rejects broadcast 254, bad ID/address, non-finite value, and width outside {1,2}
+  await assert.rejects(serial.writeReg(254, 5, 7, 1), /1 to 253/i);
+  await assert.rejects(serial.writeReg(0, 5, 7, 1), /1 to 253/i);
+  await assert.rejects(serial.writeReg(1, 256, 7, 1), /0 to 255/i);
+  await assert.rejects(serial.writeReg(1, 5, NaN, 1), /finite/i);
+  await assert.rejects(serial.writeReg(1, 5, 7, 3), /1 or 2 bytes/i);
+
+  // 6. probeRead receiving corrupt/wrong-ID bytes BEFORE a matching valid frame flags collision:true and clears buffer
+  const pMixed = serial.probeRead(1, 3, 2, 40);
+  await Promise.resolve(); await Promise.resolve();
+  const wrongIdBody = [2, 4, 0, 777 & 255, (777 >> 8) & 255];
+  const rightIdBody = [1, 4, 0, 777 & 255, (777 >> 8) & 255];
+  pushRx([255, 255, ...wrongIdBody, cksum(wrongIdBody), 255, 255, ...rightIdBody, cksum(rightIdBody), 0xAA, 0xBB]);
+  const rMixed = await pMixed;
+  assert.equal(rMixed.ok, false);
+  assert.equal(rMixed.collision, true);
+  assert.equal(serial.buffer.length, 0);
+
   await serial.close();
 });
 
@@ -1505,6 +1524,80 @@ test("scanLeKiwiBus and provisionLeKiwiWheelServo handle happy path, already-set
   // EEPROM relock failure throws explicit power-cycle guidance
   const bRelock = makeProbeBus([{id: 1, mode: 0}], {failRelock: true});
   await assert.rejects(ctx.provisionLeKiwiWheelServo(bRelock, build, {wheel: "left", confirmed: true}), /EEPROM relock failed; power-cycle/i);
+
+  // Critical #1: faulting motor (status != 0) on model probe is detected by scanLeKiwiBus and blocks provisioning alongside ID 1
+  const faultStatusBus = {
+    writes: [],
+    async probeRead(id, reg, count) {
+      if (id === 1 && reg === 3) return {ok: true, data: [777 & 255, (777 >> 8) & 255]};
+      if (id === 1 && reg === 33) return {ok: true, data: [0]};
+      if (id === 1 && reg === 40) return {ok: true, data: [0]};
+      if (id === 1 && reg === 55) return {ok: true, data: [1]};
+      if (id === 1 && reg === 56 && count === 15) {
+        const d = new Array(15).fill(0); d[6] = 126; d[7] = 30; return {ok: true, data: d};
+      }
+      if (id === 7 && reg === 3) return {ok: false, status: 0x04, collision: false};
+      return {ok: false, timeout: true, collision: false};
+    },
+    async writeReg(id, reg, val) { faultStatusBus.writes.push({id, reg, val}); },
+  };
+  const faultScan = await ctx.scanLeKiwiBus(faultStatusBus, {maxId: 20, extraIds: [7]});
+  assert.equal(faultScan.servos.length, 2);
+  assert.equal(faultScan.servos[1].id, 7);
+  assert.equal(faultScan.servos[1].status, 0x04);
+  await assert.rejects(ctx.provisionLeKiwiWheelServo(faultStatusBus, build, {wheel: "left", confirmed: true}), /Found 2 motors.*status 0x4/i);
+  assert.equal(faultStatusBus.writes.length, 0);
+
+  // Critical #1 + High #2 + Low #9: mOld returning status != 0 fails silence check, relocks BOTH targetId and cur.id, and fails if cur.id relock fails
+  const makeOldRespondsBus = ({oldStatus = 0x02, failOldRelock = false} = {}) => {
+    const writes = [];
+    let idWritten = false;
+    let modeVal = 0;
+    return {
+      writes,
+      async probeRead(id, reg, count) {
+        if (id === 1 && reg === 3) {
+          return idWritten ? {ok: false, status: oldStatus, collision: false} : {ok: true, data: [777 & 255, (777 >> 8) & 255]};
+        }
+        if (id === 7 && reg === 3 && idWritten) return {ok: true, data: [777 & 255, (777 >> 8) & 255]};
+        if (id === 1 && reg === 33) return {ok: true, data: [modeVal]};
+        if (id === 1 && reg === 40) return {ok: true, data: [0]};
+        if (id === 1 && reg === 55) {
+          if (idWritten) return {ok: true, data: [failOldRelock ? 0 : 1]};
+          return {ok: true, data: [writes.some(w => w.id === 1 && w.reg === 55 && w.val === 0) ? 0 : 1]};
+        }
+        if (id === 7 && reg === 55 && idWritten) return {ok: true, data: [1]};
+        if (id === 1 && reg === 56 && count === 15) {
+          const d = new Array(15).fill(0); d[6] = 126; d[7] = 30; return {ok: true, data: d};
+        }
+        return {ok: false, timeout: true, collision: false};
+      },
+      async writeReg(id, reg, val) {
+        writes.push({id, reg, val});
+        if (id === 1 && reg === 33) modeVal = val;
+        if (id === 1 && reg === 5 && val === 7) idWritten = true;
+      },
+    };
+  };
+  const bOldLocked = makeOldRespondsBus({oldStatus: 0x02, failOldRelock: false});
+  await assert.rejects(ctx.provisionLeKiwiWheelServo(bOldLocked, build, {wheel: "left", confirmed: true}), /Old ID 1 still responded.*mode=1 already written/i);
+  assert.ok(bOldLocked.writes.some(w => w.id === 7 && w.reg === 55 && w.val === 1));
+  assert.ok(bOldLocked.writes.some(w => w.id === 1 && w.reg === 55 && w.val === 1));
+
+  const bOldUnlockFail = makeOldRespondsBus({oldStatus: 0x02, failOldRelock: true});
+  await assert.rejects(ctx.provisionLeKiwiWheelServo(bOldUnlockFail, build, {wheel: "left", confirmed: true}), /EEPROM relock failed; power-cycle.*mode=1 already written/i);
+
+  // High #4: invalid chassis voltage bounds (< 4.5 or > 16) rejected before scan
+  const badVBuild = ctx.defaultLeKiwiBuild();
+  badVBuild.chassis.max_v = 18;
+  await assert.rejects(ctx.provisionLeKiwiWheelServo(makeProbeBus([{id: 1}]), badVBuild, {wheel: "left", confirmed: true}), /4\.5 V <= idle min < max safe <= 16 V/i);
+
+  // Medium #5: sibling wheel ID > 20 (e.g., 21) is scanned and blocks provisioning wheel ID 22
+  const highIdBuild = ctx.defaultLeKiwiBuild();
+  highIdBuild.chassis.wheel_ids = {left: 22, back: 21, right: 23};
+  const bSiblingHigh = makeProbeBus([{id: 1}, {id: 21}]);
+  await assert.rejects(ctx.provisionLeKiwiWheelServo(bSiblingHigh, highIdBuild, {wheel: "left", confirmed: true}), /Found 2 motors.*ID 21/i);
+  assert.equal(bSiblingHigh.writes.length, 0);
 });
 
 test("pages-arm bus-scan and wheel-provision guards always close temp serial bus, and studio-lekiwi motor setup UI works", async () => {
@@ -1584,6 +1677,25 @@ test("pages-arm bus-scan and wheel-provision guards always close temp serial bus
   await assert.rejects(ctx.api.request("lekiwi-wheel-provision", {wheel: "back", confirmed: true}), /No wheel motor responded/i);
   assert.equal(closeCount, 3);
 
+  // High #4: blank voltage field, duplicate wheel IDs, and single_usb arm-ID collision (1-6) rejected before opening serial port
+  const blankVBuild = ctx.defaultLeKiwiBuild();
+  blankVBuild.chassis.max_v = "";
+  await assert.rejects(ctx.api.request("lekiwi-wheel-provision", {wheel: "left", confirmed: true, build: blankVBuild}), /valid numbers/i);
+  const dupBuild = ctx.defaultLeKiwiBuild();
+  dupBuild.chassis.wheel_ids = {left: 7, back: 7, right: 9};
+  await assert.rejects(ctx.api.request("lekiwi-wheel-provision", {wheel: "left", confirmed: true, build: dupBuild}), /unique/i);
+  const singleOverlapBuild = ctx.defaultLeKiwiBuild();
+  singleOverlapBuild.connection.topology = "single_usb";
+  singleOverlapBuild.chassis.wheel_ids = {left: 1, back: 8, right: 9};
+  await assert.rejects(ctx.api.request("lekiwi-wheel-provision", {wheel: "left", confirmed: true, build: singleOverlapBuild}), /collide with SO-101 arm IDs 1–6/i);
+  const badRangeBuild = ctx.defaultLeKiwiBuild();
+  badRangeBuild.chassis.load_min_v = 10;
+  badRangeBuild.chassis.idle_min_v = 11;
+  badRangeBuild.chassis.nominal_v = 12;
+  badRangeBuild.chassis.max_v = 17;
+  await assert.rejects(ctx.api.request("lekiwi-wheel-provision", {wheel: "left", confirmed: true, build: badRangeBuild}), /4\.5 V <= load < idle < nominal < max <= 16 V/i);
+  assert.equal(closeCount, 3);
+
   // Rejects reusing Arm A's port
   nextPort = portA;
   await ctx.api.connectUSB("A", "lekiwi");
@@ -1614,6 +1726,7 @@ test("pages-arm bus-scan and wheel-provision guards always close temp serial bus
     replaceChildren(...nodes) { this._text = null; this.children = [...nodes]; }
     add(opt) { this.options.push(opt); this.children.push(opt); if (this.options.length === 1 && !this.value) this.value = opt.value; }
     addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+    dispatch(t, event = {}) { for (const fn of this.listeners.get(t) ?? []) fn({target: this, preventDefault() {}, ...event}); if (typeof this["on" + t] === "function") this["on" + t]({target: this, preventDefault() {}, ...event}); }
     click() { this.onclick?.({target: this, preventDefault() {}}); }
     closest() { return null; }
     querySelectorAll(sel) {
@@ -1641,14 +1754,16 @@ test("pages-arm bus-scan and wheel-provision guards always close temp serial bus
   vm.runInContext(fs.readFileSync(path.join(root, "studio-lekiwi.js"), "utf8"), uiCtx);
   const initialBuild = uiCtx.defaultLeKiwiBuild();
   let confirmCalls = 0;
+  let lastScanExtraIds = null;
   const ui = uiCtx.createStudioLeKiwiUI({
     api: async (action, data) => {
       if (action === "lekiwi-build-get") return {build: JSON.parse(JSON.stringify(initialBuild))};
       if (action === "lekiwi-base-status") return {base: null};
-      if (action === "lekiwi-bus-scan") return {servos: [], collisions: [1]};
+      if (action === "lekiwi-bus-scan") { lastScanExtraIds = data?.extra_ids ?? null; return {servos: [], collisions: [1]}; }
       if (action === "lekiwi-wheel-provision") {
-        assert.equal(data.wheel, "left"); assert.equal(data.confirmed, true);
-        return {provisioned: {wheel: "left", previous_id: 1, id: 7, mode: 1, torque: 0, lock: 1, voltage: 12.7, temperature: 31}};
+        assert.equal(data.confirmed, true);
+        const tid = data.build?.chassis?.wheel_ids?.[data.wheel] ?? 7;
+        return {provisioned: {wheel: data.wheel, previous_id: 1, id: tid, mode: 1, torque: 0, lock: 1, voltage: 12.7, temperature: 31}};
       }
       return {};
     },
@@ -1666,7 +1781,49 @@ test("pages-arm bus-scan and wheel-provision guards always close temp serial bus
   await flush();
   assert.equal(confirmCalls, 1);
   assert.match(queryId("lekiwi-provision-state-left").textContent, /✓ ID 7 · Velocity mode 1/);
+
+  // Medium #6: editing wheel ID updates mismatch state (clears green check) and disables button on invalid ID
+  const leftIdInput = queryId("lekiwi-wheel-id-left");
+  leftIdInput.value = "10";
+  leftIdInput.dispatch("input");
+  assert.equal(queryId("lekiwi-provision-state-left").textContent, "Last set to ID 7 (target now ID 10)");
+  assert.equal(queryId("lekiwi-provision-state-left").className, "lekiwi-wheel-status");
+  assert.equal(queryId("lekiwi-provision-left").disabled, false);
+  leftIdInput.value = "999";
+  leftIdInput.dispatch("input");
+  assert.equal(queryId("lekiwi-provision-left").disabled, true);
+  leftIdInput.value = "7";
+  leftIdInput.dispatch("input");
+  assert.equal(queryId("lekiwi-provision-left").disabled, false);
+  assert.match(queryId("lekiwi-provision-state-left").textContent, /✓ ID 7 · Velocity mode 1/);
+
+  // Medium #7: provisioning with unsaved draft ID appends Save build reminder
+  const rightIdInput = queryId("lekiwi-wheel-id-right");
+  rightIdInput.value = "21";
+  rightIdInput.dispatch("input");
+  assert.match(queryId("lekiwi-scan-bus-btn").textContent, /1–20, 21/);
+  // Medium #5: draft extra_ids passed to lekiwi-bus-scan
+  queryId("lekiwi-scan-bus-btn").click();
+  await flush();
+  assert.deepEqual([...lastScanExtraIds], [7, 8, 21]);
+  // Medium #7: unsaved draft provision shows Save build reminder
+  queryId("lekiwi-provision-right").click();
+  await flush();
+  assert.equal(confirmCalls, 2);
+  assert.match(queryId("lekiwi-provision-status").textContent, /Click Save build to keep these wheel IDs/i);
+  // High #4: blank max safe voltage blocks BEFORE confirmAction
+  const maxVInput = queryId("lekiwi-chassis-max-v");
+  maxVInput.value = "";
+  queryId("lekiwi-provision-back").click();
+  await flush();
+  assert.equal(confirmCalls, 2);
+  assert.match(queryId("lekiwi-provision-status").textContent, /chassis max safe voltage/i);
+  maxVInput.value = "13";
+  // Nit: reset on disconnect
   ui.setBaseStatus({connected: true, driving: false, shared_bus: false, standalone: false, needs_velocity_mode: false, voltage_unsafe: false, wheels: {}});
   assert.equal(queryId("lekiwi-scan-bus-btn").disabled, true);
   assert.equal(queryId("lekiwi-provision-left").disabled, true);
+  assert.match(queryId("lekiwi-provision-status").textContent, /Disconnect base USB/i);
+  ui.setBaseStatus(null);
+  assert.match(queryId("lekiwi-provision-status").textContent, /plug in one new motor at a time/i);
 });

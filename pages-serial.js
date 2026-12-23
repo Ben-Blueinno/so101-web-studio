@@ -152,14 +152,21 @@ class ServoSerial {
             ok: false, status: frame[4],
             error: `Servo ${frame[2]} reported status 0x${frame[4].toString(16)}.`,
             rxBytes: this.rxByteCount - pending.rxStart,
-            collision: false,
+            collision: pending.corruptBytes > 0,
           });
         } else {
           pending.reject(new Error(`Servo ${frame[2]} reported status 0x${frame[4].toString(16)}.`));
         }
       } else if (frame[3] === pending.count + 2) {
-        if (pending.probe) pending.resolve({ok: true, data: frame.slice(5, -1), rxBytes: this.rxByteCount - pending.rxStart});
-        else pending.resolve(frame.slice(5, -1));
+        if (pending.probe) {
+          if (pending.corruptBytes > 0) {
+            pending.resolve({ok: false, collision: true, rxBytes: this.rxByteCount - pending.rxStart});
+          } else {
+            pending.resolve({ok: true, data: frame.slice(5, -1), rxBytes: this.rxByteCount - pending.rxStart});
+          }
+        } else {
+          pending.resolve(frame.slice(5, -1));
+        }
       } else if (pending.probe) {
         pending.corruptBytes++;
       }
@@ -191,11 +198,24 @@ class ServoSerial {
       } finally {
         clearTimeout(timer);
         this.pending = undefined;
+        this.buffer.length = 0;
       }
     }, false);
   }
 
   writeReg(id, address, value, bytes = 1) {
+    if (!Number.isInteger(id) || id < 1 || id > 253) {
+      return Promise.reject(new Error("Servo ID for writeReg must be an integer from 1 to 253."));
+    }
+    if (!Number.isInteger(address) || address < 0 || address > 255) {
+      return Promise.reject(new Error("Register address for writeReg must be an integer from 0 to 255."));
+    }
+    if (!Number.isFinite(value)) {
+      return Promise.reject(new Error("Register value for writeReg must be a finite number."));
+    }
+    if (bytes !== 1 && bytes !== 2) {
+      return Promise.reject(new Error("Register width for writeReg must be 1 or 2 bytes."));
+    }
     return this.enqueue(async () => {
       if (this.failure) throw this.failure;
       const args = bytes === 1

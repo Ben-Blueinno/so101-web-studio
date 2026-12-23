@@ -323,11 +323,14 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
 
   const driveNote = el("p", {className: "lekiwi-note"}, "Keys: W/S forward/back, A/D strafe, Q/E rotate, Space/Esc stop. Hardware USB uses a 500 ms watchdog and locks out while Arm A moves.");
   const provisionedWheels = {};
+  let provisionBlockedByConnect = false;
   const provisionMetaEls = {};
   const provisionStateEls = {};
   const provisionBtns = {};
-  const provisionStatusLine = el("p", {id: "lekiwi-provision-status", className: "status", role: "status"}, "Disconnect base USB, then plug in one new motor at a time.");
+  const defaultProvisionStatus = "Disconnect base USB, then plug in one new motor at a time.";
+  const provisionStatusLine = el("p", {id: "lekiwi-provision-status", className: "status", role: "status"}, defaultProvisionStatus);
   const scanBusBtn = el("button", {type: "button", id: "lekiwi-scan-bus-btn"}, "Scan bus (1–20)");
+  const motorSetupSummary = el("summary", {}, "Optional: New wheel motor setup (set IDs 7, 8, 9 & velocity mode)");
   const provisionRows = LEKIWI_WHEEL_ORDER.map(w => {
     const title = w[0].toUpperCase() + w.slice(1);
     const meta = el("strong", {className: "lekiwi-provision-meta"}, `${title} wheel → ID ${build.chassis.wheel_ids[w]}`);
@@ -339,12 +342,23 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     return el("div", {className: "lekiwi-provision-row"}, meta, state, btn);
   });
   const motorSetupDetails = el("details", {id: "lekiwi-motor-setup", className: "setup-disclosure lekiwi-motor-setup"},
-    el("summary", {}, "Optional: New wheel motor setup (set IDs 7, 8, 9 & velocity mode)"),
-    el("p", {className: "lekiwi-note"}, "Brand-new STS3215 wheel motors ship at factory ID 1 in position mode. Plug in ONLY ONE wheel motor at a time (unplug the other two, keep chassis power on, wheels lifted), set Left, Back, and Right one by one, then daisy-chain all three and click Connect base USB."),
+    motorSetupSummary,
+    el("p", {className: "lekiwi-note"}, "Brand-new STS3215 wheel motors ship at factory ID 1 in position mode. Plug in ONLY ONE wheel motor at a time (unplug the other two, keep chassis power on, wheels lifted), set Left, Back, and Right one by one, then daisy-chain all three and click Connect base USB. Scan checks IDs 1–20 plus configured wheel IDs (unknown motors at IDs 21–253 are not scanned)."),
     el("div", {className: "lekiwi-provision-list"}, ...provisionRows),
     el("div", {className: "actions"}, scanBusBtn),
     provisionStatusLine,
   );
+  function extraScanIds(source = build) {
+    return [...new Set(
+      LEKIWI_WHEEL_ORDER
+        .map(w => source?.chassis?.wheel_ids?.[w])
+        .filter(id => Number.isInteger(id) && id > 20 && id <= 253),
+    )].sort((a, b) => a - b);
+  }
+  function scanRangeText(source = build) {
+    const extra = extraScanIds(source);
+    return extra.length ? `1–20, ${extra.join(", ")}` : "1–20";
+  }
   const driveCard = el("section", {className: "panel lekiwi-drive-card", "aria-labelledby": "lekiwi-drive-heading"},
     el("div", {className: "rail"},
       el("h3", {id: "lekiwi-drive-heading"}, "3D omni simulator & base drive"),
@@ -497,6 +511,9 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
         el("small", {}, bus.devices.join(" · ")),
       )));
 
+    const summaryIds = LEKIWI_WHEEL_ORDER.map(w => (Number.isInteger(build.chassis.wheel_ids[w]) ? build.chassis.wheel_ids[w] : "?"));
+    motorSetupSummary.textContent = `Optional: New wheel motor setup (set IDs ${summaryIds.join(", ")} & velocity mode)`;
+    scanBusBtn.textContent = `Scan bus (${scanRangeText(build)})`;
     for (const w of LEKIWI_WHEEL_ORDER) {
       const title = w[0].toUpperCase() + w.slice(1);
       const dirLabel = build.chassis.wheel_directions[w] === -1 ? "-1 rev" : "+1";
@@ -505,9 +522,8 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
       provisionMetaEls[w].textContent = `${title} wheel → ID ${tid}`;
       provisionBtns[w].textContent = `Set ${title} → ID ${tid}`;
     }
-    usbConnectBtn.disabled = !validation.valid || Boolean(baseStatus?.connected) || usbBusy;
-    saveBuildBtn.disabled = usbBusy;
     driveNote.textContent = `Keys: W/S forward/back, A/D strafe, Q/E rotate, Space/Esc stop. Hardware USB uses a ${build.connection.watchdog_ms} ms watchdog and locks out while Arm A moves.`;
+    renderUsbState();
     onBuildChanged?.(build, validation);
   }
 
@@ -519,6 +535,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     usbReleaseBtn.hidden = !connected;
     usbDisconnectBtn.hidden = !connected;
     usbConnectBtn.disabled = !validation.valid || connected || usbBusy;
+    saveBuildBtn.disabled = usbBusy;
     if (!connected) {
       usbStatusLine.textContent = "Base USB disconnected · use Offline 3D simulator without hardware.";
     } else if (baseStatus.voltage_unsafe) {
@@ -536,18 +553,29 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     }
     const setupDisabled = connected || usbBusy || Boolean(isArmMoving?.());
     scanBusBtn.disabled = setupDisabled;
+    const blockingCodes = new Set(["CHASSIS_VOLTAGE_INVALID", "INVALID_WHEEL_ID", "DUPLICATE_WHEEL_IDS", "SINGLE_BUS_ID_COLLISION"]);
+    const hasProvisionBlock = validation.errors.some(e => blockingCodes.has(e.code));
     for (const w of LEKIWI_WHEEL_ORDER) {
       const tid = build.chassis.wheel_ids[w];
       const validTid = Number.isInteger(tid) && tid >= 1 && tid <= 253;
-      provisionBtns[w].disabled = setupDisabled || !validTid;
+      provisionBtns[w].disabled = setupDisabled || !validTid || hasProvisionBlock;
       const done = provisionedWheels[w];
       if (done) {
-        provisionStateEls[w].textContent = `✓ ID ${done.id} · Velocity mode 1 · ${done.voltage.toFixed(1)} V · ${done.temperature}°C`;
-        provisionStateEls[w].className = "lekiwi-wheel-status lekiwi-provision-done";
+        if (done.id === tid) {
+          provisionStateEls[w].textContent = `✓ ID ${done.id} · Velocity mode 1 · ${done.voltage.toFixed(1)} V · ${done.temperature}°C`;
+          provisionStateEls[w].className = "lekiwi-wheel-status lekiwi-provision-done";
+        } else {
+          provisionStateEls[w].textContent = `Last set to ID ${done.id} (target now ID ${Number.isInteger(tid) ? tid : "?"})`;
+          provisionStateEls[w].className = "lekiwi-wheel-status";
+        }
       }
     }
     if (connected && !usbBusy) {
+      provisionBlockedByConnect = true;
       provisionStatusLine.textContent = "Disconnect base USB to run single-motor ID setup or bus scan.";
+    } else if (!connected && provisionBlockedByConnect) {
+      provisionBlockedByConnect = false;
+      provisionStatusLine.textContent = defaultProvisionStatus;
     }
     const jogDisabled = (driveTarget === "usb" && (!connected || Boolean(baseStatus?.voltage_unsafe) || Boolean(baseStatus?.needs_velocity_mode) || usbBusy)) || Boolean(isArmMoving?.());
     for (const btn of jogButtons) btn.disabled = jogDisabled;
@@ -858,18 +886,28 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   scanBusBtn.onclick = () => usbAction(async () => {
     clearAllMotionInputs();
     baseStatusRev++;
-    provisionStatusLine.textContent = "Scanning IDs 1–20…";
+    const draft = readForm();
+    const extra_ids = LEKIWI_WHEEL_ORDER
+      .map(w => draft.chassis.wheel_ids[w])
+      .filter(id => Number.isInteger(id) && id >= 1 && id <= 253);
+    const rangeLabel = scanRangeText(draft);
+    provisionBlockedByConnect = false;
+    provisionStatusLine.textContent = `Scanning IDs ${rangeLabel}…`;
     try {
-      const res = await api("lekiwi-bus-scan");
+      const res = await api("lekiwi-bus-scan", {extra_ids});
       const servos = res?.servos ?? [];
       const collisions = res?.collisions ?? [];
       if (collisions.length) {
         provisionStatusLine.textContent = `Collision detected on ID ${collisions.join(", ")} — multiple motors likely share the same ID (e.g. factory ID 1). Unplug other motors so only one is connected.`;
       } else if (!servos.length) {
-        provisionStatusLine.textContent = "No motors responded on IDs 1–20. Check chassis power, 3-pin cable, and USB port.";
+        provisionStatusLine.textContent = `No motors responded on IDs ${rangeLabel}. Check chassis power, 3-pin cable, and USB port (unknown motors at IDs 21–253 are not scanned).`;
       } else {
-        const list = servos.map(s =>
-          `ID ${s.id} (Mode ${s.mode ?? "?"}, ${Number.isFinite(s.voltage) ? s.voltage.toFixed(1) + "V" : "?V"}, ${Number.isFinite(s.temperature) ? s.temperature + "°C" : "?°C"})`).join(" · ");
+        const list = servos.map(s => {
+          if (s.model === null && s.status) return `ID ${s.id} (Fault 0x${s.status.toString(16)})`;
+          const modelNote = s.model && s.model !== 777 ? `model ${s.model}, ` : "";
+          const faultNote = s.status ? `, fault 0x${s.status.toString(16)}` : "";
+          return `ID ${s.id} (${modelNote}Mode ${s.mode ?? "?"}, ${Number.isFinite(s.voltage) ? s.voltage.toFixed(1) + "V" : "?V"}, ${Number.isFinite(s.temperature) ? s.temperature + "°C" : "?°C"}${faultNote})`;
+        }).join(" · ");
         provisionStatusLine.textContent = `Found ${servos.length} motor(s): ${list}`;
       }
     } catch (error) {
@@ -881,16 +919,36 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     provisionBtns[w].onclick = () => usbAction(async () => {
       clearAllMotionInputs();
       baseStatusRev++;
+      provisionBlockedByConnect = false;
+      const failProvision = msg => {
+        provisionStatusLine.textContent = msg;
+        throw new Error(msg);
+      };
+      for (const [label, rawVal] of [
+        ["chassis idle min voltage", chIdleMinV.value],
+        ["chassis max safe voltage", chMaxV.value],
+        ...LEKIWI_WHEEL_ORDER.map(name => [`${name} wheel ID`, wheelIdInputs[name].value]),
+      ]) {
+        if (typeof rawVal !== "string" || !rawVal.trim() || !Number.isFinite(Number(rawVal))) {
+          failProvision(`Enter a valid ${label} before setting wheel motor IDs.`);
+        }
+      }
       const draft = readForm();
       const title = w[0].toUpperCase() + w.slice(1);
       const targetId = draft.chassis.wheel_ids[w];
       if (!Number.isInteger(targetId) || targetId < 1 || targetId > 253) {
-        const msg = `Invalid target ID for ${w} wheel. Choose an integer from 1 to 253.`;
-        provisionStatusLine.textContent = msg;
-        throw new Error(msg);
+        failProvision(`Invalid target ID for ${w} wheel. Choose an integer from 1 to 253.`);
       }
+      const draftCheck = validateLeKiwiBuild(draft);
+      const blockingCodes = new Set(["CHASSIS_VOLTAGE_INVALID", "INVALID_WHEEL_ID", "DUPLICATE_WHEEL_IDS", "SINGLE_BUS_ID_COLLISION"]);
+      const blockingErr = draftCheck.errors.find(e => blockingCodes.has(e.code));
+      if (blockingErr) failProvision(blockingErr.message);
+      if (draft.chassis.idle_min_v < 4.5 || draft.chassis.max_v > 16 || draft.chassis.idle_min_v >= draft.chassis.max_v) {
+        failProvision("Chassis voltage bounds must satisfy 4.5 V <= idle min < max safe <= 16 V.");
+      }
+      const rangeLabel = scanRangeText(draft);
       const ok = await confirmAction(
-        `Plug ONLY the ${title} wheel motor into the chassis USB controller (unplug the other two wheels and keep the arm unplugged). Studio will check for collisions (10 clean reads), unlock EEPROM, set ID ${targetId} and Velocity Mode (1), verify readback, and relock EEPROM.`,
+        `Plug ONLY the ${title} wheel motor into the chassis USB controller (unplug the other two wheels and keep the arm unplugged). Studio scans IDs ${rangeLabel} (unknown motors at IDs 21–253 are not scanned), checks for collisions (10 clean reads), unlocks EEPROM, sets ID ${targetId} and Velocity Mode (1), verifies readback, and relocks EEPROM.`,
         `Set ${title} wheel to ID ${targetId}`,
       );
       if (!ok) return;
@@ -899,7 +957,10 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
         const res = await api("lekiwi-wheel-provision", {wheel: w, confirmed: true, build: draft});
         const p = res.provisioned;
         provisionedWheels[w] = p;
-        provisionStatusLine.textContent = `${title} wheel set to ID ${p.id} (was ID ${p.previous_id}) · Velocity Mode 1 · EEPROM locked · ${p.voltage.toFixed(1)} V · ${p.temperature}°C. Unplug it and connect the next wheel.`;
+        const unsaved = JSON.stringify(draft.chassis.wheel_ids) !== JSON.stringify(savedBuild.chassis.wheel_ids) ||
+          draft.chassis.idle_min_v !== savedBuild.chassis.idle_min_v ||
+          draft.chassis.max_v !== savedBuild.chassis.max_v;
+        provisionStatusLine.textContent = `${title} wheel set to ID ${p.id} (was ID ${p.previous_id}) · Velocity Mode 1 · EEPROM locked · ${p.voltage.toFixed(1)} V · ${p.temperature}°C. Unplug it and connect the next wheel.${unsaved ? " Click Save build to keep these wheel IDs." : ""}`;
       } catch (error) {
         provisionStatusLine.textContent = error.message;
         throw error;

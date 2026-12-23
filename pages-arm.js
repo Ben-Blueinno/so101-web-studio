@@ -1907,7 +1907,9 @@ const hostedArm = (() => {
         }
         const bus = await ServoSerial.open(port);
         try {
-          const extraIds = Object.values(lekiwiBuildCheck().build.chassis.wheel_ids ?? {});
+          const savedIds = Object.values(lekiwiBuildCheck().build.chassis.wheel_ids ?? {});
+          const draftIds = Array.isArray(data.extra_ids) ? data.extra_ids : [];
+          const extraIds = [...new Set([...savedIds, ...draftIds].filter(id => Number.isInteger(id) && id >= 1 && id <= 253))];
           result = detached(await scanLeKiwiBus(bus, {maxId: 20, extraIds}));
           return result;
         } finally {
@@ -1925,14 +1927,27 @@ const hostedArm = (() => {
         if (!["left", "back", "right"].includes(data.wheel)) {
           throw new Error("Choose left, back, or right wheel.");
         }
-        const targetBuild = lekiwiBuildCheck(data.build ? normalizeLeKiwiBuild(data.build) : undefined).build;
+        if (data.build?.chassis) {
+          for (const k of ["idle_min_v", "max_v"]) {
+            const rawV = data.build.chassis[k];
+            if (rawV !== undefined && (rawV === "" || rawV === null || !Number.isFinite(Number(rawV)))) {
+              throw new Error("Chassis voltage bounds must be valid numbers between 4.5 V and 16 V.");
+            }
+          }
+        }
+        const check = lekiwiBuildCheck(data.build ? normalizeLeKiwiBuild(data.build) : undefined);
+        const blockingCodes = new Set(["CHASSIS_VOLTAGE_INVALID", "INVALID_WHEEL_ID", "DUPLICATE_WHEEL_IDS", "SINGLE_BUS_ID_COLLISION"]);
+        const blockingErr = check.errors.find(e => blockingCodes.has(e.code));
+        if (blockingErr) throw new Error(blockingErr.message);
+        const targetBuild = check.build;
         const targetId = targetBuild.chassis.wheel_ids[data.wheel];
         if (!Number.isInteger(targetId) || targetId < 1 || targetId > 253) {
           throw new Error(`Invalid target ID for ${data.wheel} wheel. Choose an integer from 1 to 253.`);
         }
         if (!Number.isFinite(targetBuild.chassis.idle_min_v) || !Number.isFinite(targetBuild.chassis.max_v) ||
+            targetBuild.chassis.idle_min_v < 4.5 || targetBuild.chassis.max_v > 16 ||
             targetBuild.chassis.idle_min_v >= targetBuild.chassis.max_v) {
-          throw new Error("Chassis voltage bounds are invalid. Fix idle min and max safe voltage first.");
+          throw new Error("Chassis voltage bounds must satisfy 4.5 V <= idle min < max safe <= 16 V.");
         }
         const port = await chooseUSB();
         if ([...followers.values()].some(a => a.bus.port === port)) {

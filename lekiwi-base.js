@@ -598,7 +598,20 @@ async function scanLeKiwiBus(bus, {maxId = 20, extraIds = []} = {}) {
   for (const id of sortedIds) {
     const probe = await bus.probeRead(id, LEKIWI_REG.model, 2, 40);
     if (!probe.ok) {
-      if (probe.collision) collisions.push(id);
+      if (probe.collision && !collisions.includes(id)) collisions.push(id);
+      if (probe.status !== undefined) {
+        servos.push({
+          id,
+          model: null,
+          mode: null,
+          torque: null,
+          lock: null,
+          voltage: null,
+          temperature: null,
+          status: probe.status,
+          velocity_raw: null,
+        });
+      }
       continue;
     }
     const model = probe.data[0] | (probe.data[1] << 8);
@@ -610,6 +623,9 @@ async function scanLeKiwiBus(bus, {maxId = 20, extraIds = []} = {}) {
       if (!collisions.includes(id)) collisions.push(id);
     }
     const speedWord = fbP.ok ? (fbP.data[2] | (fbP.data[3] << 8)) : null;
+    const status = fbP.ok
+      ? (fbP.data[9] || modeP.status || torqueP.status || lockP.status || 0)
+      : (fbP.status ?? modeP.status ?? torqueP.status ?? lockP.status ?? null);
     servos.push({
       id,
       model,
@@ -618,7 +634,7 @@ async function scanLeKiwiBus(bus, {maxId = 20, extraIds = []} = {}) {
       lock: lockP.ok ? lockP.data[0] : null,
       voltage: fbP.ok ? fbP.data[6] / 10 : null,
       temperature: fbP.ok ? fbP.data[7] : null,
-      status: fbP.ok ? fbP.data[9] : (fbP.status ?? null),
+      status,
       velocity_raw: speedWord !== null ? decodeStsSignMagnitude(speedWord, 15) : null,
     });
   }
@@ -637,23 +653,32 @@ async function provisionLeKiwiWheelServo(bus, build, {wheel, confirmed = false} 
   if (!Number.isInteger(targetId) || targetId < 1 || targetId > 253) {
     throw new Error(`Invalid target ID for ${wheel} wheel. Choose an integer from 1 to 253.`);
   }
-  if (!Number.isFinite(ch?.idle_min_v) || !Number.isFinite(ch?.max_v) || ch.idle_min_v >= ch.max_v) {
-    throw new Error("Chassis voltage bounds are invalid. Fix idle min and max safe voltage first.");
+  if (!Number.isFinite(ch?.idle_min_v) || !Number.isFinite(ch?.max_v) ||
+      ch.idle_min_v < 4.5 || ch.max_v > 16 || ch.idle_min_v >= ch.max_v) {
+    throw new Error("Chassis voltage bounds must satisfy 4.5 V <= idle min < max safe <= 16 V.");
   }
+  const extraIds = Object.values(ch?.wheel_ids ?? {}).filter(id => Number.isInteger(id) && id >= 1 && id <= 253);
+  const scanRangeLabel = extraIds.some(id => id > 20)
+    ? `IDs 1–20 and configured wheel IDs (${[...new Set(extraIds)].sort((a, b) => a - b).join(", ")})`
+    : "IDs 1–20";
 
-  const scan = await scanLeKiwiBus(bus, {maxId: 20, extraIds: [targetId]});
+  const scan = await scanLeKiwiBus(bus, {maxId: 20, extraIds});
   if (scan.collisions.length) {
     throw new Error(`Detected colliding responses on ID ${scan.collisions.join(", ")}. Unplug the other motors so ONLY ONE wheel motor is connected to the chassis USB adapter.`);
   }
   if (scan.servos.length === 0) {
-    throw new Error("No wheel motor responded on IDs 1–20. Check 12 V / chassis motor power, 3-pin cable, and USB port.");
+    throw new Error(`No wheel motor responded on ${scanRangeLabel}. Check 12 V / chassis motor power, 3-pin cable, and USB port.`);
   }
   if (scan.servos.length > 1) {
-    throw new Error(`Found ${scan.servos.length} motors (${scan.servos.map(s => "ID " + s.id).join(", ")}). Unplug all other motors so ONLY ONE wheel motor is connected before setting ID ${targetId}.`);
+    throw new Error(`Found ${scan.servos.length} motors (${scan.servos.map(s => "ID " + s.id + (s.status ? ` [status 0x${s.status.toString(16)}]` : "")).join(", ")}). Unplug all other motors so ONLY ONE wheel motor is connected before setting ID ${targetId}.`);
   }
   const cur = scan.servos[0];
   if (cur.model !== 777) {
-    throw new Error(`Motor on ID ${cur.id} is not an STS3215 (model ${cur.model}).`);
+    const detail = cur.status ? `reported status 0x${cur.status.toString(16)}` : `model ${cur.model}`;
+    throw new Error(`Motor on ID ${cur.id} is not a healthy STS3215 (${detail}).`);
+  }
+  if (cur.status) {
+    throw new Error(`Motor on ID ${cur.id} reported status 0x${cur.status.toString(16)}.`);
   }
 
   let validFb = 0;
@@ -681,8 +706,15 @@ async function provisionLeKiwiWheelServo(bus, build, {wheel, confirmed = false} 
   }
 
   let unlocked = false;
+  let modeWritten = false;
   let idChanged = false;
   let primaryErr = null;
+  const mutationNote = () => {
+    const parts = [];
+    if (modeWritten) parts.push("mode=1 already written");
+    if (idChanged) parts.push(`id=${targetId} already written`);
+    return parts.length ? ` (${parts.join(", ")})` : "";
+  };
   try {
     unlocked = true;
     await bus.writeReg(cur.id, LEKIWI_REG.lock, 0, 1);
@@ -698,17 +730,18 @@ async function provisionLeKiwiWheelServo(bus, build, {wheel, confirmed = false} 
     if (!md1.ok || md1.data[0] !== 1) {
       throw new Error(`Operating Mode (velocity = 1) readback failed on ID ${cur.id}.`);
     }
+    modeWritten = true;
 
     if (cur.id !== targetId) {
       await bus.writeReg(cur.id, LEKIWI_REG.id, targetId, 1);
       await leKiwiDelay(60);
       const mNew = await bus.probeRead(targetId, LEKIWI_REG.model, 2, 50);
       if (!mNew.ok || (mNew.data[0] | (mNew.data[1] << 8)) !== 777) {
-        throw new Error(`New ID ${targetId} did not respond as STS3215 after write.`);
+        throw new Error(`New ID ${targetId} did not respond as STS3215 after write${mutationNote()}.`);
       }
       const mOld = await bus.probeRead(cur.id, LEKIWI_REG.model, 2, 40);
-      if (mOld.ok || mOld.collision) {
-        throw new Error(`Old ID ${cur.id} still responded after setting ID ${targetId}.`);
+      if (mOld.ok || mOld.collision || mOld.status !== undefined) {
+        throw new Error(`Old ID ${cur.id} still responded after setting ID ${targetId} (mode=1 already written; ID ${targetId} responded).`);
       }
       idChanged = true;
     }
@@ -717,20 +750,28 @@ async function provisionLeKiwiWheelServo(bus, build, {wheel, confirmed = false} 
   } finally {
     if (unlocked) {
       let relockOk = false;
-      const tryIds = idChanged ? [targetId] : cur.id === targetId ? [targetId] : [targetId, cur.id];
-      for (const sid of tryIds) {
+      const lockOne = async sid => {
         try {
           await bus.writeReg(sid, LEKIWI_REG.lock, 1, 1);
           await leKiwiDelay(25);
           const lk1 = await bus.probeRead(sid, LEKIWI_REG.lock, 1, 50);
-          if (lk1.ok && lk1.data[0] === 1) {
-            relockOk = true;
-            if (idChanged || cur.id === targetId || sid === targetId) break;
-          }
-        } catch { /* Report below if unverified. */ }
+          if (lk1.ok && lk1.data[0] === 1) return "locked";
+          if (!lk1.ok && !lk1.collision && lk1.status === undefined) return "silent";
+          return "failed";
+        } catch {
+          return "failed";
+        }
+      };
+      if (idChanged || cur.id === targetId) {
+        relockOk = (await lockOne(targetId)) === "locked";
+      } else {
+        const targetState = await lockOne(targetId);
+        const oldState = await lockOne(cur.id);
+        relockOk = targetState !== "failed" && oldState !== "failed" &&
+          (targetState === "locked" || oldState === "locked");
       }
       if (!relockOk) {
-        const msg = "EEPROM relock failed; power-cycle the chassis power supply before reconnecting.";
+        const msg = `EEPROM relock failed; power-cycle the chassis power supply before reconnecting${mutationNote()}.`;
         throw new Error(primaryErr ? `${primaryErr.message} ${msg}` : msg, {cause: primaryErr ?? undefined});
       }
     }
@@ -750,7 +791,7 @@ async function provisionLeKiwiWheelServo(bus, build, {wheel, confirmed = false} 
     if (modelVal !== 777 || !md.ok || md.data[0] !== 1 || !tq.ok || tq.data[0] !== 0 ||
         !lk.ok || lk.data[0] !== 1 || !fb.ok || fb.data[9] !== 0 ||
         !Number.isFinite(volt) || volt < ch.idle_min_v || volt > ch.max_v + 0.3) {
-      throw new Error(`Final verification failed on ID ${targetId} (attempt ${i + 1}/5). Power-cycle and scan again.`);
+      throw new Error(`Final verification failed on ID ${targetId} (attempt ${i + 1}/5)${mutationNote()}. Power-cycle and scan again.`);
     }
     lastVolt = volt;
     lastTemp = fb.data[7];
