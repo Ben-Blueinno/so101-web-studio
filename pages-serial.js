@@ -53,6 +53,7 @@ class ServoSerial {
     this.reader = port.readable.getReader();
     this.writer = port.writable.getWriter();
     this.buffer = [];
+    this.rxByteCount = 0;
     this.normalQueue = [];
     this.urgentQueue = [];
     this.txRunning = false;
@@ -110,6 +111,7 @@ class ServoSerial {
         const {done, value} = await this.reader.read();
         if (done) break;
         for (const byte of value) this.buffer.push(byte);
+        this.rxByteCount += value.length;
         this.receive();
       }
     } catch (error) {
@@ -125,6 +127,7 @@ class ServoSerial {
     while (this.buffer.length >= 6) {
       if (this.buffer[0] !== 255 || this.buffer[1] !== 255 ||
           this.buffer[3] < 2 || this.buffer[3] > 48) {
+        if (this.pending?.probe) this.pending.corruptBytes++;
         this.buffer.shift();
         continue;
       }
@@ -133,11 +136,73 @@ class ServoSerial {
       const frame = this.buffer.splice(0, size);
       const valid = (frame.slice(2).reduce((sum, byte) => sum + byte, 0) & 255) === 255;
       const pending = this.pending;
-      if (!valid || !pending || frame[2] !== pending.id) continue;
+      if (!valid) {
+        if (pending?.probe) pending.corruptBytes++;
+        continue;
+      }
+      if (!pending) continue;
       if (frame.length === pending.echo.length && frame.every((byte, i) => byte === pending.echo[i])) continue;
-      if (frame[4]) pending.reject(new Error(`Servo ${frame[2]} reported status 0x${frame[4].toString(16)}.`));
-      else if (frame[3] === pending.count + 2) pending.resolve(frame.slice(5, -1));
+      if (frame[2] !== pending.id) {
+        if (pending.probe) pending.corruptBytes++;
+        continue;
+      }
+      if (frame[4]) {
+        if (pending.probe) {
+          pending.resolve({
+            ok: false, status: frame[4],
+            error: `Servo ${frame[2]} reported status 0x${frame[4].toString(16)}.`,
+            rxBytes: this.rxByteCount - pending.rxStart,
+            collision: false,
+          });
+        } else {
+          pending.reject(new Error(`Servo ${frame[2]} reported status 0x${frame[4].toString(16)}.`));
+        }
+      } else if (frame[3] === pending.count + 2) {
+        if (pending.probe) pending.resolve({ok: true, data: frame.slice(5, -1), rxBytes: this.rxByteCount - pending.rxStart});
+        else pending.resolve(frame.slice(5, -1));
+      } else if (pending.probe) {
+        pending.corruptBytes++;
+      }
     }
+  }
+
+  probeRead(id, address, count, timeoutMs = 45) {
+    return this.enqueue(async () => {
+      if (this.failure) throw this.failure;
+      if (this.pending) throw new Error("The serial bus is busy.");
+      this.buffer.length = 0;
+      const rxStart = this.rxByteCount;
+      const packet = servoPacket(id, 2, [address, count]);
+      let timer;
+      let pendingObj;
+      try {
+        return await new Promise((resolve, reject) => {
+          pendingObj = {id, count, resolve, reject, echo: packet, probe: true, rxStart, corruptBytes: 0};
+          this.pending = pendingObj;
+          timer = setTimeout(() => {
+            const leftover = this.buffer.length;
+            const exactEcho = leftover === packet.length && this.buffer.every((b, i) => b === packet[i]);
+            const collision = pendingObj.corruptBytes > 0 || (leftover > 0 && !exactEcho);
+            this.buffer.length = 0;
+            resolve({ok: false, timeout: true, rxBytes: this.rxByteCount - rxStart, collision});
+          }, timeoutMs);
+          this.writer.write(packet).catch(reject);
+        });
+      } finally {
+        clearTimeout(timer);
+        this.pending = undefined;
+      }
+    }, false);
+  }
+
+  writeReg(id, address, value, bytes = 1) {
+    return this.enqueue(async () => {
+      if (this.failure) throw this.failure;
+      const args = bytes === 1
+        ? [address, value & 255]
+        : [address, value & 255, (value >> 8) & 255];
+      await this.writer.write(servoPacket(id, 3, args));
+    }, false);
   }
 
   read(id, address, count) {
