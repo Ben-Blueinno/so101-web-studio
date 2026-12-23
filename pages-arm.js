@@ -337,7 +337,8 @@ const hostedArm = (() => {
             if (!same) arm.resetWatchTimers?.([j]);
           } else if (errDeg <= 0.5 + 1e-9 && prev?.state === "armed") {
             arm.watches[j] = {state: "idle"};
-            arm.resetWatchTimers?.([j]);
+            if (!arm.hasArmedWatches?.()) arm.resetWatchTimers?.();
+            else arm.resetWatchTimers?.([j]);
           }
         }
       };
@@ -398,32 +399,61 @@ const hostedArm = (() => {
           if (res?.alert?.message) errText = `${errText} ${res.alert.message}`;
         } else {
           const armedJoints = arm.armedWatchJoints();
-          let scanErr = null;
+          let cleaned = false;
           try {
-            arm.current = await arm.bus.positions({allowFaults: true});
-            arm.pushTelemetrySamples?.(SERIAL_JOINTS);
-          } catch (e) {
-            scanErr = e instanceof Error ? e : new Error(String(e));
+            let scanErr = null;
+            try {
+              arm.current = await arm.bus.positions({allowFaults: true});
+              arm.pushTelemetrySamples?.(SERIAL_JOINTS);
+            } catch (e) {
+              scanErr = e instanceof Error ? e : new Error(String(e));
+            }
+            const sinkRaw = {...arm.current, ...(scanErr?.incomplete_scan?.actual_raw ?? {})};
+            const holdErr = await arm.freezeHealthyWatches(armedJoints, sinkRaw);
+            let globalFault = null;
+            if (!scanErr) {
+              for (const j of SERIAL_JOINTS) {
+                const st = arm.bus.feedback?.[j]?.status ?? 0;
+                if (st !== 0) {
+                  globalFault = `${JOINTS[j] ?? j} reported status 0x${st.toString(16)}.`;
+                  break;
+                }
+              }
+              if (!globalFault) {
+                try { arm.validatePositions(sinkRaw); arm.bench.pose(sinkRaw); }
+                catch (e) { globalFault = String(e.message ?? e); }
+              }
+            }
+            const driftBreach = Boolean(error?.review_drift);
+            const isBreach = Boolean(error?.watchBreach || driftBreach);
+            const unverified = Boolean(scanErr || holdErr || globalFault);
+            if (unverified || driftBreach) arm.invalidateHold?.();
+            arm.resetWatchTimers?.();
+            for (const j of armedJoints) {
+              arm.watches[j] = {state: unverified ? "faulted" : "idle", alerted: Boolean(isBreach || unverified)};
+            }
+            const cutoff = " Keep the arm supported and use the power cutoff if motion continues.";
+            if (isBreach || unverified) {
+              const baseMsg = error?.watchBreach?.reason ??
+                (scanErr ? `Watch freeze scan failed: ${scanErr.message}.` :
+                  globalFault ? `Watch freeze detected fault: ${globalFault}` :
+                    holdErr ? `Watch freeze failed: ${holdErr.message}` : errText);
+              arm.watchAlert = {
+                code: error?.watchBreach?.code ?? (driftBreach ? "SETTLE_WATCH_DROOP_EXCEEDED" : "SETTLE_WATCH_CHECK_FAILED"),
+                joint: error?.watchBreach?.joint ?? error?.review_drift?.joints?.[0]?.joint ?? armedJoints[0],
+                message: baseMsg + (unverified ? cutoff : ""),
+                at: Date.now(),
+              };
+            }
+            if (unverified) errText = `${errText}${cutoff}`;
+            cleaned = true;
+          } finally {
+            if (!cleaned) {
+              arm.invalidateHold?.();
+              arm.resetWatchTimers?.();
+              for (const j of armedJoints) arm.watches[j] = {state: "faulted", alerted: true};
+            }
           }
-          const sinkRaw = {...arm.current, ...(scanErr?.incomplete_scan?.actual_raw ?? {})};
-          const holdErr = await arm.freezeHealthyWatches(armedJoints, sinkRaw);
-          arm.resetWatchTimers?.(armedJoints);
-          const unverified = Boolean(scanErr || holdErr);
-          if (unverified) arm.invalidateHold?.();
-          for (const j of armedJoints) {
-            arm.watches[j] = {state: (scanErr || holdErr) ? "faulted" : "idle", alerted: Boolean(error?.watchBreach || unverified)};
-          }
-          const cutoff = " Keep the arm supported and use the power cutoff if motion continues.";
-          if (error?.watchBreach || unverified) {
-            const baseMsg = error?.watchBreach?.reason ?? (scanErr ? `Watch freeze scan failed: ${scanErr.message}.` : holdErr ? `Watch freeze failed: ${holdErr.message}` : errText);
-            arm.watchAlert = {
-              code: error?.watchBreach?.code ?? "SETTLE_WATCH_CHECK_FAILED",
-              joint: error?.watchBreach?.joint ?? armedJoints[0],
-              message: baseMsg + (unverified ? cutoff : ""),
-              at: Date.now(),
-            };
-          }
-          if (unverified) errText = `${errText}${cutoff}`;
         }
       }
       const report = {schema_version: 1, operation: "reach_open_pose", outcome: run.stopRequested ? "stopped" : "failed", steps: [], error: errText, final_pose: null, unrun_count: reviewed.plan.total_count};

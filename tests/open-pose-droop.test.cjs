@@ -804,12 +804,11 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
 
 test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, cleans up on Stop, and smooth continuation enforces strict safety guards", async () => {
   const start = {...home, shoulder_lift: 2067, elbow_flex: 2080};
-  const makeCountdownHarness = ({sagTicks, stopAfterSag = false}) => {
+  const makeCountdownHarness = ({sagTicks, sagSequence = null, faultOtherAtTick = -1, hotAtTick = -1, stopAfterSag = false}) => {
     let torqueOn = false;
     let firstSingleWrite = false;
     let countdownTick = 0;
     let stopSent = false;
-    let capturedArm = null;
     const h = createOpenPoseHarness(start, {
       torque: 0,
       onWrite({reg, values}) {
@@ -818,8 +817,17 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
       },
       sample({pose, bus}) {
         if (torqueOn && countdownTick >= 1 && !firstSingleWrite) {
-          pose.shoulder_lift = 2067 + sagTicks;
-          bus.feedback.shoulder_lift.position_raw = 2067 + sagTicks;
+          const activeSag = sagSequence
+            ? sagSequence[Math.min(countdownTick - 1, sagSequence.length - 1)]
+            : sagTicks;
+          pose.shoulder_lift = 2067 + activeSag;
+          bus.feedback.shoulder_lift.position_raw = 2067 + activeSag;
+          if (faultOtherAtTick > 0 && countdownTick >= faultOtherAtTick) {
+            bus.feedback.elbow_flex.status = 0x04;
+          }
+          if (hotAtTick > 0 && countdownTick >= hotAtTick) {
+            bus.feedback.shoulder_lift.temperature = 65;
+          }
         }
       },
       onTick({now}) {
@@ -849,8 +857,8 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   assert.equal(rOk.result.report.outcome, "completed", rOk.result.report.error);
   assert.deepEqual([...rOk.result.arm.armed_watches], []);
 
-  // (b) +12 ticks (1.05 deg > 1.0 deg) sag during holding_countdown STILL fails with tolerance 1.0 and clears watches
-  const failSag = makeCountdownHarness({sagTicks: 12});
+  // (b) 6 -> 12 ticks (arms watch first, then exceeds 1.0 deg) fails, invalidates hold, sets watchAlert, and cleans up watches
+  const failSag = makeCountdownHarness({sagSequence: [6, 12]});
   await failSag.h.connect();
   const rFail = await failSag.h.prepareAndRun();
   assert.equal(rFail.result.report.outcome, "failed");
@@ -858,8 +866,28 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   assert.equal(drift.phase, "holding_countdown");
   assert.equal(drift.joints[0].joint, "shoulder_lift");
   assert.equal(drift.joints[0].tolerance, 1.0);
+  assert.equal(rFail.result.arm.holding, false);
+  assert.equal(rFail.result.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
   assert.deepEqual([...rFail.result.arm.armed_watches], []);
-  assert.ok(!failSag.h.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1), "no staged targets after drift");
+  const driftSingles = failSag.h.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1);
+  assert.deepEqual(driftSingles.map(w => w.values), [{shoulder_lift: 2079}], "only measured freeze write after drift");
+
+  // (b2) Non-armed joint status!=0 fault while shoulder_lift watch is armed marks hold unverified & watch faulted
+  const faultOther = makeCountdownHarness({sagTicks: 6, faultOtherAtTick: 2});
+  await faultOther.h.connect();
+  const rFaultOther = await faultOther.h.prepareAndRun();
+  assert.equal(rFaultOther.result.report.outcome, "failed");
+  assert.equal(rFaultOther.result.arm.holding, false);
+  assert.equal(rFaultOther.result.arm.watch_alert.code, "SETTLE_WATCH_CHECK_FAILED");
+  assert.equal(faultOther.getArm().watches.shoulder_lift.state, "faulted");
+
+  // (b3) Thermal watchBreach during holding_countdown sets SETTLE_WATCH_DROOP_EXCEEDED alert and clears watches
+  const hotSag = makeCountdownHarness({sagTicks: 6, hotAtTick: 2});
+  await hotSag.h.connect();
+  const rHot = await hotSag.h.prepareAndRun();
+  assert.equal(rHot.result.report.outcome, "failed");
+  assert.equal(rHot.result.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.deepEqual([...rHot.result.arm.armed_watches], []);
 
   // (c) Stop during holding_countdown after 6-tick sag stops cleanly, clears watches, and emits zero staged targets
   const stopSag = makeCountdownHarness({sagTicks: 6, stopAfterSag: true});
@@ -893,8 +921,7 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   const multiStep = Object.freeze({joint: "wrist_flex", raw_target: 2090, expected_raw: {...home, wrist_flex: 2100}, kind: "ordinary", max_fresh_units: 3});
   await assert.rejects(contArm.moveTogether({wrist_flex: 2090, elbow_flex: 2050}, {...home, wrist_flex: 2100}, {continuous: true, hold_ms: 0, bench_step: multiStep}), /Invalid movement verification criteria/i);
 
-  // Obstructed droop joint (drive_pct >= overloadPct) must NOT pass through early on continuous: true
-  let obsArm = null;
+  // Obstructed droop joint (rising drive BELOW 60% overloadPct: 20% -> 28%) must NOT pass through on continuous: true
   let issuedWrist = false;
   let obsStarted = null;
   const hObs = createOpenPoseHarness({...home, wrist_flex: 2100}, {
@@ -902,15 +929,16 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
     onWrite({reg: r, values}) {
       if (r === 42 && Object.keys(values).length === 1 && Object.hasOwn(values, "wrist_flex")) {
         issuedWrist = true;
-        obsStarted = hObs.clock();
+        obsStarted ??= hObs.clock();
       }
     },
-    sample({pose, goals, bus}) {
+    sample({pose, goals, bus, now}) {
       if (issuedWrist) {
-        pose.wrist_flex = goals.wrist_flex + 6; // inside 11-tick droop band
+        pose.wrist_flex = goals.wrist_flex + 6; // inside 11-tick droop band, moved forward from 2100
         bus.feedback.wrist_flex.position_raw = pose.wrist_flex;
-        bus.feedback.wrist_flex.drive_pct = 90; // >= overloadPct (60%)
-        bus.feedback.wrist_flex.current_mA = 900;
+        // Flat 20% during creep window, then rises to 28% (still well below overloadPct 60%, >3% rise!)
+        bus.feedback.wrist_flex.drive_pct = (now - obsStarted) >= 220 ? 28 : 20;
+        bus.feedback.wrist_flex.current_mA = 350;
       }
     },
   });
@@ -922,7 +950,6 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
     };
   `, hObs.ctx);
   await hObs.connect();
-  obsArm = hObs.ctx.__obsArms.at(-1);
   const pObs = await hObs.request("open-pose-prepare");
   assert.equal(pObs.plan.outcome, "checked");
   assert.ok(pObs.plan.steps.length >= 2);
@@ -931,7 +958,54 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   assert.equal(rObs.report.outcome, "failed");
   assert.match(rObs.report.error, /Wrist flex did not reach the target/i);
   assert.ok(obsStarted !== null);
-  assert.ok(hObs.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1).length <= 2, "must not glide past obstructed step");
+  assert.ok(hObs.writes.filter(w => w.reg === 42 && Object.keys(w.values).length === 1).length <= 2, "must not glide past rising-drive obstructed step");
+
+  // 0-tick stall on a 10-tick (<= 11-tick droop band) continuous step must NOT pass through
+  let stallIssued = false;
+  const hStall = createOpenPoseHarness({...home, wrist_flex: 2060}, {
+    torque: 1,
+    onWrite({reg: r, values}) {
+      if (r === 42 && Object.keys(values).length === 1 && Object.hasOwn(values, "wrist_flex")) {
+        stallIssued = true;
+      }
+    },
+    sample({pose, bus}) {
+      if (stallIssued) {
+        pose.wrist_flex = 2060; // 0 ticks moved from before=2060 on a 10-tick continuous step!
+        bus.feedback.wrist_flex.position_raw = 2060;
+        bus.feedback.wrist_flex.drive_pct = 15;
+      }
+    },
+  });
+  vm.runInContext(`
+    const OrigFS = BrowserFollower;
+    globalThis.__stallArms = [];
+    BrowserFollower = class extends OrigFS {
+      constructor(...args) { super(...args); globalThis.__stallArms.push(this); }
+    };
+  `, hStall.ctx);
+  await hStall.connect();
+  await hStall.prepareAndRun(); // confirm model_match first
+  const stallArm = hStall.ctx.__stallArms.at(-1);
+  // Reset pose back to 2060 & test direct 10-tick continuous ordinary step
+  hStall.pose.wrist_flex = 2060;
+  hStall.goals.wrist_flex = 2060;
+  stallArm.current = {...home, wrist_flex: 2060};
+  stallArm.holding = true;
+  stallArm.torqueState = "on";
+  stallArm.stopped = false;
+  stallIssued = false;
+  const shortPlan = await pure.buildBenchPlan(cfg, {...home, wrist_flex: 2060}, {...home, wrist_flex: 2050}, reg, geo, {droop_bands: pure.DROOP_BAND_DEG});
+  assert.equal(shortPlan.outcome, "checked");
+  const shortStep = Object.freeze(shortPlan.steps[0]);
+  await assert.rejects(
+    stallArm.moveTogether({wrist_flex: shortStep.raw_target}, {...shortStep.expected_raw}, {
+      continuous: true, hold_ms: 0, tolerance: .5,
+      stationary_raw: {...shortStep.expected_raw}, stationary_reference: "reviewed_intermediate_pose",
+      bench_step: shortStep, bench_config: stallArm.benchConfig, droop_bands: hStall.ctx.DROOP_BAND_DEG,
+    }),
+    /Wrist flex did not reach the target/i,
+  );
 
   // Confirm lift_away recovery step in open-pose runner always gets full 1s warning & hold_ms=500, never continuous
   const recPlan = {
@@ -969,5 +1043,5 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   assert.equal(recWarnings, 2);
   assert.equal(recCriteria.length, 2);
   assert.ok(recCriteria.every(c => c.hold_ms === 500 && !c.continuous));
-  void geo; void reg; void cfg; void obsArm;
+  void geo; void reg; void cfg;
 });

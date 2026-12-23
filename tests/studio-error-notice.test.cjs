@@ -76,6 +76,8 @@ test('error notice auto-minimizes after 5s, expands to read without re-hiding, c
   assert.equal(notice.dataset.minimized, 'true');
   assert.equal(toggle.textContent, 'Alert · Read');
   assert.equal(toggle.attrs['aria-expanded'], 'false');
+  assert.equal(toggle.attrs['aria-controls'], 'studio-error-message');
+  assert.equal(toggle.attrs['aria-label'], 'Alert · Read notification');
 
   // Click Read -> expands and cancels timer (no auto-re-minimize)
   toggle.onclick();
@@ -96,6 +98,7 @@ test('error notice auto-minimizes after 5s, expands to read without re-hiding, c
   timers[1].cb();
   assert.equal(notice.dataset.minimized, 'true');
   assert.equal(toggle.textContent, 'Alert (2) · Read');
+  assert.equal(toggle.attrs['aria-label'], 'Alert (2) · Read notification');
 
   // Clear hides notice, resets count, cancels any active timer, and clears message
   ctx.show('Third error');
@@ -105,7 +108,24 @@ test('error notice auto-minimizes after 5s, expands to read without re-hiding, c
   assert.equal(notice.hidden, true);
   assert.equal(notice.dataset.minimized, 'false');
   assert.equal(message.textContent, '');
-  ctx.show('Fresh after clear');
+
+  // Pinned safety alert ({autoMinimize: false}) does NOT schedule auto-minimize until Clear
+  const beforePin = timers.length;
+  ctx.show('Urgent watch alert', {autoMinimize: false});
+  assert.equal(timers.length, beforePin);
+  assert.equal(notice.hidden, false);
+  assert.equal(notice.dataset.minimized, 'false');
+  ctx.show('Follow-up error');
+  assert.equal(timers.length, beforePin, 'remains pinned until cleared');
+  dismiss.onclick();
+
+  // Hidden tab skips auto-minimize timer until visible
+  ctx.document.hidden = true;
+  ctx.show('Hidden tab alert');
+  assert.equal(timers.length, beforePin);
+  ctx.document.hidden = false;
+  ctx.show('Visible tab alert');
+  assert.equal(timers.length, beforePin + 1);
   timers.at(-1).cb();
-  assert.equal(toggle.textContent, 'Alert · Read');
+  assert.equal(toggle.textContent, 'Alert (2) · Read');
 });

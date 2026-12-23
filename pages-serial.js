@@ -1475,21 +1475,21 @@ class BrowserFollower {
             const err = Math.abs(axis.target - this.current[axis.joint]);
             return progressing && bt > 0 && err > axis.tolerance && err <= bt;
           });
-          const minWaitMs = continuous ? 100 : SETTLE.min_wait_ms;
+          const minWaitMs = continuous ? 200 : SETTLE.min_wait_ms;
           const creepWindowMs = continuous ? 200 : SETTLE.creep_window_ms;
-          const bandedHoldMs = continuous ? 0 : SETTLE.banded_hold_ms;
+          const bandedHoldMs = continuous ? 80 : SETTLE.banded_hold_ms;
           const allStrictOrBand = progressing && axes.every(isWithinStrictOrBand) && bandAxes.length > 0;
           let bandReady = allStrictOrBand && now - start >= minWaitMs &&
             bandAxes.every(axis => now - axis.creepRefAt >= creepWindowMs) &&
-            (!continuous || bandAxes.every(axis => Math.sign(axis.target - axis.before) * (this.current[axis.joint] - axis.before) >= 0));
+            (!continuous || bandAxes.every(axis => Math.sign(axis.target - axis.before) * (this.current[axis.joint] - axis.before) > 0));
           if (bandReady) {
             for (const axis of bandAxes) {
               const fb = this.bus.feedback?.[axis.joint];
-              if (continuous && (!fb || fb.status !== 0)) {
+              const hist = this.telemetryHistory[axis.joint].drive_pct;
+              if (continuous && (!fb || fb.status !== 0 || hist.length === 0)) {
                 bandReady = false;
                 break;
               }
-              const hist = this.telemetryHistory[axis.joint].drive_pct;
               if (hist.length > 0) {
                 const driveMed = medians[axis.joint].drive_count >= 5 ? medians[axis.joint].drive_med : serialMedian(hist);
                 const motor = this.motorConfig?.motors?.[axis.joint];
@@ -1505,9 +1505,12 @@ class BrowserFollower {
             }
           }
           if (bandReady) {
-            bandedSettledSince ??= now;
-            const bandHoldSatisfied = bandedHoldMs === 0 ? window.observed_through !== undefined : (window.observed_through - bandedSettledSince >= bandedHoldMs);
-            if (bandHoldSatisfied) {
+            if (bandedSettledSince === undefined) {
+              bandedSettledSince = now;
+              for (const axis of bandAxes) axis.bandedFirstObserved = window.observed_through;
+            }
+            const hasSecondSample = !continuous || bandAxes.every(axis => window.observed_through > axis.bandedFirstObserved);
+            if (hasSecondSample && window.observed_through - bandedSettledSince >= bandedHoldMs) {
               for (const axis of axes) {
                 const err = Math.abs(axis.target - this.current[axis.joint]);
                 if (err <= axis.tolerance) {
