@@ -13,7 +13,7 @@ function createBenchRuntime(arm) {
   const envelope = () => ({calibration:arm.calibration, registration});
   const angles = raw => geometry.rawPose(raw, arm.calibration, arm.directions, registration).angles_rad;
   const model = raw => geometry.diagnosticPose(raw, arm.calibration, arm.directions, registration).model_pose;
-  const pose = raw => geometry.pose(angles(raw), registration);
+  const pose = (raw, options) => geometry.pose(angles(raw), registration, options);
   const identity = () => benchCanonical([arm.calibration, arm.directions, registration]);
   let matched, cache;
   const matchedNow = () => matched === identity();

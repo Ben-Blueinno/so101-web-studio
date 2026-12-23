@@ -604,6 +604,49 @@ class BrowserFollower {
     return {merged, addedSlack, expanded};
   }
 
+  idleDroopCandidates(raw, stationaryRaw, expected, targets, droopBands) {
+    if (!droopBands || typeof droopBands !== "object") return [];
+    const items = [];
+    for (const j of SERIAL_JOINTS) {
+      if (Object.hasOwn(targets, j) || this.watches[j]?.state === "armed") continue;
+      const bandDeg = serialDroopDeg(j);
+      const bandTicks = serialDroopTicks(j);
+      if (!(droopBands[j] > 0 && bandDeg > 0 && bandTicks > 0)) continue;
+      if (!Number.isInteger(stationaryRaw?.[j]) || !Number.isInteger(raw?.[j])) continue;
+      const exp = Number.isInteger(expected?.[j]) ? expected[j] : stationaryRaw[j];
+      if (exp !== stationaryRaw[j]) continue;
+      const scale = this.scale(j);
+      if (Math.abs(raw[j] - stationaryRaw[j]) * scale > .5 + 1e-9 || Math.abs(raw[j] - exp) * scale > .5 + 1e-9) continue;
+      const minLegal = Math.max(stationaryRaw[j], exp) - bandTicks;
+      const maxLegal = Math.min(stationaryRaw[j], exp) + bandTicks;
+      if (minLegal > maxLegal) continue;
+      items.push({joint: j, target_raw: stationaryRaw[j], expected_raw: exp, band_deg: bandDeg, band_ticks: bandTicks, minLegal, maxLegal});
+    }
+    return items;
+  }
+
+  mergeIdleDroopOptions(baseOpts, raw, items) {
+    const merged = {
+      ...(baseOpts ?? {}),
+      start_box_rad: {...(baseOpts?.start_box_rad ?? {})},
+      raw_extra_bounds: {...(baseOpts?.raw_extra_bounds ?? {})},
+    };
+    const tickRad = (2 * Math.PI) / 4095;
+    for (const item of items) {
+      const j = item.joint;
+      const prev = merged.raw_extra_bounds[j];
+      const rawLo = Math.min(prev ? prev[0] : 0, item.minLegal - raw[j]);
+      const rawHi = Math.max(prev ? prev[1] : 0, item.maxLegal - raw[j]);
+      merged.raw_extra_bounds[j] = [rawLo, rawHi];
+      const dir = this.directions?.[j] === -1 ? -1 : 1;
+      const mult = j === "gripper" ? (this.bench?.registration?.jaw_rad_per_motor_rad ?? 1) : 1;
+      const r1 = dir * rawLo * tickRad * mult || 0;
+      const r2 = dir * rawHi * tickRad * mult || 0;
+      merged.start_box_rad[j] = [Math.min(r1, r2) || 0, Math.max(r1, r2) || 0];
+    }
+    return merged;
+  }
+
   async freezeHealthyWatches(armedJoints, sinkRaw) {
     const hold = {}, skipped = [];
     if (!this.bus.failure) {
@@ -1202,40 +1245,131 @@ class BrowserFollower {
     this.activeJoints = Object.keys(targets);
     this.resetMotionEvidence();
     let issued = false, protectionAbort = null;
+    const newlyArmedIdle = new Set();
     const droopBands = criteria.droop_bands;
     const identity = criteria.bench_config ?? this.benchConfig;
     const recoveryState = criteria.recovery_state ?? {};
     const stationaryRaw = criteria.stationary_raw ?? expected;
-    let certifiedFreshSlack = {};
+    let certifiedFreshSlack = {}, certifiedIdleDroop = {};
+    const isExpectedEdgeErr = err => /^(Unproved (simultaneous )?bench step|[a-z_]+: (grouped )?movement corridor outside raw calibration)/.test(String(err?.message ?? ""));
+    const armPrewriteDroop = raw => {
+      const rollback = [];
+      if (recovery || !droopBands || step?.kind !== "ordinary") return rollback;
+      for (const j of SERIAL_JOINTS) {
+        if (this.watches[j]?.state === "armed" || !Number.isInteger(raw?.[j]) || !Number.isInteger(expected?.[j])) continue;
+        if (expected[j] !== stationaryRaw[j]) continue;
+        const bandDeg = serialDroopDeg(j);
+        const bandTicks = serialDroopTicks(j);
+        if (!(droopBands[j] > 0 && bandDeg > 0 && bandTicks > 0)) continue;
+        const errTicks = Math.abs(raw[j] - expected[j]);
+        const errDeg = errTicks * this.scale(j);
+        if (errDeg > .5 + 1e-9 && errTicks <= bandTicks && errDeg <= bandDeg + 1e-9) {
+          rollback.push([j, this.watches[j]]);
+          this.watches[j] = {
+            state: "armed",
+            target_raw: expected[j],
+            expected_raw: expected[j],
+            band_deg: bandDeg,
+            band_ticks: bandTicks,
+            s_eff: Math.sign(raw[j] - expected[j]) || 1,
+            alerted: false,
+          };
+        }
+      }
+      return rollback;
+    };
     const checkEdge = raw => {
       this.bench.requireMatch();
       if (recovery) {
         this.bench.checkExpected(raw, expected);
         certifiedFreshSlack = {};
+        certifiedIdleDroop = {};
         return this.bench.checkEdge(raw, targets, step);
       }
-      const baseOpts = droopBands
-        ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
-        : undefined;
-      this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
-      const {merged, addedSlack, expanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
-      if (expanded) {
-        try {
-          const res = this.bench.checkEdge(raw, targets, step, merged);
-          certifiedFreshSlack = addedSlack;
-          return res;
-        } catch (edgeErr) {
-          if (!/^(Unproved (simultaneous )?bench step|.*movement corridor outside raw calibration)/.test(String(edgeErr?.message ?? ""))) {
-            throw edgeErr;
+      const rollback = armPrewriteDroop(raw);
+      let outRes;
+      try {
+        const baseOpts = droopBands
+          ? this.armedWatchOptions(raw, {droopActive: true, expected, exactExpected: Boolean(step || criteria.stationary_raw)})
+          : undefined;
+        this.bench.checkExpected(raw, expected, baseOpts?.allowed_deg);
+        const {merged: unionOpts, addedSlack: unionSlack, expanded: unionExpanded} = this.stationaryUnionOptions(raw, stationaryRaw, targets, baseOpts);
+        const eligibleIdle = droopBands ? this.idleDroopCandidates(raw, stationaryRaw, expected, targets, droopBands) : [];
+        if (eligibleIdle.length) {
+          const startOpts = unionExpanded ? unionOpts : baseOpts;
+          const startSlack = unionExpanded ? unionSlack : {};
+          let matched = false;
+          try {
+            outRes = this.bench.checkEdge(raw, targets, step, this.mergeIdleDroopOptions(startOpts, raw, eligibleIdle));
+            certifiedFreshSlack = startSlack;
+            certifiedIdleDroop = Object.fromEntries(eligibleIdle.map(it => [it.joint, it]));
+            matched = true;
+          } catch (edgeErr) {
+            if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
           }
-          const res = this.bench.checkEdge(raw, targets, step, baseOpts);
+          if (!matched) {
+            let accOpts = baseOpts, accSlack = {};
+            if (unionExpanded) {
+              try {
+                outRes = this.bench.checkEdge(raw, targets, step, unionOpts);
+                accOpts = unionOpts;
+                accSlack = unionSlack;
+              } catch (unionErr) {
+                if (!isExpectedEdgeErr(unionErr)) throw unionErr;
+                outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+              }
+            } else {
+              outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+            }
+            const accIdle = {};
+            for (const item of eligibleIdle) {
+              const trialOpts = this.mergeIdleDroopOptions(accOpts, raw, [item]);
+              try {
+                outRes = this.bench.checkEdge(raw, targets, step, trialOpts);
+                accOpts = trialOpts;
+                accIdle[item.joint] = item;
+              } catch (itemErr) {
+                if (!isExpectedEdgeErr(itemErr)) throw itemErr;
+              }
+            }
+            certifiedFreshSlack = accSlack;
+            certifiedIdleDroop = accIdle;
+          }
+        } else if (unionExpanded) {
+          try {
+            outRes = this.bench.checkEdge(raw, targets, step, unionOpts);
+            certifiedFreshSlack = unionSlack;
+            certifiedIdleDroop = {};
+          } catch (edgeErr) {
+            if (!isExpectedEdgeErr(edgeErr)) throw edgeErr;
+            outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
+            certifiedFreshSlack = {};
+            certifiedIdleDroop = {};
+          }
+        } else {
+          outRes = this.bench.checkEdge(raw, targets, step, baseOpts);
           certifiedFreshSlack = {};
-          return res;
+          certifiedIdleDroop = {};
         }
+        if (rollback.length) {
+          const preArmed = rollback.map(([j]) => j);
+          const breaches = this.evaluateWatchProtection(preArmed);
+          if (breaches.length) {
+            protectionAbort = {code: "SETTLE_WATCH_DROOP_EXCEEDED", joint: breaches[0].joint, reason: breaches[0].reason};
+            throw new Error(breaches[0].reason);
+          }
+          this.resetWatchTimers(preArmed);
+          for (const j of preArmed) newlyArmedIdle.add(j);
+        }
+        return outRes;
+      } catch (err) {
+        if (!protectionAbort) {
+          for (const [j, prev] of rollback) this.watches[j] = prev;
+        } else {
+          for (const [j] of rollback) newlyArmedIdle.add(j);
+        }
+        throw err;
       }
-      const res = this.bench.checkEdge(raw, targets, step, baseOpts);
-      certifiedFreshSlack = {};
-      return res;
     };
     try {
       this.current = await this.bus.positions();
@@ -1251,6 +1385,12 @@ class BrowserFollower {
           ? this.watches[joint] : null;
         const err = Math.abs(this.current[joint] - reviewed);
         if (w) return err > w.band_ticks || err * this.scale(joint) > w.band_deg + 1e-9;
+        if (droopBands && !recovery && step?.kind === "ordinary" &&
+            expected[joint] === criteria.stationary_raw[joint] &&
+            droopBands[joint] > 0 && serialDroopDeg(joint) > 0 && serialDroopTicks(joint) > 0 &&
+            err <= serialDroopTicks(joint) && err * this.scale(joint) <= serialDroopDeg(joint) + 1e-9) {
+          return false;
+        }
         return err * this.scale(joint) > toleranceUnits;
       })) throw new Error(intermediateReference ? "The verification starting pose left the reviewed intermediate pose/target tolerance." : "The verification starting pose left the reviewed saved rest/target tolerance.");
       checkEdge(this.current);
@@ -1323,6 +1463,28 @@ class BrowserFollower {
           }
         }
         if (!recovery && droopBands) {
+          for (const [j, spec] of Object.entries(certifiedIdleDroop)) {
+            if (this.watches[j]?.state === "armed" || !Number.isInteger(this.current[j])) continue;
+            const scale = this.scale(j);
+            const maxErrTicks = Math.max(Math.abs(this.current[j] - spec.target_raw), Math.abs(this.current[j] - spec.expected_raw));
+            const maxErrDeg = maxErrTicks * scale;
+            const fromFreshTicks = Math.abs(this.current[j] - fresh[j]);
+            const fromFreshDeg = fromFreshTicks * scale;
+            if (maxErrDeg > .5 + 1e-9 && maxErrTicks <= spec.band_ticks && maxErrDeg <= spec.band_deg + 1e-9 &&
+                fromFreshTicks <= spec.band_ticks && fromFreshDeg <= spec.band_deg + 1e-9) {
+              this.watches[j] = {
+                state: "armed",
+                target_raw: spec.target_raw,
+                expected_raw: spec.expected_raw,
+                band_deg: spec.band_deg,
+                band_ticks: spec.band_ticks,
+                s_eff: Math.sign(this.current[j] - spec.target_raw) || 1,
+                alerted: false,
+              };
+              newlyArmedIdle.add(j);
+              this.resetWatchTimers([j]);
+            }
+          }
           const inactiveArmed = SERIAL_JOINTS.filter(j => !Object.hasOwn(targets, j) && this.watches[j]?.state === "armed");
           if (inactiveArmed.length) {
             const breaches = this.evaluateWatchProtection(inactiveArmed);
@@ -1366,6 +1528,7 @@ class BrowserFollower {
           stationary_raw: {...stationaryRaw}, stationary_tolerance: criteria.stationary_raw ? toleranceUnits : undefined,
           stationary_errors: Object.fromEntries(stationary.map(({joint, error}) => [joint, error])),
           fresh_slack: {...certifiedFreshSlack},
+          certified_idle_droop: Object.keys(certifiedIdleDroop),
           feedback: JSON.parse(JSON.stringify(this.bus.feedback ?? {}))});
         if (this.motionTrace.length > 256) this.motionTrace.shift();
         let progressing = true;
@@ -1439,7 +1602,7 @@ class BrowserFollower {
           const voltMin = this.healthProfile ? health.lowVoltage : 7;
           const voltMax = this.healthProfile?.maxVoltage ?? 8;
           const tempMax = this.healthProfile ? Math.min(50, health.hotCelsius - 5) : 50;
-          const boundedSettling = !recovery && joint !== "gripper" && error * axis.scale <= 1 && now - start < 8000 &&
+          const boundedSettling = !recovery && joint !== "gripper" && error * axis.scale <= 1.5 && now - start < 8000 &&
             feedback && now - feedback.sampled_at >= 0 && now - feedback.sampled_at <= 500 &&
             feedback.status === 0 && driveCheck >= 0 && driveCheck <= 30 &&
             feedback.current_mA >= 0 && feedback.current_mA < 800 &&
@@ -1553,24 +1716,87 @@ class BrowserFollower {
         ...(issued ? Object.keys(targets) : watch?.issued ? [watch.joint] : []),
         ...farOrMoving,
         ...armedAll,
+        ...newlyArmedIdle,
       ])];
-      let holdOk = true;
-      try {
-        await this.holdAfterFailure(freezeJoints, error);
-      } catch (holdErr) {
-        holdOk = false;
-        this.invalidateHold();
-        throw holdErr;
-      } finally {
-        for (const j of freezeJoints) this.watches[j] = {state: holdOk ? "idle" : "faulted", ...(protectionAbort ? {alerted: true} : {})};
-        this.resetWatchTimers(freezeJoints);
-        if (protectionAbort) {
+      if (protectionAbort) {
+        let cleaned = false;
+        const cutoff = " Keep the arm supported and use the power cutoff if motion continues.";
+        try {
+          let scanErr = null;
+          try {
+            this.current = await this.bus.positions({allowFaults: true});
+            this.pushTelemetrySamples(SERIAL_JOINTS);
+            if (this.motionFailure) {
+              this.motionFailure.abort_hold_raw = {...this.current};
+              this.motionFailure.abort_read_at = performance.now();
+            }
+          } catch (e) {
+            scanErr = e instanceof Error ? e : new Error(String(e));
+          }
+          const sinkRaw = {...this.current, ...(scanErr?.incomplete_scan?.actual_raw ?? {})};
+          const holdErr = await this.freezeHealthyWatches(freezeJoints, sinkRaw);
+          let globalFault = null;
+          if (!scanErr) {
+            for (const j of SERIAL_JOINTS) {
+              const st = this.bus.feedback?.[j]?.status ?? 0;
+              if (st !== 0) {
+                globalFault = `${JOINTS[j] ?? j} reported status 0x${st.toString(16)}.`;
+                break;
+              }
+            }
+            if (!globalFault) {
+              try {
+                this.validatePositions(sinkRaw);
+                const poseBound = this.bench?.pose?.(sinkRaw);
+                if (poseBound && !poseBound.valid) {
+                  globalFault = `Tabletop clearance lost: ${poseBound.reasons?.join(", ") || "invalid pose"}.`;
+                }
+              } catch (e) {
+                globalFault = String(e.message ?? e);
+              }
+            }
+          }
+          const unverified = Boolean(scanErr || holdErr || globalFault);
+          if (unverified) this.invalidateHold();
+          this.resetWatchTimers();
+          for (const j of freezeJoints) {
+            this.watches[j] = {state: unverified ? "faulted" : "idle", alerted: true};
+          }
+          const detail = scanErr ? ` Watch freeze scan failed: ${scanErr.message}.`
+            : globalFault ? ` Watch freeze detected fault: ${globalFault}`
+              : holdErr ? ` Watch freeze failed: ${holdErr.message}` : "";
           this.watchAlert = {
             code: protectionAbort.code,
             joint: protectionAbort.joint,
-            message: protectionAbort.reason + (holdOk ? "" : " Could not verify holding freeze; keep the arm supported and use the power cutoff if motion continues."),
+            message: protectionAbort.reason + detail + (unverified ? cutoff : ""),
             at: Date.now(),
           };
+          if (unverified) error.message += `${detail}${cutoff}`;
+          cleaned = true;
+        } finally {
+          if (!cleaned) {
+            this.invalidateHold();
+            this.resetWatchTimers();
+            for (const j of freezeJoints) this.watches[j] = {state: "faulted", alerted: true};
+            this.watchAlert ??= {
+              code: protectionAbort.code,
+              joint: protectionAbort.joint,
+              message: protectionAbort.reason + cutoff,
+              at: Date.now(),
+            };
+          }
+        }
+      } else {
+        let holdOk = true;
+        try {
+          await this.holdAfterFailure(freezeJoints, error);
+        } catch (holdErr) {
+          holdOk = false;
+          this.invalidateHold();
+          throw holdErr;
+        } finally {
+          for (const j of freezeJoints) this.watches[j] = {state: holdOk ? "idle" : "faulted"};
+          this.resetWatchTimers(freezeJoints);
         }
       }
       throw error;

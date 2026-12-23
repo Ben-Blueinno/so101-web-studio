@@ -617,12 +617,13 @@ test("UI & workflow (F3, H2, C1): studio-open-pose surfaces watch_alert without 
 test("stationary union envelope fixes false fromFresh drift on idle shoulder_lift while preserving bounds, direction, clamping, and fallback safety", async () => {
   const runShoulderGripperCase = async ({
     startGripper = 2100,
-    freshShoulder = 2045,
-    duringShoulder = 2051,
-    expectedShoulder = 2047,
+    idleJoint = "shoulder_lift",
+    freshIdle = 2045,
+    duringIdle = 2051,
+    expectedIdle = 2047,
     rejectExpanded = false,
   }) => {
-    const start = {...home, shoulder_lift: expectedShoulder, gripper: startGripper};
+    const start = {...home, [idleJoint]: expectedIdle, gripper: startGripper};
     const motors = structuredClone(fixture.motors);
     motors.shoulder_lift = {p: 32, d: 32, i: 1, power_on_cap: 1000, active_cap: 1000};
     let inRun = false;
@@ -639,12 +640,12 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
       sample({pose, bus}) {
         if (!inRun) return;
         if (!gripperIssued) {
-          pose.shoulder_lift = freshShoulder;
-          bus.feedback.shoulder_lift.position_raw = freshShoulder;
+          pose[idleJoint] = freshIdle;
+          bus.feedback[idleJoint].position_raw = freshIdle;
         } else {
           movedDuringGripper = true;
-          pose.shoulder_lift = duringShoulder;
-          bus.feedback.shoulder_lift.position_raw = duringShoulder;
+          pose[idleJoint] = duringIdle;
+          bus.feedback[idleJoint].position_raw = duringIdle;
         }
       },
     });
@@ -657,7 +658,7 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
           ${rejectExpanded ? `
           const origEdge = this.bench.checkEdge;
           const wrappedBench = {...this.bench, checkEdge: (raw, targets, step, opts) => {
-            if (opts?.raw_extra_bounds?.shoulder_lift) throw new Error("Unproved bench step (gripper): stubbed tight tabletop clearance");
+            if (opts?.raw_extra_bounds?.[${JSON.stringify(idleJoint)}]) throw new Error("Unproved bench step (gripper): stubbed tight tabletop clearance");
             return origEdge(raw, targets, step, opts);
           }};
           this.bench = Object.freeze(wrappedBench);
@@ -677,19 +678,29 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
   };
 
   // (a) Exact screenshot repro: shoulder_lift idle at 2045 (-2 ticks from 2047), shifts to 2051 (+4 from 2047, +6 = 0.53 deg from fresh 2045)
-  const okRepro = await runShoulderGripperCase({freshShoulder: 2045, duringShoulder: 2051});
+  const okRepro = await runShoulderGripperCase({freshIdle: 2045, duringIdle: 2051});
   assert.equal(okRepro.movedDuringGripper, true);
   assert.equal(okRepro.capturedArm.watches.shoulder_lift.state, "idle");
   assert.equal(okRepro.res.result.report.outcome, "completed", okRepro.res.result.report.error);
 
-  // (b1) Drifting to 2053 (+6 ticks = 0.53 deg from 2047) STILL fails with STATIONARY_JOINT_DRIFT
-  const failHigh = await runShoulderGripperCase({freshShoulder: 2045, duringShoulder: 2053});
+  // (b1) Non-droop wrist_roll drifting +6 ticks (2053) or -6 ticks (2039) STILL fails strictly at 0.50 deg
+  const failRollHigh = await runShoulderGripperCase({idleJoint: "wrist_roll", freshIdle: 2045, duringIdle: 2053});
+  assert.equal(failRollHigh.res.result.report.outcome, "failed");
+  assert.equal(failRollHigh.capturedArm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.match(failRollHigh.res.result.report.error, /Wrist roll/i);
+
+  const failRollLow = await runShoulderGripperCase({idleJoint: "wrist_roll", freshIdle: 2045, duringIdle: 2039});
+  assert.equal(failRollLow.res.result.report.outcome, "failed");
+  assert.equal(failRollLow.capturedArm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.match(failRollLow.res.result.report.error, /Wrist roll/i);
+
+  // (b2) Droop joint shoulder_lift drifting >1.0 deg (2059 / 2035) STILL fails with STATIONARY_JOINT_DRIFT
+  const failHigh = await runShoulderGripperCase({freshIdle: 2045, duringIdle: 2059});
   assert.equal(failHigh.res.result.report.outcome, "failed");
   assert.equal(failHigh.capturedArm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
   assert.match(failHigh.res.result.report.error, /Shoulder lift/i);
 
-  // (b2) Drifting to 2039 (-6 ticks = 0.53 deg from fresh 2045) STILL fails with STATIONARY_JOINT_DRIFT
-  const failLow = await runShoulderGripperCase({freshShoulder: 2045, duringShoulder: 2039});
+  const failLow = await runShoulderGripperCase({freshIdle: 2045, duringIdle: 2035});
   assert.equal(failLow.res.result.report.outcome, "failed");
   assert.equal(failLow.capturedArm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
   assert.match(failLow.res.result.report.error, /Shoulder lift/i);
@@ -722,7 +733,7 @@ test("stationary union envelope fixes false fromFresh drift on idle shoulder_lif
   assert.ok(Math.abs(negOut.merged.start_box_rad.shoulder_lift[0] + 2 * (2 * Math.PI / 4095)) < 1e-12);
 
   // (e) Tight-clearance fallback: when checkEdge rejects expanded merged box with Unproved bench step, fallback drops idle slack so 2045 -> 2051 STILL fails
-  const fallbackFail = await runShoulderGripperCase({freshShoulder: 2045, duringShoulder: 2051, rejectExpanded: true});
+  const fallbackFail = await runShoulderGripperCase({freshIdle: 2045, duringIdle: 2051, rejectExpanded: true});
   assert.equal(fallbackFail.res.result.report.outcome, "failed");
   assert.equal(fallbackFail.capturedArm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
   assert.match(fallbackFail.res.result.report.error, /Shoulder lift.*2051.*2045/i);
@@ -1061,4 +1072,497 @@ test("holding countdown allows certified 1.0 deg gravity sag, rejects >1.0 deg, 
   assert.equal(recCriteria.length, 2);
   assert.ok(recCriteria.every(c => c.hold_ms === 500 && !c.continuous));
   void geo; void reg; void cfg;
+});
+
+test("dynamic idle-droop watch arming handles elbow_flex coupling while enforcing bounds, clearance, protection, finalWindow, and open-pose cleanup", async () => {
+  const runElbowCoupling = async ({
+    start = {...home, shoulder_lift: 1094}, // ~-83.78 deg matching Ben's screenshot
+    idleJoint = "elbow_flex",
+    freshIdle = null,
+    duringIdle = 2053,
+    duringSequence = null,
+    rejectElbowEdge = false,
+    rejectPreFreezePose = false,
+    hotOnCoupling = false,
+    warnSag = false,
+    finalWindowSag = false,
+    faultWristAtFreeze = false,
+    badPoseAtCleanup = false,
+    preFreezeSag = false,
+  } = {}) => {
+    let inRun = false;
+    let liftIssued = false;
+    let freezeWritten = false;
+    let stepStarted = false;
+    let warnTicks = 0;
+    let torqueOnAt = null;
+    let liftSamples = 0;
+    let enteredFinal = false;
+    let postMoveReads = 0;
+    const h = createOpenPoseHarness(start, {
+      torque: 0,
+      onWrite({reg, values, now}) {
+        if (reg === 40 && Object.values(values)[0] === 1 && torqueOnAt === null) {
+          torqueOnAt = now;
+        }
+        if (reg === 42 && Object.keys(values).length === 1) {
+          if (Object.hasOwn(values, "shoulder_lift")) {
+            liftIssued = true;
+            stepStarted = true;
+          }
+          if (Object.hasOwn(values, idleJoint) && values[idleJoint] === duringIdle) {
+            freezeWritten = true;
+          }
+        }
+      },
+      sample({pose, goals, bus, now}) {
+        if (!inRun) return;
+        const postCountdown = torqueOnAt !== null && now - torqueOnAt >= 5100;
+        const allAtTarget = Object.values(goals).every(v => v === 2047) || freezeWritten;
+        const activeArm = h.ctx.__dynArms?.at(-1);
+        if (stepStarted && activeArm && !activeArm.moving && allAtTarget) {
+          postMoveReads++;
+        }
+        if (finalWindowSag) {
+          if (postMoveReads >= 2) {
+            pose[idleJoint] = duringIdle;
+            bus.feedback[idleJoint].position_raw = duringIdle;
+          }
+        } else if (preFreezeSag) {
+          if (postMoveReads >= 1 && !freezeWritten) {
+            pose[idleJoint] = duringIdle;
+            bus.feedback[idleJoint].position_raw = duringIdle;
+          }
+        } else if (warnSag && postCountdown && !stepStarted && !freezeWritten) {
+          pose[idleJoint] = duringIdle;
+          bus.feedback[idleJoint].position_raw = duringIdle;
+        } else if (liftIssued && !freezeWritten) {
+          const val = duringSequence
+            ? duringSequence[Math.min(liftSamples++, duringSequence.length - 1)]
+            : duringIdle;
+          pose[idleJoint] = val;
+          bus.feedback[idleJoint].position_raw = val;
+          if (hotOnCoupling) bus.feedback[idleJoint].temperature = 65;
+        } else if (freshIdle !== null && postCountdown && !stepStarted && !freezeWritten) {
+          pose[idleJoint] = freshIdle;
+          bus.feedback[idleJoint].position_raw = freshIdle;
+        }
+        if (faultWristAtFreeze && activeArm?.watches?.elbow_flex?.state === "armed") {
+          bus.feedback.wrist_roll.status = 0x04;
+        }
+        if (freezeWritten && !finalWindowSag && !badPoseAtCleanup) {
+          pose[idleJoint] = duringIdle;
+          bus.feedback[idleJoint].position_raw = duringIdle;
+        }
+        if (hotOnCoupling && pose[idleJoint] === duringIdle && bus.feedback[idleJoint] &&
+            (!badPoseAtCleanup || activeArm?.watches?.elbow_flex?.state === "armed")) {
+          bus.feedback[idleJoint].temperature = 65;
+        }
+      },
+      onTick({now}) {
+        if (inRun && now > 0) warnTicks++;
+        if (freezeWritten) enteredFinal = true;
+      },
+    });
+    vm.runInContext(`
+      const OrigFD = BrowserFollower;
+      globalThis.__dynArms = [];
+      BrowserFollower = class extends OrigFD {
+        constructor(...args) {
+          super(...args);
+          const origEdge = this.bench.checkEdge;
+          const origPose = this.bench.pose;
+          this.bench = Object.freeze({
+            ...this.bench,
+            checkEdge: (raw, targets, step, opts) => {
+              if (${rejectElbowEdge} && opts?.raw_extra_bounds?.elbow_flex) {
+                throw new Error("Unproved bench step (shoulder_lift): stubbed tight tabletop clearance");
+              }
+              return origEdge(raw, targets, step, opts);
+            },
+            pose: (raw, opts) => {
+              if (${rejectPreFreezePose} && opts?.start_box_rad?.elbow_flex) {
+                return {valid: false, reasons: ["below 10 mm ordinary clearance"]};
+              }
+              if (${badPoseAtCleanup} && this.watches?.elbow_flex?.state === "armed" && this.bus.feedback?.elbow_flex?.temperature >= 65) {
+                return {valid: false, reasons: ["below 10 mm ordinary clearance"]};
+              }
+              return origPose(raw, opts);
+            },
+          });
+          globalThis.__dynArms.push(this);
+        }
+      };
+    `, h.ctx);
+    await h.connect();
+    const p = await h.request("open-pose-prepare");
+    assert.equal(p.plan.outcome, "checked", p.plan.reason);
+    const token = p.token ?? p.review_token;
+    await h.request("open-pose-previewed", {token});
+    inRun = true;
+    const r = await h.request("open-pose-run", {token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {h, arm: h.ctx.__dynArms.at(-1), prepared: p, result: r, freezeWritten: () => freezeWritten, enteredFinal: () => enteredFinal};
+  };
+
+  // 1. Exact Ben screenshot repro: shoulder_lift lifts from 1094 (-83.78 deg) while elbow_flex sags 2047 -> 2053 (+6 ticks = 0.53 deg)
+  const ok = await runElbowCoupling();
+  assert.equal(ok.result.report.outcome, "completed", ok.result.report.error);
+  assert.equal(ok.freezeWritten(), true, "end-of-route H1 auto-freeze must freeze elbow_flex to 2053");
+  assert.deepEqual([...ok.result.arm.armed_watches], []);
+  assert.equal(ok.result.report.final_pose.elbow_flex, 2053);
+  assert.ok(ok.result.report.steps[0].snapshot.motion_trace.some(t => t.certified_idle_droop?.includes("elbow_flex")));
+
+  // 2. Direct >1.0 deg jump (2047 -> 2059) refuses to arm, fails STATIONARY_JOINT_DRIFT, and preserves existing 2047 hold
+  const over = await runElbowCoupling({duringIdle: 2059});
+  assert.equal(over.result.report.outcome, "failed");
+  assert.equal(over.arm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.equal(over.h.goals.elbow_flex, 2047);
+  assert.deepEqual([...over.result.arm.armed_watches], []);
+
+  // 2b. Armed at 2053 (+6 ticks) then exceeds 1.0 deg (2059, +12 ticks) fails STATIONARY_JOINT_DRIFT and freezes measured 2059 (no snap-back)
+  const overAfterArm = await runElbowCoupling({duringSequence: [2053, 2059]});
+  assert.equal(overAfterArm.result.report.outcome, "failed");
+  assert.match(overAfterArm.result.report.error, /midpoint band|Elbow flex/i);
+  assert.equal(overAfterArm.h.goals.elbow_flex, 2059);
+  assert.deepEqual([...overAfterArm.result.arm.armed_watches], []);
+
+  // 3. Non-droop wrist_roll +6 ticks mid-step still fails strictly at 0.50 deg
+  const roll = await runElbowCoupling({idleJoint: "wrist_roll", duringIdle: 2053});
+  assert.equal(roll.result.report.outcome, "failed");
+  assert.equal(roll.arm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.match(roll.result.report.error, /Wrist roll/i);
+
+  // 4. Tight tabletop clearance fallback: checkEdge rejects elbow_flex extra bound -> +6 ticks fails strictly at 0.50 deg
+  const tight = await runElbowCoupling({rejectElbowEdge: true});
+  assert.equal(tight.result.report.outcome, "failed");
+  assert.equal(tight.arm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.match(tight.result.report.error, /Elbow flex/i);
+
+  // 5. Sudden 12-tick jump from fresh (fresh=2045 -> 2057, 10 ticks from 2047 but 12 from fresh) refuses to arm
+  const jump = await runElbowCoupling({freshIdle: 2045, duringIdle: 2057});
+  assert.equal(jump.result.report.outcome, "failed");
+  assert.equal(jump.arm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.deepEqual([...jump.result.arm.armed_watches], []);
+
+  // 6. Thermal 65C on dynamically armed elbow_flex immediately triggers SETTLE_WATCH_DROOP_EXCEEDED and cleans up watches
+  const hot = await runElbowCoupling({hotOnCoupling: true});
+  assert.equal(hot.result.report.outcome, "failed");
+  assert.equal(hot.result.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.deepEqual([...hot.result.arm.armed_watches], []);
+
+  // 7a. Inter-step 1s warning sag (open-pose.js Place B) live-certifies, arms, and completes with H1 auto-freeze
+  const warn = await runElbowCoupling({start: {...home, shoulder_lift: 2020}, warnSag: true});
+  assert.equal(warn.result.report.outcome, "completed", warn.result.report.error);
+  assert.equal(warn.freezeWritten(), true);
+  assert.deepEqual([...warn.result.arm.armed_watches], []);
+
+  // 7b. finalWindow sag (allowIdleArm = false) fails closed without leaving an armed watch
+  const finSag = await runElbowCoupling({start: {...home, shoulder_lift: 2020}, finalWindowSag: true});
+  assert.equal(finSag.result.report.outcome, "failed");
+  assert.deepEqual([...finSag.result.arm.armed_watches], []);
+
+  // 7c. Step-less preFreeze certification passes options.start_box_rad to bench.pose (verified by rejecting tight pose)
+  const preTight = await runElbowCoupling({start: {...home, shoulder_lift: 2020}, preFreezeSag: true, rejectPreFreezePose: true});
+  assert.equal(preTight.result.report.outcome, "failed");
+  assert.deepEqual([...preTight.result.arm.armed_watches], []);
+
+  // 7c-direct: Confirm real bench-runtime.js forwards options.start_box_rad to geometry.pose
+  const rtCheck = createOpenPoseHarness(home);
+  await rtCheck.connect();
+  const rtResult = vm.runInContext(`(() => {
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, ${JSON.stringify(fixture.directions)}, ${JSON.stringify(home)});
+    const wide = {elbow_flex: [-1.5, 1.5]};
+    const ok = a.bench.pose(${JSON.stringify(home)});
+    const bad = a.bench.pose(${JSON.stringify(home)}, {start_box_rad: wide});
+    return {okValid: ok.valid, badValid: bad.valid};
+  })()`, rtCheck.ctx);
+  assert.equal(rtResult.okValid, true);
+  assert.equal(rtResult.badValid, false, "bench-runtime.js must forward options to geometry.pose");
+
+  // 8a. Hardened open-pose.js catch cleanup: non-armed wrist_roll status 0x04 marks hold unverified & elbow_flex watch faulted
+  const faultCatch = await runElbowCoupling({warnSag: true, hotOnCoupling: true, faultWristAtFreeze: true});
+  assert.equal(faultCatch.result.report.outcome, "failed");
+  assert.equal(faultCatch.result.arm.holding, false);
+  assert.equal(faultCatch.arm.watches.elbow_flex.state, "faulted");
+  assert.match(faultCatch.result.arm.watch_alert.message, /power cutoff/i);
+
+  // 8b. Hardened open-pose.js catch cleanup: bench.pose(sinkRaw) returning valid:false marks hold unverified & elbow_flex watch faulted
+  const badPoseCatch = await runElbowCoupling({warnSag: true, hotOnCoupling: true, badPoseAtCleanup: true});
+  assert.equal(badPoseCatch.result.report.outcome, "failed");
+  assert.equal(badPoseCatch.result.arm.holding, false);
+  assert.equal(badPoseCatch.arm.watches.elbow_flex.state, "faulted");
+  assert.match(badPoseCatch.result.arm.watch_alert.message, /power cutoff/i);
+
+  // 8c. Positive preFreeze / post-step path: elbow_flex sags 2047 -> 2053 strictly at step-less read #1 -> certifies, freezes, and completes
+  const preOk = await runElbowCoupling({start: {...home, shoulder_lift: 2020}, preFreezeSag: true});
+  assert.equal(preOk.result.report.outcome, "completed", preOk.result.report.error);
+  assert.equal(preOk.freezeWritten(), true);
+  assert.equal(preOk.result.report.final_pose.elbow_flex, 2053);
+  assert.deepEqual([...preOk.result.arm.armed_watches], []);
+
+  // 8d. Negative-direction sag (-11 ticks passes, -12 ticks fails)
+  const negOk = await runElbowCoupling({duringIdle: 2036});
+  assert.equal(negOk.result.report.outcome, "completed", negOk.result.report.error);
+  assert.equal(negOk.result.report.final_pose.elbow_flex, 2036);
+  const negOver = await runElbowCoupling({duringIdle: 2035});
+  assert.equal(negOver.result.report.outcome, "failed");
+  assert.equal(negOver.arm.motionFailure.code, "STATIONARY_JOINT_DRIFT");
+  assert.deepEqual([...negOver.result.arm.armed_watches], []);
+
+  // 8e. Hardened open-pose.js catch cleanup: out-of-range validatePositions throws -> unverified, faulted, power cutoff
+  // Inject explicit out-of-range wrist_roll during open-pose.js catch scan
+  const runOor = async () => {
+    let inRun = false, torqueOnAt = null, postArmed = false;
+    const h = createOpenPoseHarness({...home, shoulder_lift: 2020}, {
+      torque: 0,
+      onWrite({reg, values, now}) { if (reg === 40 && Object.values(values)[0] === 1 && torqueOnAt === null) torqueOnAt = now; },
+      sample({pose, bus, now}) {
+        if (!inRun || torqueOnAt === null || now - torqueOnAt < 5100) return;
+        pose.elbow_flex = 2053;
+        bus.feedback.elbow_flex.position_raw = 2053;
+        const a = h.ctx.__dynArms?.at(-1);
+        if (a?.watches?.elbow_flex?.state === "armed") {
+          bus.feedback.elbow_flex.temperature = 65;
+          if (postArmed) { pose.wrist_roll = 4096; bus.feedback.wrist_roll.position_raw = 4096; }
+          postArmed = true;
+        }
+      },
+    });
+    vm.runInContext(`const OrigO=BrowserFollower; globalThis.__dynArms=[]; BrowserFollower=class extends OrigO{constructor(...args){super(...args);globalThis.__dynArms.push(this);}};`, h.ctx);
+    await h.connect();
+    const p = await h.request("open-pose-prepare");
+    await h.request("open-pose-previewed", {token: p.token});
+    inRun = true;
+    const r = await h.request("open-pose-run", {token: p.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {r, arm: h.ctx.__dynArms.at(-1)};
+  };
+  const oor = await runOor();
+  assert.equal(oor.r.report.outcome, "failed");
+  assert.equal(oor.r.arm.holding, false);
+  assert.equal(oor.arm.watches.elbow_flex.state, "faulted");
+  assert.match(oor.r.arm.watch_alert.message, /power cutoff/i);
+});
+
+test("audit regressions: mid-step protectionAbort cleanup, unequal expected rejection, negative dir, greedy fallback, and elbow holding countdown", async () => {
+  // 1. Mid-step protectionAbort inside moveTogether (NO warnSag) with non-armed wrist_roll status=0x04
+  const runMidProtection = async ({faultWrist = false, badPose = false}) => {
+    let inRun = false, liftIssued = false;
+    const h = createOpenPoseHarness({...home, shoulder_lift: 1094}, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 42 && Object.keys(values).length === 1 && Object.hasOwn(values, "shoulder_lift")) liftIssued = true;
+      },
+      sample({pose, bus}) {
+        if (!inRun || !liftIssued) return;
+        pose.elbow_flex = 2053;
+        bus.feedback.elbow_flex.position_raw = 2053;
+        bus.feedback.elbow_flex.temperature = 65;
+        const a = h.ctx.__midArms?.at(-1);
+        if (faultWrist && a?.watches?.elbow_flex?.state === "armed") bus.feedback.wrist_roll.status = 0x04;
+      },
+    });
+    vm.runInContext(`
+      const OrigMP = BrowserFollower;
+      globalThis.__midArms = [];
+      BrowserFollower = class extends OrigMP {
+        constructor(...args) {
+          super(...args);
+          if (${badPose}) {
+            const origPose = this.bench.pose;
+            this.bench = Object.freeze({...this.bench, pose: (raw, opts) => {
+              if (this.watches?.elbow_flex?.state === "armed" && this.bus.feedback?.elbow_flex?.temperature >= 65) {
+                return {valid: false, reasons: ["below 10 mm ordinary clearance"]};
+              }
+              return origPose(raw, opts);
+            }});
+          }
+          globalThis.__midArms.push(this);
+        }
+      };
+    `, h.ctx);
+    await h.connect();
+    const p = await h.request("open-pose-prepare");
+    await h.request("open-pose-previewed", {token: p.token});
+    inRun = true;
+    const r = await h.request("open-pose-run", {token: p.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {h, r, arm: h.ctx.__midArms.at(-1)};
+  };
+
+  const midFault = await runMidProtection({faultWrist: true});
+  assert.equal(midFault.r.report.outcome, "failed");
+  assert.equal(midFault.r.arm.holding, false);
+  assert.equal(midFault.arm.watches.elbow_flex.state, "faulted");
+  assert.match(midFault.r.arm.watch_alert.message, /power cutoff/i);
+  assert.ok(!midFault.h.writes.some(w => w.reg === 42 && Object.keys(w.values).length === 1 && Object.hasOwn(w.values, "wrist_roll")), "must not write goal to faulting wrist_roll");
+
+  const midBadPose = await runMidProtection({badPose: true});
+  assert.equal(midBadPose.r.report.outcome, "failed");
+  assert.equal(midBadPose.r.arm.holding, false);
+  assert.equal(midBadPose.arm.watches.elbow_flex.state, "faulted");
+  assert.match(midBadPose.r.arm.watch_alert.message, /power cutoff/i);
+
+  // 2. idleDroopCandidates rejects unequal expected !== stationaryRaw; mergeIdleDroopOptions handles dir=-1 and avoids -0
+  const uH = createOpenPoseHarness(home);
+  await uH.connect();
+  const unit = vm.runInContext(`(() => {
+    const hPose = ${JSON.stringify(home)};
+    const negDirs = {...${JSON.stringify(fixture.directions)}, elbow_flex: -1};
+    const a = new BrowserFollower(bus, "A", ${JSON.stringify(fixture.calibration)}, negDirs, hPose);
+    const unequal = a.idleDroopCandidates(hPose, hPose, {...hPose, elbow_flex: 2050}, {shoulder_pan: 2055}, DROOP_BAND_DEG);
+    const valid = a.idleDroopCandidates(hPose, hPose, hPose, {shoulder_pan: 2055}, DROOP_BAND_DEG);
+    const merged = a.mergeIdleDroopOptions(null, hPose, valid);
+    const oneSided = a.mergeIdleDroopOptions(null, hPose, [{joint: "elbow_flex", minLegal: 2047, maxLegal: 2058}]);
+    return {
+      unequalJoints: unequal.map(x => x.joint),
+      validJoints: valid.map(x => x.joint),
+      elbowBox: merged.start_box_rad.elbow_flex,
+      oneSidedLo: oneSided.start_box_rad.elbow_flex[0],
+      oneSidedHi: oneSided.start_box_rad.elbow_flex[1],
+    };
+  })()`, uH.ctx);
+  assert.ok(!unit.unequalJoints.includes("elbow_flex"), "must reject unequal expected !== stationaryRaw");
+  assert.ok(unit.validJoints.includes("elbow_flex"));
+  assert.ok(unit.elbowBox[0] < 0 && unit.elbowBox[1] > 0);
+  assert.ok(unit.oneSidedLo < 0 && Object.is(unit.oneSidedHi, 0), "negative dir with rawLo=0 must yield exact +0");
+
+  // 3. Greedy checkEdge fallback: shoulder_lift + elbow_flex both eligible; elbow_flex rejects, shoulder_lift stays certified
+  const gH = createOpenPoseHarness({...home, shoulder_pan: 2080}, {torque: 0});
+  vm.runInContext(`
+    const OrigG = BrowserFollower;
+    BrowserFollower = class extends OrigG {
+      constructor(...args) {
+        super(...args);
+        const origEdge = this.bench.checkEdge;
+        this.bench = Object.freeze({...this.bench, checkEdge: (raw, targets, step, opts) => {
+          if (opts?.raw_extra_bounds?.elbow_flex) throw new Error("Unproved bench step (shoulder_pan): elbow tight");
+          return origEdge(raw, targets, step, opts);
+        }});
+      }
+    };
+  `, gH.ctx);
+  await gH.connect();
+  const gP = await gH.request("open-pose-prepare");
+  await gH.request("open-pose-previewed", {token: gP.token});
+  const gR = await gH.request("open-pose-run", {token: gP.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: gP.profile_fingerprint});
+  assert.equal(gR.report.outcome, "completed", gR.report.error);
+  const step0Trace = gR.report.steps[0].snapshot.motion_trace;
+  assert.ok(step0Trace.some(t => t.certified_idle_droop?.includes("shoulder_lift") && !t.certified_idle_droop?.includes("elbow_flex")));
+
+  // 4. holding_countdown with elbow_flex: +11 ticks passes, 6 -> 12 ticks fails closed with tolerance 1.0
+  const mkElbowCd = seq => {
+    let torqueOn = false, firstSingle = false, tick = 0;
+    const h = createOpenPoseHarness({...home, shoulder_lift: 2067, elbow_flex: 2080}, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 40 && Object.values(values)[0] === 1) torqueOn = true;
+        if (reg === 42 && Object.keys(values).length === 1) firstSingle = true;
+      },
+      sample({pose, bus}) {
+        if (torqueOn && tick >= 1 && !firstSingle) {
+          const sag = Array.isArray(seq) ? seq[Math.min(tick - 1, seq.length - 1)] : seq;
+          pose.elbow_flex = 2080 + sag;
+          bus.feedback.elbow_flex.position_raw = 2080 + sag;
+        }
+      },
+      onTick({now}) { if (torqueOn && now > 0) tick++; },
+    });
+    return h;
+  };
+  const eOk = mkElbowCd(11);
+  await eOk.connect();
+  const rEOk = await eOk.prepareAndRun();
+  assert.equal(rEOk.result.report.outcome, "completed", rEOk.result.report.error);
+  assert.deepEqual([...rEOk.result.arm.armed_watches], []);
+
+  const eFail = mkElbowCd([6, 12]);
+  await eFail.connect();
+  const rEFail = await eFail.prepareAndRun();
+  assert.equal(rEFail.result.report.outcome, "failed");
+  assert.equal(rEFail.result.arm.holding, false);
+  assert.equal(rEFail.result.arm.watch_alert.code, "SETTLE_WATCH_DROOP_EXCEEDED");
+  assert.equal(rEFail.result.arm.motion_failure.review_drift.joints[0].tolerance, 1.0);
+  assert.deepEqual([...rEFail.result.arm.armed_watches], []);
+});
+
+test("continuous ordinary step coast overshoot on active droop joint live-certifies at before read and benchPrewrite, rejects >1.0 deg and tight clearance", async () => {
+  // Repro of live task-4350 Step 31: elbow_flex coasts 7 ticks (0.62 deg) past expected_raw toward raw_target
+  const runCoast = async ({phase, overshootTicks, rejectEdge = false}) => {
+    let step1Done = false, step2Prewrite = false, injected = false, capturedArm = null;
+    const h = createOpenPoseHarness({...home, elbow_flex: 2080}, {
+      torque: 0,
+      onWrite({reg, values}) {
+        if (reg === 42 && Object.keys(values).length === 1 && values.elbow_flex === 2058) step1Done = true;
+      },
+      sample({pose, bus}) {
+        const arm = h.ctx.__coastArms?.at(-1);
+        if (phase === "before" && step1Done && arm && !arm.moving && !injected && pose.elbow_flex === 2058) {
+          injected = true;
+          pose.elbow_flex = 2058 - overshootTicks;
+          bus.feedback.elbow_flex.position_raw = pose.elbow_flex;
+        }
+        if (phase === "prewrite" && step2Prewrite && !injected) {
+          injected = true;
+          pose.elbow_flex = 2058 - overshootTicks;
+          bus.feedback.elbow_flex.position_raw = pose.elbow_flex;
+        }
+      },
+    });
+    vm.runInContext(`
+      const OrigC = BrowserFollower;
+      globalThis.__coastArms = [];
+      BrowserFollower = class extends OrigC {
+        constructor(...args) {
+          super(...args);
+          if (${rejectEdge}) {
+            const origEdge = this.bench.checkEdge;
+            this.bench = Object.freeze({...this.bench, checkEdge: (raw, targets, step, opts) => {
+              if (opts?.raw_extra_bounds?.elbow_flex) throw new Error("Unproved bench step (elbow_flex): stubbed tight clearance");
+              return origEdge(raw, targets, step, opts);
+            }});
+          }
+          globalThis.__coastArms.push(this);
+        }
+      };
+    `, h.ctx);
+    await h.connect();
+    capturedArm = h.ctx.__coastArms.at(-1);
+    const origCheck = capturedArm.bench.checkConfig.bind(capturedArm.bench);
+    capturedArm.bench = Object.freeze({...capturedArm.bench, checkConfig: async (...args) => {
+      if (step1Done && phase === "prewrite") step2Prewrite = true;
+      return origCheck(...args);
+    }});
+    const p = await h.request("open-pose-prepare");
+    assert.equal(p.plan.steps.length, 2);
+    await h.request("open-pose-previewed", {token: p.token});
+    const r = await h.request("open-pose-run", {token: p.token, confirmed: true, model_match_confirmed: true, profile_fingerprint: p.profile_fingerprint});
+    return {r, arm: capturedArm, injected};
+  };
+
+  // 1. before read 7-tick coast overshoot completes cleanly with armed_watches []
+  const okBefore = await runCoast({phase: "before", overshootTicks: 7});
+  assert.equal(okBefore.injected, true);
+  assert.equal(okBefore.r.report.outcome, "completed", okBefore.r.report.error);
+  assert.deepEqual([...okBefore.r.arm.armed_watches], []);
+
+  // 2. before read 12-tick coast (>1.0 deg) fails closed
+  const badBefore = await runCoast({phase: "before", overshootTicks: 12});
+  assert.equal(badBefore.r.report.outcome, "failed");
+  assert.deepEqual([...badBefore.r.arm.armed_watches], []);
+
+  // 3. before read 7-tick coast with tight clearance fails closed
+  const tightBefore = await runCoast({phase: "before", overshootTicks: 7, rejectEdge: true});
+  assert.equal(tightBefore.r.report.outcome, "failed");
+  assert.deepEqual([...tightBefore.r.arm.armed_watches], []);
+
+  // 4. benchPrewrite 7-tick coast completes cleanly via armPrewriteDroop
+  const okPrewrite = await runCoast({phase: "prewrite", overshootTicks: 7});
+  assert.equal(okPrewrite.injected, true);
+  assert.equal(okPrewrite.r.report.outcome, "completed", okPrewrite.r.report.error);
+  assert.deepEqual([...okPrewrite.r.arm.armed_watches], []);
+
+  // 5. benchPrewrite 7-tick coast rejected by checkEdge rolls back watches.elbow_flex to idle & fails closed
+  const tightPrewrite = await runCoast({phase: "prewrite", overshootTicks: 7, rejectEdge: true});
+  assert.equal(tightPrewrite.r.report.outcome, "failed");
+  assert.equal(tightPrewrite.arm.watches.elbow_flex?.state ?? "idle", "idle");
+  assert.deepEqual([...tightPrewrite.r.arm.armed_watches], []);
 });
