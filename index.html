@@ -6,9 +6,9 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.12.22-first-use-lekiwi-r3">
-<link rel="stylesheet" href="studio-editor.css?v=2026.12.22-first-use-lekiwi-r3">
-<link rel="stylesheet" href="codebook.css?v=2026.12.22-first-use-lekiwi-r3">
+<link rel="stylesheet" href="studio.css?v=2026.12.23-first-use-lekiwi-r2">
+<link rel="stylesheet" href="studio-editor.css?v=2026.12.23-first-use-lekiwi-r2">
+<link rel="stylesheet" href="codebook.css?v=2026.12.23-first-use-lekiwi-r2">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
   <symbol id="glyph-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 0 1 5.6 0c0 2-2.8 2.1-2.8 4.2"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="glyph-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -68,6 +68,11 @@
       <input id="setup-arm" type="hidden" value="A">
       <button type="button" data-setup-arm="A" aria-pressed="true">Right · A</button>
       <button type="button" data-setup-arm="B" aria-pressed="false">Left · B</button>
+    </div>
+    <div id="lekiwi-scope-picker" class="setup-arm-picker" role="group" aria-label="LeKiwi test scope" hidden>
+      <button type="button" data-lekiwi-scope="both" aria-pressed="true">Arm + Chassis</button>
+      <button type="button" data-lekiwi-scope="chassis" aria-pressed="false">Chassis only</button>
+      <button type="button" data-lekiwi-scope="arm" aria-pressed="false">Arm only</button>
     </div>
   </div>
   <nav class="setup-stages" aria-label="Setup steps"><button type="button" data-setup-stage="connect"><span>1</span> Connect</button>
@@ -665,6 +670,7 @@ run_route(robot)</code></pre>
     <li>Configure the LeKiwi 3-wheel omni chassis (default 12 V STS3215 in velocity mode, IDs 7, 8, 9, 50 mm wheel radius, 125 mm base radius). Use IDs 1, 2, 3 only on an isolated standalone base bus.</li>
     <li>Use <strong>Dual direct USB</strong> to isolate 7.4 V arm power (USB #1) from 12 V chassis power (USB #2) with no Raspberry Pi. <strong>Single shared USB</strong> hard-blocks mixed voltages and wheel IDs 1–6.</li>
     <li>Test offline in the 3D simulator using a Web Gamepad (such as a PS2-to-USB adapter), WASD/QE keys, or the hold-to-drive buttons. Space, Escape, or B/Start stops immediately.</li>
+    <li>Use the <strong>Arm + Chassis / Chassis only / Arm only</strong> toggle to test separately: <strong>Chassis only</strong> hides Arm A setup, allows standalone chassis USB (even on a matched-voltage single-USB build), and provides a capped <strong>Per-wheel bench test</strong> to check each servo ID and direction; <strong>Arm only</strong> parks base drive so you can run SO-101 Setup/Test with the configured motor profile.</li>
     <li>On hardware base USB, Studio checks rail voltages and requires confirmation before unlocking EEPROM to set Operating Mode 1 (velocity). A 500 ms watchdog stops the wheels if commands pause, and arm/base movement cannot overlap.</li>
   </ol>
 </template>
@@ -720,39 +726,39 @@ run_route(robot)</code></pre>
   <p id="studio-watch-message">Holding within gravity-droop band · Press Stop to freeze and clear watches.</p>
   <button type="button" id="stop-watch-hold" class="stop">Stop hold</button>
 </div>
-<script src="so101-tabletop-model.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="so101-route-settings.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="so101-viewer.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="bench-geometry.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="bench-map.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="bench-planner.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="bench-runtime.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="pages-compiler.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="pages-serial.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="arm-config.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="motor-health.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="lekiwi-build.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="lekiwi-base.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="arm-verification.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="midpoint-reference.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="open-pose.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="pages-arm.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="so101-tabletop-model.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="so101-route-settings.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="so101-viewer.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="bench-geometry.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="bench-map.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="bench-planner.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="bench-runtime.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="pages-compiler.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="pages-serial.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="arm-config.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="motor-health.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="lekiwi-build.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="lekiwi-base.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="arm-verification.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="open-pose.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="pages-arm.js?v=2026.12.23-first-use-lekiwi-r2"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
-<script src="python-editor.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="codebook.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-dropdowns.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-arm-config.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="manual-pose-guide.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-midpoint-reference.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-range-fault.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-open-pose.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-torque-release.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-arm-verification.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="setup-workflow.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-bench-map.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-setup-workflow.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio-lekiwi.js?v=2026.12.22-first-use-lekiwi-r3"></script>
-<script src="studio.js?v=2026.12.22-first-use-lekiwi-r3"></script>
+<script src="python-editor.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="codebook.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-dropdowns.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-arm-config.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="manual-pose-guide.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-range-fault.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-open-pose.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-torque-release.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-arm-verification.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="setup-workflow.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-bench-map.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-setup-workflow.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio-lekiwi.js?v=2026.12.23-first-use-lekiwi-r2"></script>
+<script src="studio.js?v=2026.12.23-first-use-lekiwi-r2"></script>
 </html>

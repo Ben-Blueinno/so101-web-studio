@@ -328,6 +328,7 @@ function updateControls() {
   if (pythonEditor && pythonEditor.getOption("readOnly") !== code.readOnly) pythonEditor.setOption("readOnly", code.readOnly);
   updateComponentCards();
   for (const card of armCards.values()) card.sync();
+  if (typeof syncLeKiwiLayout === "function") syncLeKiwiLayout(false);
   setupWorkflow?.sync();
   if (typeof lekiwiUI !== "undefined" && lekiwiUI) lekiwiUI.sync();
 
@@ -896,13 +897,40 @@ get("program-file").onchange = async event => {
   }
 };
 
+function refreshConnectionBadge() {
+  const labels = Object.keys(armSnapshots).sort();
+  const baseConnected = Boolean(lekiwiUI?.isBaseConnected?.());
+  const status = labels.length && baseConnected
+    ? `Connected · ${labels.join(" and ")} + LeKiwi base`
+    : baseConnected
+      ? "Connected · LeKiwi base"
+      : labels.length
+        ? `Connected · ${labels.join(" and ")}`
+        : "Browser simulator";
+  if (get("connection").textContent !== status) get("connection").textContent = status;
+}
+function syncLeKiwiLayout(resyncWorkflow = true) {
+  const inLeKiwi = activeMode === "lekiwi";
+  const scope = inLeKiwi ? (lekiwiUI?.getScope?.() ?? "both") : "both";
+  const hideArmSetup = inLeKiwi && scope === "chassis";
+  const scopePicker = get("lekiwi-scope-picker");
+  if (scopePicker) scopePicker.hidden = !inLeKiwi;
+  const setupStages = document.querySelector(".setup-stages");
+  const setupStep = document.querySelector(".setup-step");
+  if (setupStages) setupStages.hidden = hideArmSetup;
+  if (setupStep) setupStep.hidden = hideArmSetup;
+  if (resyncWorkflow) setupWorkflow?.sync?.();
+}
 function acceptArms(arms) {
   armSnapshots = arms;
   setupWorkflow?.observe();
   initialized = arms.A;
-  const labels = Object.keys(arms).sort();
-  const status = labels.length ? `Connected · ${labels.join(" and ")}` : "Browser simulator";
-  if (get("connection").textContent !== status) get("connection").textContent = status;
+  if (typeof refreshConnectionBadge === "function") refreshConnectionBadge();
+  else {
+    const labels = Object.keys(arms).sort();
+    const status = labels.length ? `Connected · ${labels.join(" and ")}` : "Browser simulator";
+    if (get("connection").textContent !== status) get("connection").textContent = status;
+  }
   for (const label of ["A", "B"]) {
     const indicator = get("usb-status-" + label);
     const arm = arms[label];
@@ -1591,11 +1619,22 @@ async function boot() {
   setupWorkflow = createStudioSetupWorkflow();
   setupWorkflow.observe();
   if (typeof createStudioLeKiwiUI === "function") {
+    let lastBaseStateKey = "";
     lekiwiUI = createStudioLeKiwiUI({
       api, get, confirmAction, showStudioError,
       onBuildChanged: () => { if (activeMode === "lekiwi") updateControls(); },
+      onScopeChanged: () => { if (activeMode === "lekiwi") updateControls(); },
+      onBaseStatusChanged: base => {
+        refreshConnectionBadge();
+        const key = `${Boolean(base?.connected)}:${Boolean(base?.voltage_unsafe)}:${Boolean(base?.needs_velocity_mode)}:${Boolean(base?.driving)}:${Boolean(base?.standalone)}`;
+        if (key !== lastBaseStateKey) {
+          lastBaseStateKey = key;
+          updateControls();
+        }
+      },
       onStopAll: () => api("stop", {reason: "lekiwi_stop"}).catch(() => {}),
-      isArmMoving: () => Boolean(moving || setupMotion || returningToRest),
+      isArmMoving: () => Boolean(moving || setupMotion || returningToRest || calibrating || actionPending || currentStep || armSnapshots.A?.moving),
+      isArmConnected: () => Boolean(armSnapshots.A),
       getArmPose: () => armSnapshots.A?.model_pose ?? {},
     });
   }

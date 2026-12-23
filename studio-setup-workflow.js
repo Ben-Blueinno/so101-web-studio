@@ -139,14 +139,15 @@ function createStudioSetupWorkflow() {
     if (selected === "B" && activeMode !== "dual") selected = "A";
     const {session, card, root, verification, cal, bench} = arm();
     const stage = session.stage, busy = locked();
+    const armSetupHidden = Boolean(document.querySelector?.(".setup-step")?.hidden);
     for (const [label, item] of arms) {
-      const visible = Boolean(label === selected && stage === "calibrate" && item.session.connected && item.bench?.open && !get("setup").hidden);
+      const visible = Boolean(label === selected && stage === "calibrate" && item.session.connected && item.bench?.open && !get("setup").hidden && !armSetupHidden);
       item.card.benchMap?.visible(visible);
     }
     for (const [label, item] of arms) {
       item.root.hidden = label !== selected;
       item.card.profile.hidden = false;
-      item.card.verification.setPrepareVisible(label === selected && stage === "prepare" && session.accepted && !get("setup").hidden);
+      item.card.verification.setPrepareVisible(label === selected && stage === "prepare" && session.accepted && !get("setup").hidden && !armSetupHidden);
     }
     get("setup-arm").value = selected;
     get("setup-arm").disabled = busy;
@@ -155,6 +156,7 @@ function createStudioSetupWorkflow() {
       button.disabled = busy;
       button.setAttribute("aria-pressed", String(button.dataset.setupArm === selected));
     }
+    for (const button of document.querySelectorAll?.("#lekiwi-scope-picker button") ?? []) button.disabled = busy;
     root.dataset.stage = stage;
     for (const button of stages) {
       button.disabled = busy;

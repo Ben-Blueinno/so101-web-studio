@@ -20,6 +20,7 @@ const LEKIWI_SPEED_TIERS = Object.freeze({
   medium: 0.65,
   fast: 1.0,
 });
+const LEKIWI_BENCH_JOG_MAX_RAW = 1200;
 
 function encodeStsSignMagnitude(value, signBit = 15) {
   const maxMag = (1 << signBit) - 1;
@@ -428,6 +429,50 @@ class BrowserBase {
     return {wheel_raw: raw, commanded: {...this.commanded}, driving: this.driving};
   }
 
+  async jogWheel({wheel, speed_raw = 0} = {}, {isStale} = {}) {
+    if (!["left", "back", "right"].includes(wheel)) throw new Error("Choose left, back, or right wheel.");
+    if (!Number.isFinite(speed_raw)) throw new Error("Wheel test speed must be a finite number.");
+    const staleAbort = async (sendZero) => {
+      this.clearWatchdog();
+      this.driving = false;
+      this.commanded = {x_mps: 0, y_mps: 0, theta_degps: 0};
+      if (sendZero) {
+        const zeroPairs = this.wheelEntries().map(([, id]) => [id, 0]);
+        await this.writeById(LEKIWI_REG.goalVelocity, zeroPairs, 2, {urgent: true, kind: "base_stop"}).catch(() => {});
+      }
+      return {wheel, wheel_raw: {left: 0, back: 0, right: 0}, driving: false, stale: true};
+    };
+    if (isStale?.()) return staleAbort(false);
+    if (!this.connected) throw new Error("Base is disconnected.");
+    if (this.eepromUnsafe) throw new Error("EEPROM relock failed earlier; power-cycle the base supply before driving.");
+    if (this.voltageUnsafe) throw new Error(this.voltageWarning || "Base voltage safety check failed.");
+    if (this.needsVelocityMode) throw new Error("Wheel servos are not all in velocity mode (Operating Mode 1). Configure velocity mode first.");
+    if (!this.canDrive()) throw new Error("Stop arm movement before testing a LeKiwi wheel.");
+    const cap = Math.min(LEKIWI_BENCH_JOG_MAX_RAW, Math.max(200, Math.abs(this.build.chassis.max_wheel_raw ?? 3000)));
+    const clamped = Math.max(-cap, Math.min(cap, Math.round(speed_raw)));
+    const dir = this.build.chassis.wheel_directions?.[wheel] === -1 ? -1 : 1;
+    const raw = {left: 0, back: 0, right: 0};
+    raw[wheel] = clamped * dir;
+    const nonZero = raw[wheel] !== 0;
+    const entries = this.wheelEntries();
+    let enabledNow = false;
+    if (nonZero && !this.torqueEnabled) {
+      this.anyTorqueEnabled = true;
+      await this.writeVerifiedById(LEKIWI_REG.torque, entries.map(([, id]) => [id, 1]), 1);
+      this.torqueEnabled = true;
+      enabledNow = true;
+    }
+    if (isStale?.()) return staleAbort(enabledNow);
+    const pairs = entries.map(([name, id]) => [id, encodeStsSignMagnitude(raw[name], 15)]);
+    await this.writeById(LEKIWI_REG.goalVelocity, pairs, 2, {isStale, kind: "base_drive"});
+    if (isStale?.()) return staleAbort(nonZero);
+    this.commanded = {x_mps: 0, y_mps: 0, theta_degps: 0};
+    this.driving = nonZero;
+    if (nonZero) this.armWatchdog();
+    else this.clearWatchdog();
+    return {wheel, wheel_raw: raw, driving: this.driving};
+  }
+
   async stop(reason = "stop") {
     this.clearWatchdog();
     this.commanded = {x_mps: 0, y_mps: 0, theta_degps: 0};
@@ -524,6 +569,7 @@ class BrowserBase {
     return JSON.parse(JSON.stringify({
       connected: this.connected,
       shared_bus: this.sharedBus,
+      standalone: !this.sharedBus && this.build.connection?.topology === "single_usb",
       driving: this.driving,
       torque_enabled: this.torqueEnabled,
       needs_velocity_mode: this.needsVelocityMode,
