@@ -8,6 +8,7 @@ const LEKIWI_WHEEL_ANGLES_RAD = Object.freeze([240, 0, 120].map(deg => (deg - 90
 const LEKIWI_STEPS_PER_DEG = 4096 / 360;
 const LEKIWI_REG = Object.freeze({
   model: 3,
+  id: 5,
   mode: 33,
   torque: 40,
   goalVelocity: 46,
@@ -15,6 +16,7 @@ const LEKIWI_REG = Object.freeze({
   position: 56,
   presentVelocity: 58,
 });
+const leKiwiDelay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const LEKIWI_SPEED_TIERS = Object.freeze({
   slow: 0.35,
   medium: 0.65,
@@ -582,4 +584,228 @@ class BrowserBase {
       last_stop_reason: this.lastStopReason,
     }));
   }
+}
+
+async function scanLeKiwiBus(bus, {maxId = 20, extraIds = []} = {}) {
+  const ids = new Set();
+  for (let i = 1; i <= maxId; i++) ids.add(i);
+  for (const id of extraIds) {
+    if (Number.isInteger(id) && id >= 1 && id <= 253) ids.add(id);
+  }
+  const sortedIds = [...ids].sort((a, b) => a - b);
+  const servos = [];
+  const collisions = [];
+  for (const id of sortedIds) {
+    const probe = await bus.probeRead(id, LEKIWI_REG.model, 2, 40);
+    if (!probe.ok) {
+      if (probe.collision && !collisions.includes(id)) collisions.push(id);
+      if (probe.status !== undefined) {
+        servos.push({
+          id,
+          model: null,
+          mode: null,
+          torque: null,
+          lock: null,
+          voltage: null,
+          temperature: null,
+          status: probe.status,
+          velocity_raw: null,
+        });
+      }
+      continue;
+    }
+    const model = probe.data[0] | (probe.data[1] << 8);
+    const modeP = await bus.probeRead(id, LEKIWI_REG.mode, 1, 50);
+    const torqueP = await bus.probeRead(id, LEKIWI_REG.torque, 1, 50);
+    const lockP = await bus.probeRead(id, LEKIWI_REG.lock, 1, 50);
+    const fbP = await bus.probeRead(id, LEKIWI_REG.position, 15, 50);
+    if (modeP.collision || torqueP.collision || lockP.collision || fbP.collision) {
+      if (!collisions.includes(id)) collisions.push(id);
+    }
+    const speedWord = fbP.ok ? (fbP.data[2] | (fbP.data[3] << 8)) : null;
+    const status = fbP.ok
+      ? (fbP.data[9] || modeP.status || torqueP.status || lockP.status || 0)
+      : (fbP.status ?? modeP.status ?? torqueP.status ?? lockP.status ?? null);
+    servos.push({
+      id,
+      model,
+      mode: modeP.ok ? modeP.data[0] : null,
+      torque: torqueP.ok ? torqueP.data[0] : null,
+      lock: lockP.ok ? lockP.data[0] : null,
+      voltage: fbP.ok ? fbP.data[6] / 10 : null,
+      temperature: fbP.ok ? fbP.data[7] : null,
+      status,
+      velocity_raw: speedWord !== null ? decodeStsSignMagnitude(speedWord, 15) : null,
+    });
+  }
+  return {servos, collisions};
+}
+
+async function provisionLeKiwiWheelServo(bus, build, {wheel, confirmed = false} = {}) {
+  if (confirmed !== true) {
+    throw new Error("Confirm only one wheel motor is plugged in before setting its ID.");
+  }
+  if (!["left", "back", "right"].includes(wheel)) {
+    throw new Error("Choose left, back, or right wheel.");
+  }
+  const ch = build?.chassis;
+  const targetId = ch?.wheel_ids?.[wheel];
+  if (!Number.isInteger(targetId) || targetId < 1 || targetId > 253) {
+    throw new Error(`Invalid target ID for ${wheel} wheel. Choose an integer from 1 to 253.`);
+  }
+  if (!Number.isFinite(ch?.idle_min_v) || !Number.isFinite(ch?.max_v) ||
+      ch.idle_min_v < 4.5 || ch.max_v > 16 || ch.idle_min_v >= ch.max_v) {
+    throw new Error("Chassis voltage bounds must satisfy 4.5 V <= idle min < max safe <= 16 V.");
+  }
+  const extraIds = Object.values(ch?.wheel_ids ?? {}).filter(id => Number.isInteger(id) && id >= 1 && id <= 253);
+  const scanRangeLabel = extraIds.some(id => id > 20)
+    ? `IDs 1–20 and configured wheel IDs (${[...new Set(extraIds)].sort((a, b) => a - b).join(", ")})`
+    : "IDs 1–20";
+
+  const scan = await scanLeKiwiBus(bus, {maxId: 20, extraIds});
+  if (scan.collisions.length) {
+    throw new Error(`Detected colliding responses on ID ${scan.collisions.join(", ")}. Unplug the other motors so ONLY ONE wheel motor is connected to the chassis USB adapter.`);
+  }
+  if (scan.servos.length === 0) {
+    throw new Error(`No wheel motor responded on ${scanRangeLabel}. Check 12 V / chassis motor power, 3-pin cable, and USB port.`);
+  }
+  if (scan.servos.length > 1) {
+    throw new Error(`Found ${scan.servos.length} motors (${scan.servos.map(s => "ID " + s.id + (s.status ? ` [status 0x${s.status.toString(16)}]` : "")).join(", ")}). Unplug all other motors so ONLY ONE wheel motor is connected before setting ID ${targetId}.`);
+  }
+  const cur = scan.servos[0];
+  if (cur.model !== 777) {
+    const detail = cur.status ? `reported status 0x${cur.status.toString(16)}` : `model ${cur.model}`;
+    throw new Error(`Motor on ID ${cur.id} is not a healthy STS3215 (${detail}).`);
+  }
+  if (cur.status) {
+    throw new Error(`Motor on ID ${cur.id} reported status 0x${cur.status.toString(16)}.`);
+  }
+
+  let validFb = 0;
+  for (let i = 0; i < 10; i++) {
+    const fb = await bus.probeRead(cur.id, LEKIWI_REG.position, 15, 50);
+    if (!fb.ok) {
+      throw new Error(`Intermittent or colliding feedback on ID ${cur.id} (${validFb}/10 clean reads). Make sure ONLY ONE wheel motor is plugged in and check the 3-pin cable.`);
+    }
+    const status = fb.data[9];
+    if (status !== 0) {
+      throw new Error(`Motor on ID ${cur.id} reported status 0x${status.toString(16)} during pre-check.`);
+    }
+    const volt = fb.data[6] / 10;
+    if (!Number.isFinite(volt) || volt < ch.idle_min_v || volt > ch.max_v + 0.3) {
+      throw new Error(`Supply voltage reads ${Number.isFinite(volt) ? volt.toFixed(1) + " V" : "invalid"}, outside configured ${ch.idle_min_v.toFixed(1)}–${(ch.max_v + 0.3).toFixed(1)} V range.`);
+    }
+    validFb++;
+  }
+
+  await bus.writeReg(cur.id, LEKIWI_REG.torque, 0, 1);
+  await leKiwiDelay(25);
+  const tqCheck = await bus.probeRead(cur.id, LEKIWI_REG.torque, 1, 50);
+  if (!tqCheck.ok || tqCheck.data[0] !== 0) {
+    throw new Error(`Could not verify torque off on ID ${cur.id}.`);
+  }
+
+  let unlocked = false;
+  let modeWritten = false;
+  let idChanged = false;
+  let primaryErr = null;
+  const mutationNote = () => {
+    const parts = [];
+    if (modeWritten) parts.push("mode=1 already written");
+    if (idChanged) parts.push(`id=${targetId} already written`);
+    return parts.length ? ` (${parts.join(", ")})` : "";
+  };
+  try {
+    unlocked = true;
+    await bus.writeReg(cur.id, LEKIWI_REG.lock, 0, 1);
+    await leKiwiDelay(25);
+    const lk0 = await bus.probeRead(cur.id, LEKIWI_REG.lock, 1, 50);
+    if (!lk0.ok || lk0.data[0] !== 0) {
+      throw new Error(`EEPROM unlock failed on ID ${cur.id}.`);
+    }
+
+    await bus.writeReg(cur.id, LEKIWI_REG.mode, 1, 1);
+    await leKiwiDelay(25);
+    const md1 = await bus.probeRead(cur.id, LEKIWI_REG.mode, 1, 50);
+    if (!md1.ok || md1.data[0] !== 1) {
+      throw new Error(`Operating Mode (velocity = 1) readback failed on ID ${cur.id}.`);
+    }
+    modeWritten = true;
+
+    if (cur.id !== targetId) {
+      await bus.writeReg(cur.id, LEKIWI_REG.id, targetId, 1);
+      await leKiwiDelay(60);
+      const mNew = await bus.probeRead(targetId, LEKIWI_REG.model, 2, 50);
+      if (!mNew.ok || (mNew.data[0] | (mNew.data[1] << 8)) !== 777) {
+        throw new Error(`New ID ${targetId} did not respond as STS3215 after write${mutationNote()}.`);
+      }
+      const mOld = await bus.probeRead(cur.id, LEKIWI_REG.model, 2, 40);
+      if (mOld.ok || mOld.collision || mOld.status !== undefined) {
+        throw new Error(`Old ID ${cur.id} still responded after setting ID ${targetId} (mode=1 already written; ID ${targetId} responded).`);
+      }
+      idChanged = true;
+    }
+  } catch (err) {
+    primaryErr = err;
+  } finally {
+    if (unlocked) {
+      let relockOk = false;
+      const lockOne = async sid => {
+        try {
+          await bus.writeReg(sid, LEKIWI_REG.lock, 1, 1);
+          await leKiwiDelay(25);
+          const lk1 = await bus.probeRead(sid, LEKIWI_REG.lock, 1, 50);
+          if (lk1.ok && lk1.data[0] === 1) return "locked";
+          if (!lk1.ok && !lk1.collision && lk1.status === undefined) return "silent";
+          return "failed";
+        } catch {
+          return "failed";
+        }
+      };
+      if (idChanged || cur.id === targetId) {
+        relockOk = (await lockOne(targetId)) === "locked";
+      } else {
+        const targetState = await lockOne(targetId);
+        const oldState = await lockOne(cur.id);
+        relockOk = targetState !== "failed" && oldState !== "failed" &&
+          (targetState === "locked" || oldState === "locked");
+      }
+      if (!relockOk) {
+        const msg = `EEPROM relock failed; power-cycle the chassis power supply before reconnecting${mutationNote()}.`;
+        throw new Error(primaryErr ? `${primaryErr.message} ${msg}` : msg, {cause: primaryErr ?? undefined});
+      }
+    }
+  }
+  if (primaryErr) throw primaryErr;
+
+  let lastVolt = null;
+  let lastTemp = null;
+  for (let i = 0; i < 5; i++) {
+    const m = await bus.probeRead(targetId, LEKIWI_REG.model, 2, 50);
+    const md = await bus.probeRead(targetId, LEKIWI_REG.mode, 1, 50);
+    const tq = await bus.probeRead(targetId, LEKIWI_REG.torque, 1, 50);
+    const lk = await bus.probeRead(targetId, LEKIWI_REG.lock, 1, 50);
+    const fb = await bus.probeRead(targetId, LEKIWI_REG.position, 15, 50);
+    const modelVal = m.ok ? (m.data[0] | (m.data[1] << 8)) : null;
+    const volt = fb.ok ? fb.data[6] / 10 : NaN;
+    if (modelVal !== 777 || !md.ok || md.data[0] !== 1 || !tq.ok || tq.data[0] !== 0 ||
+        !lk.ok || lk.data[0] !== 1 || !fb.ok || fb.data[9] !== 0 ||
+        !Number.isFinite(volt) || volt < ch.idle_min_v || volt > ch.max_v + 0.3) {
+      throw new Error(`Final verification failed on ID ${targetId} (attempt ${i + 1}/5)${mutationNote()}. Power-cycle and scan again.`);
+    }
+    lastVolt = volt;
+    lastTemp = fb.data[7];
+  }
+  return {
+    wheel,
+    previous_id: cur.id,
+    id: targetId,
+    model: 777,
+    mode: 1,
+    torque: 0,
+    lock: 1,
+    voltage: lastVolt,
+    temperature: lastTemp,
+    status: 0,
+  };
 }

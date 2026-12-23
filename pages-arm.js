@@ -1896,6 +1896,72 @@ const hostedArm = (() => {
         result = {base: null};
         return result;
       }
+      if (action === "lekiwi-bus-scan") {
+        if (lekiwiBase) throw new Error("Disconnect the LeKiwi base before scanning for wheel motors.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(a => a.moving)) {
+          throw new Error("Finish the active arm operation before scanning for wheel motors.");
+        }
+        const port = await chooseUSB();
+        if ([...followers.values()].some(a => a.bus.port === port)) {
+          throw new Error("This adapter is already connected to an arm. Choose the separate chassis USB adapter.");
+        }
+        const bus = await ServoSerial.open(port);
+        try {
+          const savedIds = Object.values(lekiwiBuildCheck().build.chassis.wheel_ids ?? {});
+          const draftIds = Array.isArray(data.extra_ids) ? data.extra_ids : [];
+          const extraIds = [...new Set([...savedIds, ...draftIds].filter(id => Number.isInteger(id) && id >= 1 && id <= 253))];
+          result = detached(await scanLeKiwiBus(bus, {maxId: 20, extraIds}));
+          return result;
+        } finally {
+          await bus.close().catch(() => {});
+        }
+      }
+      if (action === "lekiwi-wheel-provision") {
+        if (lekiwiBase) throw new Error("Disconnect the LeKiwi base before setting wheel motor IDs.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(a => a.moving)) {
+          throw new Error("Finish the active arm operation before setting wheel motor IDs.");
+        }
+        if (data.confirmed !== true) {
+          throw new Error("Confirm only one wheel motor is plugged in before setting its ID.");
+        }
+        if (!["left", "back", "right"].includes(data.wheel)) {
+          throw new Error("Choose left, back, or right wheel.");
+        }
+        if (data.build?.chassis) {
+          for (const k of ["idle_min_v", "max_v"]) {
+            const rawV = data.build.chassis[k];
+            if (rawV !== undefined && (rawV === "" || rawV === null || !Number.isFinite(Number(rawV)))) {
+              throw new Error("Chassis voltage bounds must be valid numbers between 4.5 V and 16 V.");
+            }
+          }
+        }
+        const check = lekiwiBuildCheck(data.build ? normalizeLeKiwiBuild(data.build) : undefined);
+        const blockingCodes = new Set(["CHASSIS_VOLTAGE_INVALID", "INVALID_WHEEL_ID", "DUPLICATE_WHEEL_IDS", "SINGLE_BUS_ID_COLLISION"]);
+        const blockingErr = check.errors.find(e => blockingCodes.has(e.code));
+        if (blockingErr) throw new Error(blockingErr.message);
+        const targetBuild = check.build;
+        const targetId = targetBuild.chassis.wheel_ids[data.wheel];
+        if (!Number.isInteger(targetId) || targetId < 1 || targetId > 253) {
+          throw new Error(`Invalid target ID for ${data.wheel} wheel. Choose an integer from 1 to 253.`);
+        }
+        if (!Number.isFinite(targetBuild.chassis.idle_min_v) || !Number.isFinite(targetBuild.chassis.max_v) ||
+            targetBuild.chassis.idle_min_v < 4.5 || targetBuild.chassis.max_v > 16 ||
+            targetBuild.chassis.idle_min_v >= targetBuild.chassis.max_v) {
+          throw new Error("Chassis voltage bounds must satisfy 4.5 V <= idle min < max safe <= 16 V.");
+        }
+        const port = await chooseUSB();
+        if ([...followers.values()].some(a => a.bus.port === port)) {
+          throw new Error("This adapter is already connected to an arm. Choose the separate chassis USB adapter.");
+        }
+        const bus = await ServoSerial.open(port);
+        try {
+          const provisioned = await provisionLeKiwiWheelServo(bus, targetBuild, {wheel: data.wheel, confirmed: true});
+          result = detached({provisioned});
+          return result;
+        } finally {
+          await bus.close().catch(() => {});
+        }
+      }
       const operation = dispatch(action, action.startsWith("bench-map-") ? {...data, bench_intent:{stop:requestedStopRevision,arm:requestedBenchArm}} : action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
