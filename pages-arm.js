@@ -1730,6 +1730,100 @@ const hostedArm = (() => {
         if (!arm.atRest()) throw new Error("The live pose is outside the saved rest tolerance.");
         return arm.snapshot();
       }
+      case "arm-jog": {
+        ensureBaseStoppedForArmMove();
+        if (data.confirmed !== true) throw new Error("Confirm live USB keyboard control before moving the arm.");
+        if (replay || calibrationSession || verificationRun || openRun || [...followers.values()].some(other => other.moving)) {
+          throw new Error("Finish or stop the active movement before using keyboard arm control.");
+        }
+        if (arm.tuningUnsafe) throw new Error("Review unsafe motor settings before moving the arm.");
+        if (!arm.holding || arm.holdUnverified) {
+          throw new Error("Verify holding torque in Prepare before using keyboard arm control.");
+        }
+        arm.bench.requireMatch();
+        const joint = data.joint;
+        if (!SERIAL_JOINTS.includes(joint)) throw new Error("Choose a valid arm joint.");
+        const deltaUnits = data.delta_units;
+        if (!Number.isFinite(deltaUnits) || deltaUnits === 0 || Math.abs(deltaUnits) > 3.0 + 1e-9) {
+          throw new Error("Keyboard arm step must be a non-zero number within ±3° / ±3%.");
+        }
+        if (motionRequest?.stopRequested || data.intent_stop_revision !== stopRevision) {
+          throw new Error("Keyboard arm movement stopped.");
+        }
+        const actual = await readArmConfig(arm.bus);
+        arm.bench.checkCalibration(actual.calibration);
+        if (SERIAL_JOINTS.some(j => actual.motors[j].active_cap === 0 || actual.motors[j].power_on_cap === 0)) {
+          throw new Error("A motor output cap is zero. Open Motor tuning and arm profile before moving the arm.");
+        }
+        arm.current = await arm.bus.positions();
+        arm.pushTelemetrySamples?.(SERIAL_JOINTS);
+        arm.validatePositions(arm.current);
+        if (motionRequest?.stopRequested || data.intent_stop_revision !== stopRevision) {
+          throw new Error("Keyboard arm movement stopped.");
+        }
+        const sign = arm.directions[joint] === -1 ? -1 : 1;
+        const scale = arm.scale(joint);
+        const signedUnits = deltaUnits * sign;
+        const maxRawStep = Math.floor((3.0 + 1e-9) / scale);
+        if (maxRawStep < 1) {
+          return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "STEP_TOO_COARSE",
+            reason: `${JOINTS[joint]} calibration is too coarse for bounded ≤3 unit keyboard steps.`});
+        }
+        const rawMag = Math.max(1, Math.min(Math.round(Math.abs(signedUnits) / scale), maxRawStep));
+        const rawStep = Math.sign(signedUnits) * rawMag;
+        const {range_min, range_max} = arm.calibration[joint];
+        const margin = Math.max(1, Math.floor(5 / scale));
+        const safeMin = Math.min(range_max, range_min + margin);
+        const safeMax = Math.max(range_min, range_max - margin);
+        let rawTarget;
+        if (rawStep > 0) {
+          if (arm.current[joint] >= safeMax) {
+            return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "SAFE_LIMIT_CLAMPED",
+              reason: `${JOINTS[joint]} reached its safe calibrated upper limit.`});
+          }
+          rawTarget = Math.min(safeMax, arm.current[joint] + rawStep);
+        } else {
+          if (arm.current[joint] <= safeMin) {
+            return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "SAFE_LIMIT_CLAMPED",
+              reason: `${JOINTS[joint]} reached its safe calibrated lower limit.`});
+          }
+          rawTarget = Math.max(safeMin, arm.current[joint] + rawStep);
+        }
+        if (rawTarget === arm.current[joint]) {
+          return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "SAFE_LIMIT_CLAMPED",
+            reason: `${JOINTS[joint]} reached its safe calibrated limit.`});
+        }
+        const clamped = rawTarget !== arm.current[joint] + rawStep;
+        const expected = {};
+        for (const j of SERIAL_JOINTS) {
+          const w = arm.watches?.[j];
+          const bt = w?.state === "armed" ? (w.band_ticks ?? (typeof droopBandTicks === "function" ? droopBandTicks(j) : 0)) : 0;
+          if (w?.state === "armed" && Number.isInteger(w.target_raw) && Math.abs(arm.current[j] - w.target_raw) <= bt) {
+            expected[j] = w.target_raw;
+          } else {
+            expected[j] = arm.current[j];
+          }
+        }
+        preview = offer = verificationOffer = openOffer = undefined;
+        arm.stopped = false;
+        const identity = arm.bench.configIdentity(actual);
+        const droopBands = typeof DROOP_BAND_DEG !== "undefined" ? DROOP_BAND_DEG : undefined;
+        let reading;
+        try {
+          reading = await arm.moveTo(joint, rawTarget, expected, {
+            continuous: true, jog: true, hold_ms: 0, tolerance: 0.5,
+            bench_config: identity, droop_bands: droopBands,
+          });
+        } catch (err) {
+          if (err && err.code !== "JOINT_OUT_OF_RANGE" && !err.range_fault &&
+              /^(?:Unproved bench step|[a-z_]+: movement corridor outside raw calibration)/.test(String(err.message ?? ""))) {
+            err.soft_boundary = true;
+          }
+          throw err;
+        }
+        arm.initial = {...arm.current};
+        return detached({arm: arm.snapshot(), arms: snapshots(), reading, clamped});
+      }
       default:
         throw new Error("Use the local bridge for this arm setup operation.");
     }
@@ -1743,6 +1837,7 @@ const hostedArm = (() => {
     const requestedSetupRevision = verificationRevisions[data.label] ?? 0;
     if (code) {
       if (action.startsWith("lekiwi-")) throw new Error("LeKiwi mode requires a direct USB connection. Disconnect the legacy bridge first.");
+      if (action === "arm-jog") throw new Error("Keyboard arm control requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action.startsWith("bench-map-") || action.startsWith("verification-") || action === "hold-pose" || action === "midpoint-reference" || action === "release-torque" || action === "read-torque" || action.startsWith("open-pose-")) throw new Error("Setup and test requires a direct USB connection. Disconnect the legacy bridge first.");
       if (action === "compile") {
         const route = await hostedPython.parse(data.source);
@@ -1786,7 +1881,7 @@ const hostedArm = (() => {
       stopFollowers();
       const baseStopPromise = lekiwiBase ? stopBaseSafe("stop") : null;
       const hasArmed = [...followers.values()].some(arm => arm.hasArmedWatches?.());
-      if (busy && (busyAction === "move" || busyAction === "stop" || hasArmed)) {
+      if (busy && (busyAction === "move" || busyAction === "arm-jog" || busyAction === "stop" || hasArmed)) {
         if (busyAction !== "stop") pendingStopRelease = true;
         const alerts = await busyPromise;
         if (baseStopPromise) await baseStopPromise;
@@ -1851,7 +1946,7 @@ const hostedArm = (() => {
     // A manual alignment read owns the same serial gate. A button action waits
     // for that read to finish, then performs its own normal fresh preflight.
     if (referenceRead && action !== "midpoint-reference") await referenceRead.catch(() => {});
-    if (["verification-run", "hold-pose", "return-rest", "deploy", "move", "open-pose-run", "open-pose-prepare", "release-torque"].includes(action) && requestedStopRevision !== stopRevision) {
+    if (["verification-run", "hold-pose", "return-rest", "deploy", "move", "arm-jog", "open-pose-run", "open-pose-prepare", "release-torque"].includes(action) && requestedStopRevision !== stopRevision) {
       throw new Error("Movement stopped while waiting for USB. Review the arm before requesting another move.");
     }
     if (action.startsWith("open-pose-") && requestedOpenRevision !== (openRevisions[data.label] ?? 0)) throw new Error("The open-pose operation was cancelled. Preview again.");
@@ -1859,7 +1954,7 @@ const hostedArm = (() => {
     acquireBusy(action);
     // Capture cancellation before scan/configuration/pose reads can yield. Only an
     // authorized request can clear a previous latch, never its own cancellation.
-    if (["verification-run", "hold-pose", "return-rest", "open-pose-run"].includes(action)) {
+    if (["verification-run", "hold-pose", "return-rest", "open-pose-run", "arm-jog"].includes(action)) {
       motionRequest = {label: data.label, stopRequested: false};
       if (action === "verification-run") verificationRun = motionRequest;
       if (action === "open-pose-run") openRun = motionRequest;
@@ -1879,7 +1974,7 @@ const hostedArm = (() => {
         throw new Error("The open-pose operation was stopped or cancelled while waiting for USB. Preview again.");
       }
       if (action === "release-torque" && (requestedStopRevision !== stopRevision || requestedSetupRevision !== (verificationRevisions[data.label] ?? 0))) throw new Error("Release torque was stopped or setup changed. Support the arm and review release again.");
-      if (["deploy","move","prepare-rest","verification-prepare","compile"].includes(action) && requestedStopRevision !== stopRevision)
+      if (["deploy","move","arm-jog","prepare-rest","verification-prepare","compile"].includes(action) && requestedStopRevision !== stopRevision)
         throw new Error("Operation stopped while waiting for USB.");
       if (action.startsWith("bench-map-") && (requestedStopRevision !== stopRevision || requestedBenchArm !== followers.get(data.label))) throw new Error("Capture stopped or the arm changed while waiting for USB.");
       if (action === "lekiwi-base-poll") {
@@ -2075,7 +2170,7 @@ const hostedArm = (() => {
           await bus.close().catch(() => {});
         }
       }
-      const operation = dispatch(action, action.startsWith("bench-map-") ? {...data, bench_intent:{stop:requestedStopRevision,arm:requestedBenchArm}} : action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : data);
+      const operation = dispatch(action, action.startsWith("bench-map-") ? {...data, bench_intent:{stop:requestedStopRevision,arm:requestedBenchArm}} : action === "release-torque" ? {...data, intent_stop_revision: requestedStopRevision, intent_setup_revision: requestedSetupRevision} : action === "arm-jog" ? {...data, intent_stop_revision: requestedStopRevision} : data);
       if (action === "cal-status") calibrationRead = operation;
       if (action === "midpoint-reference") referenceRead = operation;
       result = await operation;

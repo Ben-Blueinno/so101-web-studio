@@ -114,6 +114,140 @@ function leKiwiWheelRawToBody(wheelRaw, chassis) {
   };
 }
 
+function wrapStsEncoderDelta(curRaw, prevRaw) {
+  if (!Number.isInteger(curRaw) || !Number.isInteger(prevRaw)) return 0;
+  if (curRaw < 0 || curRaw > 4095 || prevRaw < 0 || prevRaw > 4095) return 0;
+  let delta = (curRaw - prevRaw) % 4096;
+  if (delta > 2047) delta -= 4096;
+  else if (delta < -2048) delta += 4096;
+  return delta;
+}
+
+function createLeKiwiFeedbackTracker() {
+  return {
+    lastSeqKey: "",
+    lastReceivedAt: 0,
+    prevPos: null,
+    integratedTicks: {left: 0, back: 0, right: 0},
+    bodyVel: {x_mps: 0, y_mps: 0, theta_degps: 0},
+    wheelVelRaw: {left: 0, back: 0, right: 0},
+    wheelRadps: [0, 0, 0],
+  };
+}
+
+function stepLeKiwiFeedbackSim(simState, tracker, baseStatus, chassis, dt, now, watchdogMs = 500) {
+  const order = ["left", "back", "right"];
+  if (!baseStatus?.connected) {
+    if (tracker) {
+      tracker.lastSeqKey = "";
+      tracker.lastReceivedAt = 0;
+      tracker.prevPos = null;
+      tracker.integratedTicks = {left: 0, back: 0, right: 0};
+      tracker.bodyVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
+      tracker.wheelVelRaw = {left: 0, back: 0, right: 0};
+      tracker.wheelRadps = [0, 0, 0];
+    }
+    return {
+      live: false,
+      stale: false,
+      bodyVel: {x_mps: 0, y_mps: 0, theta_degps: 0},
+      wheelVelRaw: {left: 0, back: 0, right: 0},
+    };
+  }
+  const {dirs} = leKiwiChassisParams(chassis);
+  const wheels = baseStatus.wheels ?? {};
+  const hasWheels = order.some(w => wheels[w] && typeof wheels[w] === "object");
+  const hasSeq = Number.isInteger(baseStatus.sample_seq) && baseStatus.sample_seq > 0;
+  const seqKey = hasSeq
+    ? `seq:${baseStatus.sample_seq}`
+    : (hasWheels
+      ? `ts:${order.map(w => `${wheels[w]?.sampled_at ?? ""}:${wheels[w]?.position_raw ?? ""}:${wheels[w]?.velocity_raw ?? ""}`).join("|")}`
+      : "");
+
+  if (seqKey && seqKey !== tracker.lastSeqKey) {
+    const velRaw = {
+      left: Number.isFinite(wheels.left?.velocity_raw) ? wheels.left.velocity_raw : 0,
+      back: Number.isFinite(wheels.back?.velocity_raw) ? wheels.back.velocity_raw : 0,
+      right: Number.isFinite(wheels.right?.velocity_raw) ? wheels.right.velocity_raw : 0,
+    };
+    const validPos = raw => (Number.isInteger(raw) && raw >= 0 && raw <= 4095 ? raw : null);
+    const posRaw = {
+      left: validPos(wheels.left?.position_raw),
+      back: validPos(wheels.back?.position_raw),
+      right: validPos(wheels.right?.position_raw),
+    };
+    const bodyVel = baseStatus.body_vel && Number.isFinite(baseStatus.body_vel.x_mps) &&
+      Number.isFinite(baseStatus.body_vel.y_mps) && Number.isFinite(baseStatus.body_vel.theta_degps)
+      ? {x_mps: baseStatus.body_vel.x_mps, y_mps: baseStatus.body_vel.y_mps, theta_degps: baseStatus.body_vel.theta_degps}
+      : leKiwiWheelRawToBody(velRaw, chassis);
+    const wheelRadps = order.map(w => ((velRaw[w] * dirs[w]) / LEKIWI_STEPS_PER_DEG) * (Math.PI / 180));
+
+    if (tracker.prevPos !== null) {
+      const dTicks = {};
+      let hasValidDelta = false;
+      let hasMoved = false;
+      let hasIntegrated = false;
+      for (const w of order) {
+        const pairValid = tracker.prevPos[w] !== null && posRaw[w] !== null;
+        const d = pairValid ? wrapStsEncoderDelta(posRaw[w], tracker.prevPos[w]) : 0;
+        dTicks[w] = d;
+        if (pairValid) hasValidDelta = true;
+        if (d !== 0) hasMoved = true;
+        if (pairValid && Math.abs(tracker.integratedTicks[w] ?? 0) > 1e-9) hasIntegrated = true;
+      }
+      if (hasValidDelta && (hasMoved || hasIntegrated)) {
+        const residual = {};
+        for (let i = 0; i < 3; i++) {
+          const w = order[i];
+          residual[w] = (tracker.prevPos[w] !== null && posRaw[w] !== null)
+            ? (dTicks[w] - (tracker.integratedTicks[w] ?? 0))
+            : 0;
+          simState.wheelAngles[i] += ((residual[w] * dirs[w]) / LEKIWI_STEPS_PER_DEG) * (Math.PI / 180);
+        }
+        const disp = leKiwiWheelRawToBody(residual, chassis);
+        const c = Math.cos(simState.yaw), s = Math.sin(simState.yaw);
+        simState.x = Math.max(-1.0, Math.min(1.0, simState.x + disp.x_mps * c - disp.y_mps * s));
+        simState.y = Math.max(-1.0, Math.min(1.0, simState.y + disp.x_mps * s + disp.y_mps * c));
+        simState.yaw += disp.theta_degps * (Math.PI / 180);
+      }
+    }
+    tracker.prevPos = posRaw;
+    tracker.integratedTicks = {left: 0, back: 0, right: 0};
+    tracker.bodyVel = bodyVel;
+    tracker.wheelVelRaw = velRaw;
+    tracker.wheelRadps = wheelRadps;
+    tracker.lastSeqKey = seqKey;
+    tracker.lastReceivedAt = (Number.isFinite(baseStatus.last_sample_at) && baseStatus.last_sample_at > 0)
+      ? baseStatus.last_sample_at
+      : (Number.isFinite(now) ? now : 0);
+  }
+
+  const freshMs = Math.max(1200, (Number.isFinite(watchdogMs) ? watchdogMs : 500) * 2.5);
+  const hasSample = tracker.lastReceivedAt > 0 || tracker.lastSeqKey !== "";
+  const stale = hasSample && Number.isFinite(now) && now - tracker.lastReceivedAt > freshMs;
+  if (stale) {
+    tracker.bodyVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
+    tracker.wheelVelRaw = {left: 0, back: 0, right: 0};
+    tracker.wheelRadps = [0, 0, 0];
+  } else if (dt > 0 && hasSample) {
+    const c = Math.cos(simState.yaw), s = Math.sin(simState.yaw);
+    simState.x = Math.max(-1.0, Math.min(1.0, simState.x + (tracker.bodyVel.x_mps * c - tracker.bodyVel.y_mps * s) * dt));
+    simState.y = Math.max(-1.0, Math.min(1.0, simState.y + (tracker.bodyVel.x_mps * s + tracker.bodyVel.y_mps * c) * dt));
+    simState.yaw += tracker.bodyVel.theta_degps * (Math.PI / 180) * dt;
+    for (let i = 0; i < 3; i++) {
+      const w = order[i];
+      simState.wheelAngles[i] += tracker.wheelRadps[i] * dt;
+      tracker.integratedTicks[w] = (tracker.integratedTicks[w] ?? 0) + tracker.wheelVelRaw[w] * dt;
+    }
+  }
+  return {
+    live: hasSample && !stale,
+    stale,
+    bodyVel: {...tracker.bodyVel},
+    wheelVelRaw: {...tracker.wheelVelRaw},
+  };
+}
+
 function applyDeadzone(value, deadzone) {
   if (!Number.isFinite(value)) return 0;
   const dz = Math.max(0, Math.min(0.45, Number.isFinite(deadzone) ? deadzone : 0.15));
@@ -236,6 +370,8 @@ class BrowserBase {
     this.bodyVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
     this.wheels = {};
     this.watchdogTimer = null;
+    this.sampleSeq = 0;
+    this.lastSampleAt = 0;
   }
 
   wheelEntries() {
@@ -353,6 +489,8 @@ class BrowserBase {
       Object.fromEntries(Object.entries(wheels).map(([k, v]) => [k, v.velocity_raw ?? 0])),
       this.build.chassis,
     );
+    this.sampleSeq++;
+    this.lastSampleAt = performance.now();
     this.evaluateRail(voltages);
     if (this.voltageUnsafe) this.alert = {code: "BASE_VOLTAGE_UNSAFE", message: this.voltageWarning, at: Date.now()};
     return this.snapshot();
@@ -545,6 +683,8 @@ class BrowserBase {
       Object.fromEntries(Object.entries(wheels).map(([k, v]) => [k, v.velocity_raw ?? 0])),
       ch,
     );
+    this.sampleSeq++;
+    this.lastSampleAt = performance.now();
     if (faultMessage) {
       this.alert = {code: "BASE_FAULT_STOP", message: faultMessage, at: Date.now()};
       if (this.driving) await this.stop("fault");
@@ -580,6 +720,8 @@ class BrowserBase {
       wheels: this.wheels,
       body_vel: this.bodyVel,
       commanded: this.commanded,
+      sample_seq: this.sampleSeq,
+      last_sample_at: this.lastSampleAt,
       alert: this.alert,
       last_stop_reason: this.lastStopReason,
     }));

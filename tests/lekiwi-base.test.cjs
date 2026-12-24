@@ -1195,13 +1195,16 @@ test("studio-lekiwi scope switcher and per-wheel bench test work separately in s
   assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-stop").length, stopsBefore + 1);
   assert.equal(apiCalls.filter(c => c.action === "lekiwi-base-drive").length, 0);
 
-  // Enter Arm only: parks base with sendStop("scope_arm_only"), hides chassisCard & driveCard, keeps armCard visible
+  // Enter Arm only: parks base with sendStop("scope_arm_only"), hides chassisCard & chassis controls, keeps armCard + driveCard (for arm keyboard) visible
   scopeBtns.arm.click();
   await flush();
   assert.equal(ui.getScope(), "arm");
   assert.equal(armCard.hidden, false);
   assert.equal(chassisCard.hidden, true);
-  assert.equal(driveCard.hidden, true);
+  assert.equal(driveCard.hidden, false);
+  assert.equal(queryId("lekiwi-wheel-bench").hidden, true);
+  assert.equal(queryId("lekiwi-arm-teleop-host").hidden, false);
+  assert.equal(queryId("lekiwi-usb-controls").hidden, true);
   assert.ok(apiCalls.some(c => c.action === "lekiwi-base-stop" && c.data?.reason === "scope_arm_only"));
   assert.deepEqual(scopeChanges, ["chassis", "arm"]);
 
@@ -1826,4 +1829,295 @@ test("pages-arm bus-scan and wheel-provision guards always close temp serial bus
   assert.match(queryId("lekiwi-provision-status").textContent, /Disconnect base USB/i);
   ui.setBaseStatus(null);
   assert.match(queryId("lekiwi-provision-status").textContent, /plug in one new motor at a time/i);
+});
+
+test("wrapStsEncoderDelta, BrowserBase sample_seq, and stepLeKiwiFeedbackSim handle velocity, encoder delta, wraparound, staleness, and reset", async () => {
+  const {ctx} = loadBaseContext();
+  assert.equal(ctx.wrapStsEncoderDelta(10, 0), 10);
+  assert.equal(ctx.wrapStsEncoderDelta(0, 10), -10);
+  assert.equal(ctx.wrapStsEncoderDelta(5, 4090), 11);
+  assert.equal(ctx.wrapStsEncoderDelta(4090, 5), -11);
+  assert.equal(ctx.wrapStsEncoderDelta(null, 5), 0);
+
+  // BrowserBase increments sample_seq on inspect() and pollTelemetry()
+  const build = ctx.defaultLeKiwiBuild();
+  const bus = makeFakeBaseBus([7, 8, 9], {voltage: 12.0, mode: 1, torque: 0, lock: 1});
+  const base = new ctx.BrowserBase(bus, build);
+  const s1 = await base.inspect();
+  assert.equal(s1.sample_seq, 1);
+  const s2 = await base.pollTelemetry();
+  assert.equal(s2.sample_seq, 2);
+
+  // 1. Velocity-only mock (position_raw stays 0) smoothly integrates bodyVel and wheelAngles
+  const simState = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
+  const tracker = ctx.createLeKiwiFeedbackTracker();
+  const chassis = build.chassis;
+  const fwdRaw = ctx.leKiwiBodyToWheelRaw(0.2, 0, 0, chassis);
+  const velStatus = {
+    connected: true,
+    sample_seq: 1,
+    wheels: {
+      left: {position_raw: 0, velocity_raw: fwdRaw.left},
+      back: {position_raw: 0, velocity_raw: fwdRaw.back},
+      right: {position_raw: 0, velocity_raw: fwdRaw.right},
+    },
+    body_vel: {x_mps: 0.2, y_mps: 0, theta_degps: 0},
+  };
+  const r1 = ctx.stepLeKiwiFeedbackSim(simState, tracker, velStatus, chassis, 0.1, 1000, 500);
+  assert.equal(r1.live, true);
+  assert.equal(r1.stale, false);
+  assert.ok(Math.abs(simState.x - 0.02) < 1e-6);
+  assert.ok(simState.wheelAngles[0] !== 0 && simState.wheelAngles[2] !== 0);
+
+  // 2. Hand-turning wheel with torque off (velocity_raw = 0, encoder wraps 4090 -> 20)
+  const simEnc = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
+  const tEnc = ctx.createLeKiwiFeedbackTracker();
+  ctx.stepLeKiwiFeedbackSim(simEnc, tEnc, {
+    connected: true, sample_seq: 1,
+    wheels: {left: {position_raw: 4090, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 200, velocity_raw: 0}},
+  }, chassis, 0.05, 1000, 500);
+  assert.equal(simEnc.x, 0);
+  assert.equal(simEnc.wheelAngles[0], 0); // first seed sample never jumps
+  ctx.stepLeKiwiFeedbackSim(simEnc, tEnc, {
+    connected: true, sample_seq: 2,
+    wheels: {left: {position_raw: 20, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 200, velocity_raw: 0}},
+  }, chassis, 0.05, 1200, 500);
+  const expectedRad = (26 / (4096 / 360)) * (Math.PI / 180);
+  assert.ok(Math.abs(simEnc.wheelAngles[0] - expectedRad) < 1e-6);
+  assert.ok(simEnc.x !== 0 || simEnc.y !== 0 || simEnc.yaw !== 0);
+
+  // 3. Combined velocity + encoder delta reconciles without double-counting
+  const simComb = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
+  const tComb = ctx.createLeKiwiFeedbackTracker();
+  ctx.stepLeKiwiFeedbackSim(simComb, tComb, {
+    connected: true, sample_seq: 1,
+    wheels: {left: {position_raw: 100, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 100, velocity_raw: 1000}},
+  }, chassis, 0.1, 1000, 500); // integrates 100 ticks on right
+  ctx.stepLeKiwiFeedbackSim(simComb, tComb, {
+    connected: true, sample_seq: 2,
+    wheels: {left: {position_raw: 100, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 200, velocity_raw: 0}},
+  }, chassis, 0.1, 1200, 500); // actual delta = 100 ticks, residual = 0!
+  const expected100 = (100 / (4096 / 360)) * (Math.PI / 180);
+  assert.ok(Math.abs(simComb.wheelAngles[2] - expected100) < 1e-6, `got ${simComb.wheelAngles[2]} vs ${expected100}`);
+
+  // 4. Stale feedback zeroes velocities so robot does not ghost/drift
+  const rStale = ctx.stepLeKiwiFeedbackSim(simState, tracker, velStatus, chassis, 0.1, 5000, 500);
+  assert.equal(rStale.stale, true);
+  assert.equal(rStale.bodyVel.x_mps, 0);
+  assert.equal(rStale.wheelVelRaw.left, 0);
+
+  // 4b. Audit Finding #7: stalled wheel (dTicks = 0) rolls back phantom integratedTicks instead of keeping drift
+  const simStall = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
+  const tStall = ctx.createLeKiwiFeedbackTracker();
+  ctx.stepLeKiwiFeedbackSim(simStall, tStall, {
+    connected: true, sample_seq: 1, last_sample_at: 1000,
+    wheels: {left: {position_raw: 100, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 100, velocity_raw: 1000}},
+  }, chassis, 0.1, 1000, 500); // dead-reckons +100 ticks
+  assert.ok(simStall.wheelAngles[2] > 0);
+  ctx.stepLeKiwiFeedbackSim(simStall, tStall, {
+    connected: true, sample_seq: 2, last_sample_at: 1200,
+    wheels: {left: {position_raw: 100, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 100, velocity_raw: 0}},
+  }, chassis, 0.0, 1200, 500); // encoder stayed at 100 -> rolls back to 0!
+  assert.ok(Math.abs(simStall.wheelAngles[2]) < 1e-6, `expected rollback to 0, got ${simStall.wheelAngles[2]}`);
+
+  // 4c. Audit Finding #9: stale baseStatus.last_sample_at is immediately flagged stale even on a fresh tracker
+  const tOld = ctx.createLeKiwiFeedbackTracker();
+  const rOld = ctx.stepLeKiwiFeedbackSim({x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]}, tOld, {
+    connected: true, sample_seq: 9, last_sample_at: 100,
+    wheels: {left: {position_raw: 0, velocity_raw: 500}, back: {position_raw: 0, velocity_raw: 0}, right: {position_raw: 0, velocity_raw: -500}},
+  }, chassis, 0.1, 5000, 500);
+  assert.equal(rOld.stale, true);
+  assert.equal(rOld.wheelVelRaw.left, 0);
+
+  // 5. Disconnected resets tracker
+  const rOff = ctx.stepLeKiwiFeedbackSim(simState, tracker, {connected: false}, chassis, 0.1, 5100, 500);
+  assert.equal(rOff.live, false);
+  assert.equal(tracker.prevPos, null);
+});
+
+test("studio-lekiwi drives 3D simulator from live hardware USB feedback when Hardware base USB is active", async () => {
+  const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.id = ""; this.className = ""; this.hidden = false; this.disabled = false; this.value = "";
+      this._text = null; this.children = []; this.options = []; this.attributes = {}; this._dataset = {}; this.listeners = new Map();
+    }
+    get dataset() { return this._dataset; }
+    get textContent() { return this._text !== null ? this._text : this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; }
+    setAttribute(k, v) { const s = String(v); this.attributes[k] = s; if (k === "id") this.id = s; }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    append(...nodes) { this._text = null; this.children.push(...nodes); }
+    replaceChildren(...nodes) { this._text = null; this.children = [...nodes]; }
+    add(opt) { this.options.push(opt); this.children.push(opt); if (this.options.length === 1 && !this.value) this.value = opt.value; }
+    addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+    dispatch(t, event = {}) { for (const fn of this.listeners.get(t) ?? []) fn({target: this, preventDefault() {}, ...event}); if (typeof this["on" + t] === "function") this["on" + t]({target: this, preventDefault() {}, ...event}); }
+    click() { this.onclick?.({target: this, preventDefault() {}}); }
+    closest() { return null; }
+    querySelectorAll(sel) {
+      const tags = new Set(sel.split(",").map(s => s.trim().toUpperCase())), out = [];
+      const walk = n => { if (!n || typeof n === "string") return; if (tags.has(n.tagName)) out.push(n); for (const c of n.children ?? []) walk(c); };
+      for (const c of this.children) walk(c); return out;
+    }
+  }
+  const byId = new Map();
+  const findById = (n, id) => { if (!n || typeof n === "string") return null; if (n.id === id) return n; for (const c of n.children ?? []) { const f = findById(c, id); if (f) return f; } return null; };
+  const rootEl = new FakeElement("section"); rootEl.id = "lekiwi-workspace"; rootEl.hidden = true;
+  const setupEl = new FakeElement("section"); setupEl.id = "setup"; setupEl.hidden = false;
+  byId.set("lekiwi-workspace", rootEl); byId.set("setup", setupEl);
+  const queryId = id => byId.get(id) ?? findById(rootEl, id);
+  let rafCb = null, lastViewerBase = null, pollCount = 0;
+  const uiCtx = vm.createContext({
+    JOINTS: Object.fromEntries(joints.map(j => [j, j])), activeMode: "lekiwi", SO101_MODEL: {},
+    Option: function(t, v) { const o = new FakeElement("option"); o.textContent = t; o.value = v; return o; },
+    document: {hidden: false, createElement: tag => new FakeElement(tag), addEventListener() {}},
+    window: {addEventListener() {}}, navigator: {getGamepads: () => []},
+    requestAnimationFrame: cb => { rafCb = cb; return 1; }, cancelAnimationFrame() {},
+    createViewer: () => ({scene() {}, base(state) { lastViewerBase = state; }}), downloadArmJSON() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-build.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-base.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-lekiwi.js"), "utf8"), uiCtx);
+  const initialBuild = uiCtx.defaultLeKiwiBuild();
+  const fwdRaw = uiCtx.leKiwiBodyToWheelRaw(0.25, 0, 0, initialBuild.chassis);
+  const ui = uiCtx.createStudioLeKiwiUI({
+    api: async (action) => {
+      if (action === "lekiwi-build-get") return {build: JSON.parse(JSON.stringify(initialBuild))};
+      if (action === "lekiwi-base-status") return {base: null};
+      if (action === "lekiwi-base-poll") {
+        pollCount++;
+        return {
+          base: {
+            connected: true, driving: false, needs_velocity_mode: false, voltage_unsafe: false,
+            sample_seq: pollCount + 1,
+            wheels: {
+              left: {position_raw: 100, velocity_raw: fwdRaw.left, mode: 1, voltage: 12.1, temperature: 29, status: 0},
+              back: {position_raw: 100, velocity_raw: fwdRaw.back, mode: 1, voltage: 12.1, temperature: 29, status: 0},
+              right: {position_raw: 100, velocity_raw: fwdRaw.right, mode: 1, voltage: 12.1, temperature: 29, status: 0},
+            },
+            body_vel: {x_mps: 0.25, y_mps: 0, theta_degps: 0},
+          },
+        };
+      }
+      return {};
+    },
+    get: queryId, confirmAction: async () => true, showStudioError() {},
+  });
+  await flush();
+  ui.sync();
+  assert.equal(queryId("lekiwi-sim-source").getAttribute("data-source"), "sim");
+
+  queryId("lekiwi-target-usb").click();
+  assert.equal(queryId("lekiwi-sim-source").getAttribute("data-source"), "waiting");
+
+  ui.setBaseStatus({
+    connected: true, driving: false, needs_velocity_mode: false, voltage_unsafe: false, sample_seq: 1,
+    wheels: {
+      left: {position_raw: 100, velocity_raw: 0, mode: 1, voltage: 12.0, temperature: 28, status: 0},
+      back: {position_raw: 100, velocity_raw: 0, mode: 1, voltage: 12.0, temperature: 28, status: 0},
+      right: {position_raw: 100, velocity_raw: 0, mode: 1, voltage: 12.0, temperature: 28, status: 0},
+    },
+    body_vel: {x_mps: 0, y_mps: 0, theta_degps: 0},
+  });
+  assert.equal(queryId("lekiwi-sim-source").getAttribute("data-source"), "usb");
+  rafCb(250); await flush(); // triggers 200ms poll returning fwdRaw velocity
+  assert.equal(pollCount, 1);
+  rafCb(350); await flush();
+  assert.ok(lastViewerBase.x > 0, `expected live feedback to move sim x > 0, got ${lastViewerBase.x}`);
+  assert.match(queryId("lekiwi-readout").textContent, /Live USB feedback · x 0\.25 m\/s/);
+});
+
+test("re-audit regressions: idle blur/hidden/panel_hidden never fire global stop, and usbConnect blocks blank/invalid build inputs", async () => {
+  const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.id = ""; this.className = ""; this.hidden = false; this.disabled = false; this.value = "";
+      this._text = null; this.children = []; this.options = []; this.attributes = {}; this._dataset = {}; this.listeners = new Map();
+    }
+    get dataset() { return this._dataset; }
+    get textContent() { return this._text !== null ? this._text : this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; }
+    setAttribute(k, v) { const s = String(v); this.attributes[k] = s; if (k === "id") this.id = s; }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    removeAttribute(k) { delete this.attributes[k]; }
+    append(...nodes) { this._text = null; this.children.push(...nodes); }
+    replaceChildren(...nodes) { this._text = null; this.children = [...nodes]; }
+    add(opt) { this.options.push(opt); this.children.push(opt); if (this.options.length === 1 && !this.value) this.value = opt.value; }
+    addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+    dispatch(t, event = {}) { for (const fn of this.listeners.get(t) ?? []) fn({target: this, preventDefault() {}, ...event}); if (typeof this["on" + t] === "function") this["on" + t]({target: this, preventDefault() {}, ...event}); }
+    click() { this.onclick?.({target: this, preventDefault() {}}); }
+    closest() { return null; }
+    querySelectorAll(sel) {
+      const tags = new Set(sel.split(",").map(s => s.trim().toUpperCase())), out = [];
+      const walk = n => { if (!n || typeof n === "string") return; if (tags.has(n.tagName)) out.push(n); for (const c of n.children ?? []) walk(c); };
+      for (const c of this.children) walk(c); return out;
+    }
+  }
+  const byId = new Map();
+  const findById = (n, id) => { if (!n || typeof n === "string") return null; if (n.id === id) return n; for (const c of n.children ?? []) { const f = findById(c, id); if (f) return f; } return null; };
+  const rootEl = new FakeElement("section"); rootEl.id = "lekiwi-workspace"; rootEl.hidden = true;
+  const setupEl = new FakeElement("section"); setupEl.id = "setup"; setupEl.hidden = false;
+  byId.set("lekiwi-workspace", rootEl); byId.set("setup", setupEl);
+  const queryId = id => byId.get(id) ?? findById(rootEl, id);
+  const winListeners = new Map(), docListeners = new Map(), calls = [], errors = [];
+  let stopAllCalls = 0;
+  const docObj = {hidden: false, createElement: tag => new FakeElement(tag), addEventListener: (t, fn) => docListeners.set(t, fn)};
+  const uiCtx = vm.createContext({
+    JOINTS: Object.fromEntries(joints.map(j => [j, j])), activeMode: "single", SO101_MODEL: {},
+    Option: function(t, v) { const o = new FakeElement("option"); o.textContent = t; o.value = v; return o; },
+    document: docObj,
+    window: {addEventListener: (t, fn) => { if (!winListeners.has(t)) winListeners.set(t, []); winListeners.get(t).push(fn); }},
+    navigator: {getGamepads: () => []},
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    createViewer: () => ({scene() {}, base() {}}), downloadArmJSON() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-input-fields.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-build.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-base.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-lekiwi.js"), "utf8"), uiCtx);
+  const initialBuild = uiCtx.defaultLeKiwiBuild();
+  const ui = uiCtx.createStudioLeKiwiUI({
+    api: async (action, data) => {
+      calls.push({action, data});
+      if (action === "lekiwi-build-get") return {build: JSON.parse(JSON.stringify(initialBuild))};
+      if (action === "lekiwi-base-status") return {base: null};
+      return {};
+    },
+    get: queryId, confirmAction: async () => true, showStudioError: m => errors.push(m),
+    onStopAll: () => { stopAllCalls++; },
+  });
+  await flush();
+  ui.sync();
+  const stopsBefore = calls.filter(c => c.action === "lekiwi-base-stop").length;
+
+  // High regression #1: blur and hidden in single mode MUST NOT call onStopAll or lekiwi-base-stop
+  for (const fn of winListeners.get("blur") ?? []) fn();
+  docObj.hidden = true;
+  docListeners.get("visibilitychange")?.();
+  docObj.hidden = false;
+  await flush();
+  assert.equal(stopAllCalls, 0);
+  assert.equal(calls.filter(c => c.action === "lekiwi-base-stop").length, stopsBefore);
+
+  // Switch to lekiwi visible then hide with no hardware connected -> still no global stop
+  uiCtx.activeMode = "lekiwi";
+  ui.sync();
+  uiCtx.activeMode = "single";
+  ui.sync();
+  await flush();
+  assert.equal(stopAllCalls, 0);
+  assert.equal(calls.filter(c => c.action === "lekiwi-base-stop").length, stopsBefore);
+
+  // Medium #2: usbConnectBtn blocks blank voltage field BEFORE lekiwi-build-save / lekiwi-base-connect
+  uiCtx.activeMode = "lekiwi";
+  ui.sync();
+  const maxV = queryId("lekiwi-arm-max-v");
+  maxV.value = "";
+  queryId("lekiwi-base-connect").click();
+  await flush();
+  assert.equal(calls.filter(c => c.action === "lekiwi-build-save").length, 0);
+  assert.equal(calls.filter(c => c.action === "lekiwi-base-connect").length, 0);
+  assert.ok(errors.some(e => /Enter a value for/i.test(e)));
 });

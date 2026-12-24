@@ -1228,9 +1228,16 @@ class BrowserFollower {
 
   async moveTogether(targets, expected, criteria = {}) {
     const step = criteria.bench_step, recovery = step?.kind === "lift_away";
-    const continuous = criteria.continuous === true && step?.kind === "ordinary" && Object.keys(targets).length === 1;
+    const isJog = criteria.jog === true && !step && Object.keys(targets).length === 1;
+    if (criteria.jog === true && !isJog) {
+      throw new Error("Invalid movement verification criteria.");
+    }
+    const continuous = criteria.continuous === true && (step?.kind === "ordinary" || isJog) && Object.keys(targets).length === 1;
     if (criteria.continuous === true && !continuous) {
       throw new Error("Invalid movement verification criteria.");
+    }
+    if (isJog && (!this.holding || this.holdUnverified)) {
+      throw new Error("Verify holding torque in Prepare before using keyboard arm control.");
     }
     const toleranceUnits = criteria.tolerance ?? 0.5, holdMS = criteria.hold_ms ?? 500;
     const intermediateReference = criteria.stationary_reference === "reviewed_intermediate_pose";
@@ -1407,6 +1414,9 @@ class BrowserFollower {
                 tolerance: criteria.tolerance === undefined ? Math.max(1, Math.floor(0.5 / scale)) : Math.floor(toleranceUnits / scale + 1e-9),
                 pathMargin: Math.max(1, Math.floor(5 / scale)), lastProgress: start, bandedBaseDrive: undefined, bandedDriveRising: false};
       });
+      if (isJog && axes.some(axis => Math.abs(axis.target - axis.before) * axis.scale > 3.0 + 1e-9)) {
+        throw new Error("Keyboard arm step exceeds safe 3° / 3% ceiling.");
+      }
       const timeout = Math.max(10000, ...axes.map(axis => axis.bestError * axis.scale * 200 + 8000));
       let settledSince, bandedSettledSince;
       const window = this.bench.startFeedbackWindow(start, sample);

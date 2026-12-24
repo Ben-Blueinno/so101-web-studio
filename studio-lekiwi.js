@@ -1,6 +1,6 @@
 "use strict";
 
-function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuildChanged, onStopAll, isArmMoving, getArmPose, onScopeChanged, onBaseStatusChanged, isArmConnected}) {
+function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuildChanged, onStopAll, isArmMoving, getArmPose, getArmSnapshot, onArmSnapshot, onArmJogged, onRefreshArm, onScopeChanged, onBaseStatusChanged, isArmConnected}) {
   const root = get("lekiwi-workspace");
   if (!root) return null;
 
@@ -29,8 +29,13 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   let baseStatusRev = 0;
   let stopLatched = false;
   let lastShownBaseAlertKey = "";
+  let lastShownPollErr = "";
+  let lastTypedDisabledKey = "";
   let simState = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
   let simVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
+  const fbTracker = createLeKiwiFeedbackTracker();
+  let armTeleop = null;
+  let lastLiveFeedback = {live: false, stale: false, bodyVel: {x_mps: 0, y_mps: 0, theta_degps: 0}, wheelVelRaw: {left: 0, back: 0, right: 0}};
   const keys = new Set();
   const padState = {x: 0, y: 0, theta: 0};
   const mixer = createLeKiwiTeleopMixer(() => build);
@@ -51,36 +56,55 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     return node;
   };
 
-  const makeField = (labelText, control) => el("label", {className: "lekiwi-field"}, el("span", {}, labelText), control);
-  const makeNumber = (attrs) => el("input", {type: "number", ...attrs});
+  const makeField = (labelText, control) => {
+    const cleanText = String(labelText);
+    if (control?.id) {
+      return el("div", {className: "lekiwi-field"}, el("label", {for: control.id}, cleanText), control);
+    }
+    return el("label", {className: "lekiwi-field"}, el("span", {}, cleanText), control);
+  };
+  const tagSpec = (input, typeName, overrides = {}) => {
+    if (typeof applyInputFieldSpec === "function") return applyInputFieldSpec(input, typeName, overrides);
+    input.setAttribute("data-input-type", typeName);
+    if (overrides.optional) input.setAttribute("data-optional", "true");
+    if (overrides.min !== undefined) input.setAttribute("min", String(overrides.min));
+    if (overrides.max !== undefined) input.setAttribute("max", String(overrides.max));
+    if (overrides.step !== undefined) input.setAttribute("step", String(overrides.step));
+    return input;
+  };
+  const makeNumber = (attrs, specType = null, specOverrides = {}) => {
+    const input = el("input", {type: "number", ...attrs});
+    if (specType) tagSpec(input, specType, specOverrides);
+    return input;
+  };
 
   // --- Header ---
   const designerBadge = el("span", {id: "lekiwi-valid-badge", className: "stage-status"}, "Valid");
   const statusLine = el("p", {id: "lekiwi-status", className: "status", role: "status"}, "Design your SO-101 arm motors, omni chassis, and USB wiring. Test offline in 3D without hardware.");
 
   // --- Arm Designer Card ---
-  const buildNameInput = el("input", {id: "lekiwi-build-name", type: "text", maxlength: "80", "aria-label": "LeKiwi build name"});
+  const buildNameInput = tagSpec(el("input", {id: "lekiwi-build-name", type: "text", maxlength: "80", "aria-label": "LeKiwi build name"}), "name");
   const armPresetSelect = el("select", {id: "lekiwi-arm-preset", "aria-label": "SO-101 arm motor preset"});
   for (const [key, preset] of Object.entries(SO101_MOTOR_PRESETS)) {
     armPresetSelect.add(new Option(preset.label, key));
   }
-  const armRatioInput = el("input", {id: "lekiwi-arm-ratio", type: "text", list: "lekiwi-ratio-list", "aria-label": "Arm gear ratio"});
+  const armRatioInput = tagSpec(el("input", {id: "lekiwi-arm-ratio", type: "text", list: "lekiwi-ratio-list", "aria-label": "Arm gear ratio"}), "gear-ratio");
   const ratioList = el("datalist", {id: "lekiwi-ratio-list"}, ...LEKIWI_GEAR_RATIOS.map(r => el("option", {value: r})));
-  const armNominalV = makeNumber({id: "lekiwi-arm-nominal-v", step: "0.1", min: "5", max: "16"});
-  const armIdleMinV = makeNumber({id: "lekiwi-arm-idle-min-v", step: "0.1", min: "4.6", max: "15.5"});
-  const armLoadMinV = makeNumber({id: "lekiwi-arm-load-min-v", step: "0.1", min: "4.5", max: "15"});
-  const armMaxV = makeNumber({id: "lekiwi-arm-max-v", step: "0.1", min: "5.5", max: "16"});
-  const armCapPct = makeNumber({id: "lekiwi-arm-cap", step: "1", min: "10", max: "100"});
-  const armGripperCapPct = makeNumber({id: "lekiwi-arm-gripper-cap", step: "1", min: "10", max: "100"});
-  const armRecP = makeNumber({id: "lekiwi-arm-rec-p", step: "1", min: "1", max: "254"});
-  const armHotC = makeNumber({id: "lekiwi-arm-hot-c", step: "1", min: "35", max: "80"});
+  const armNominalV = makeNumber({id: "lekiwi-arm-nominal-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const armIdleMinV = makeNumber({id: "lekiwi-arm-idle-min-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const armLoadMinV = makeNumber({id: "lekiwi-arm-load-min-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const armMaxV = makeNumber({id: "lekiwi-arm-max-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const armCapPct = makeNumber({id: "lekiwi-arm-cap", step: "any", min: "10", max: "100"}, "percent-int", {min: 10, max: 100, step: "any", stepDelta: 5});
+  const armGripperCapPct = makeNumber({id: "lekiwi-arm-gripper-cap", step: "any", min: "10", max: "100"}, "percent-int", {min: 10, max: 100, step: "any", stepDelta: 5});
+  const armRecP = makeNumber({id: "lekiwi-arm-rec-p", step: "1", min: "1", max: "254"}, "gain", {min: 1, max: 254, step: "1"});
+  const armHotC = makeNumber({id: "lekiwi-arm-hot-c", step: "1", min: "35", max: "80"}, "temp-c", {min: 35, max: 80, step: "1"});
 
   const overrideBody = el("tbody", {id: "lekiwi-joint-overrides-body"});
   const overrideInputs = new Map();
   for (const joint of LEKIWI_ARM_JOINTS) {
-    const ratio = el("input", {type: "text", list: "lekiwi-ratio-list", placeholder: "Default", "aria-label": `${JOINTS[joint]} gear ratio override`});
-    const cap = makeNumber({min: "10", max: "100", step: "1", placeholder: "Default", "aria-label": `${JOINTS[joint]} torque cap override`});
-    const pGain = makeNumber({min: "1", max: "254", step: "1", placeholder: "Default", "aria-label": `${JOINTS[joint]} P gain override`});
+    const ratio = tagSpec(el("input", {type: "text", list: "lekiwi-ratio-list", placeholder: "Default", "aria-label": `${JOINTS[joint]} gear ratio override`}), "gear-ratio", {optional: true});
+    const cap = makeNumber({min: "10", max: "100", step: "any", placeholder: "Default", "aria-label": `${JOINTS[joint]} torque cap override`}, "percent-int", {min: 10, max: 100, step: "any", optional: true, slider: false});
+    const pGain = makeNumber({min: "1", max: "254", step: "1", placeholder: "Default", "aria-label": `${JOINTS[joint]} P gain override`}, "gain", {min: 1, max: 254, step: "1", optional: true});
     overrideInputs.set(joint, {ratio, cap, pGain});
     overrideBody.append(el("tr", {}, el("th", {scope: "row"}, JOINTS[joint]), el("td", {}, ratio), el("td", {}, cap), el("td", {}, pGain)));
   }
@@ -118,20 +142,20 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   for (const [key, preset] of Object.entries(LEKIWI_CHASSIS_PRESETS)) {
     chassisPresetSelect.add(new Option(preset.label, key));
   }
-  const chRatioInput = el("input", {id: "lekiwi-chassis-ratio", type: "text", list: "lekiwi-ratio-list", "aria-label": "Chassis gear ratio"});
-  const chNominalV = makeNumber({id: "lekiwi-chassis-nominal-v", step: "0.1", min: "5", max: "16"});
-  const chIdleMinV = makeNumber({id: "lekiwi-chassis-idle-min-v", step: "0.1", min: "4.6", max: "15.5"});
-  const chLoadMinV = makeNumber({id: "lekiwi-chassis-load-min-v", step: "0.1", min: "4.5", max: "15"});
-  const chMaxV = makeNumber({id: "lekiwi-chassis-max-v", step: "0.1", min: "5.5", max: "16"});
-  const chWheelRadiusMm = makeNumber({id: "lekiwi-wheel-radius", step: "1", min: "15", max: "150"});
-  const chBaseRadiusMm = makeNumber({id: "lekiwi-base-radius", step: "1", min: "60", max: "400"});
-  const chMaxWheelRaw = makeNumber({id: "lekiwi-max-wheel-raw", step: "50", min: "200", max: "7000"});
-  const chMaxLinear = makeNumber({id: "lekiwi-max-linear", step: "0.05", min: "0.05", max: "1.0"});
-  const chMaxAngular = makeNumber({id: "lekiwi-max-angular", step: "5", min: "10", max: "240"});
+  const chRatioInput = tagSpec(el("input", {id: "lekiwi-chassis-ratio", type: "text", list: "lekiwi-ratio-list", "aria-label": "Chassis gear ratio"}), "gear-ratio");
+  const chNominalV = makeNumber({id: "lekiwi-chassis-nominal-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const chIdleMinV = makeNumber({id: "lekiwi-chassis-idle-min-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const chLoadMinV = makeNumber({id: "lekiwi-chassis-load-min-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const chMaxV = makeNumber({id: "lekiwi-chassis-max-v", step: "0.1", min: "4.5", max: "16"}, "voltage", {min: 4.5, max: 16, step: "0.1"});
+  const chWheelRadiusMm = makeNumber({id: "lekiwi-wheel-radius", step: "any", min: "15", max: "150"}, "distance-mm", {min: 15, max: 150, step: "any", stepDelta: 5});
+  const chBaseRadiusMm = makeNumber({id: "lekiwi-base-radius", step: "any", min: "60", max: "400"}, "distance-mm", {min: 60, max: 400, step: "any", stepDelta: 5});
+  const chMaxWheelRaw = makeNumber({id: "lekiwi-max-wheel-raw", step: "1", min: "200", max: "7000"}, "velocity-raw", {min: 200, max: 7000, step: "1", stepDelta: 100});
+  const chMaxLinear = makeNumber({id: "lekiwi-max-linear", step: "any", min: "0.05", max: "1.0"}, "speed-linear", {min: 0.05, max: 1.0, step: "any", stepDelta: 0.05});
+  const chMaxAngular = makeNumber({id: "lekiwi-max-angular", step: "any", min: "10", max: "240"}, "speed-angular", {min: 10, max: 240, step: "any", stepDelta: 5});
   const wheelIdInputs = {};
   const wheelDirSelects = {};
   for (const w of LEKIWI_WHEEL_ORDER) {
-    wheelIdInputs[w] = makeNumber({id: `lekiwi-wheel-id-${w}`, step: "1", min: "1", max: "253", "aria-label": `${w} wheel servo ID`});
+    wheelIdInputs[w] = makeNumber({id: `lekiwi-wheel-id-${w}`, step: "1", min: "1", max: "253", "aria-label": `${w} wheel servo ID`}, "servo-id", {min: 1, max: 253, step: "1"});
     const dir = el("select", {id: `lekiwi-wheel-dir-${w}`, "aria-label": `${w} wheel direction`});
     dir.add(new Option("+1 normal", "1"));
     dir.add(new Option("-1 reverse", "-1"));
@@ -171,8 +195,8 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   const controllerSelect = el("select", {id: "lekiwi-controller", "aria-label": "Base teleop input"});
   controllerSelect.add(new Option("Web Gamepad (PS2-to-USB) + Keyboard", "gamepad_and_keyboard"));
   controllerSelect.add(new Option("Keyboard only (WASD / QE)", "keyboard_only"));
-  const watchdogInput = makeNumber({id: "lekiwi-watchdog", step: "50", min: "150", max: "1500"});
-  const deadzoneInput = makeNumber({id: "lekiwi-deadzone", step: "0.01", min: "0.02", max: "0.40"});
+  const watchdogInput = makeNumber({id: "lekiwi-watchdog", step: "1", min: "150", max: "1500"}, "duration-ms", {min: 150, max: 1500, step: "1", stepDelta: 50});
+  const deadzoneInput = makeNumber({id: "lekiwi-deadzone", step: "any", min: "0.02", max: "0.40"}, "ratio-01", {min: 0.02, max: 0.40, step: "any", stepDelta: 0.01});
   const validationBox = el("div", {id: "lekiwi-validation", className: "lekiwi-validation", role: "status", "aria-live": "polite"});
   const wiringList = el("div", {id: "lekiwi-wiring", className: "lekiwi-wiring"});
   const saveBuildBtn = el("button", {type: "button", id: "lekiwi-save-build", className: "primary"}, "Save build");
@@ -218,6 +242,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
 
   const viewerCanvas = el("canvas", {id: "lekiwi-viewer", width: "760", height: "460", tabindex: "0", "aria-label": "LeKiwi 3D omni chassis preview. Drag or use arrow keys to orbit."});
   const viewerResetBtn = el("button", {type: "button", id: "lekiwi-viewer-reset", className: "icon-action preview-reset", "aria-label": "Reset LeKiwi camera"}, "↺");
+  const simSourceBadge = el("span", {id: "lekiwi-sim-source", className: "stage-status lekiwi-sim-source", "data-source": "sim"}, "Sim: Offline 3D estimate");
   const gamepadStatus = el("p", {id: "lekiwi-gamepad-status", className: "status"}, "No gamepad detected · press a button on your PS2-to-USB adapter or use WASD/QE.");
   const readout = el("pre", {id: "lekiwi-readout", className: "lekiwi-readout"}, "x 0.00 m/s · y 0.00 m/s · turn 0 deg/s\nLeft 0 · Back 0 · Right 0 ticks/s");
 
@@ -359,22 +384,27 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     const extra = extraScanIds(source);
     return extra.length ? `1–20, ${extra.join(", ")}` : "1–20";
   }
+  const driveSide = el("div", {className: "lekiwi-drive-side"},
+    simSourceBadge,
+    gamepadStatus,
+    drivePad,
+    readout,
+    driveNote,
+  );
+  const armTeleopHost = el("div", {id: "lekiwi-arm-teleop-host", className: "arm-teleop-panel"});
+  const driveHeading = el("h3", {id: "lekiwi-drive-heading"}, "3D omni simulator & base drive");
   const driveCard = el("section", {className: "panel lekiwi-drive-card", "aria-labelledby": "lekiwi-drive-heading"},
     el("div", {className: "rail"},
-      el("h3", {id: "lekiwi-drive-heading"}, "3D omni simulator & base drive"),
+      driveHeading,
       el("div", {className: "actions"}, targetSimBtn, targetUsbBtn, speedSelect, keyboardToggle, resetPoseBtn, stopAllBtn),
     ),
     usbControls,
     motorSetupDetails,
     el("div", {className: "lekiwi-drive-layout"},
       el("div", {className: "preview-stage"}, viewerCanvas, viewerResetBtn),
-      el("div", {className: "lekiwi-drive-side"},
-        gamepadStatus,
-        drivePad,
-        readout,
-        driveNote,
-      ),
+      driveSide,
     ),
+    armTeleopHost,
     wheelBench,
   );
 
@@ -391,6 +421,30 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     el("div", {className: "lekiwi-grid"}, armCard, chassisCard, connCard),
     driveCard,
   );
+  if (typeof enhanceStudioInputFields === "function") enhanceStudioInputFields(root);
+  if (typeof createStudioArmTeleopUI === "function") {
+    armTeleop = createStudioArmTeleopUI({
+      container: armTeleopHost,
+      idPrefix: "lekiwi-arm-teleop",
+      api,
+      confirmAction,
+      showStudioError,
+      getArmLabel: () => "A",
+      getArmSnapshot: () => getArmSnapshot?.() ?? null,
+      isHardwareBlocked: () => Boolean(driveActive || driveInFlight || pollInFlight || baseStatus?.driving || isArmMoving?.()),
+      onArmPoseChanged: () => drawSim(),
+      onArmSnapshot: arms => onArmSnapshot?.(arms),
+      onArmJogged: label => onArmJogged?.(label),
+      onRefreshArm: () => onRefreshArm?.(),
+      onStopAll: async () => {
+        clearAllMotionInputs();
+        await onStopAll?.();
+        await sendStop("arm_teleop_stop");
+      },
+      isVisible: () => visible && testScope !== "chassis",
+      defaultKeyboardEnabled: true,
+    });
+  }
 
   function populateForm() {
     buildNameInput.value = build.name;
@@ -430,6 +484,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     controllerSelect.value = build.connection.controller;
     watchdogInput.value = String(build.connection.watchdog_ms);
     deadzoneInput.value = String(build.connection.deadzone);
+    if (typeof syncTypedInputWidgets === "function") syncTypedInputWidgets(root);
   }
 
   function readForm() {
@@ -527,9 +582,43 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     onBuildChanged?.(build, validation);
   }
 
+  function updateSimSourceBadge() {
+    if (driveTarget === "usb" && baseStatus?.connected) {
+      simSourceBadge.textContent = lastLiveFeedback?.stale
+        ? "Sim: USB feedback stale"
+        : "Sim: Live USB motor feedback";
+      simSourceBadge.setAttribute("data-source", lastLiveFeedback?.stale ? "waiting" : "usb");
+    } else if (driveTarget === "usb") {
+      simSourceBadge.textContent = "Sim: Waiting for base USB";
+      simSourceBadge.setAttribute("data-source", "waiting");
+    } else {
+      simSourceBadge.textContent = "Sim: Offline 3D estimate";
+      simSourceBadge.setAttribute("data-source", "sim");
+    }
+  }
+  function resetFeedbackTracker({keepAnchor = false} = {}) {
+    if (keepAnchor && baseStatus?.connected && baseStatus?.wheels) {
+      const wheels = baseStatus.wheels;
+      fbTracker.prevPos = {
+        left: Number.isInteger(wheels.left?.position_raw) ? wheels.left.position_raw : null,
+        back: Number.isInteger(wheels.back?.position_raw) ? wheels.back.position_raw : null,
+        right: Number.isInteger(wheels.right?.position_raw) ? wheels.right.position_raw : null,
+      };
+      fbTracker.integratedTicks = {left: 0, back: 0, right: 0};
+      fbTracker.bodyVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
+      fbTracker.wheelVelRaw = {left: 0, back: 0, right: 0};
+      fbTracker.wheelRadps = [0, 0, 0];
+      lastLiveFeedback = {live: false, stale: false, bodyVel: {x_mps: 0, y_mps: 0, theta_degps: 0}, wheelVelRaw: {left: 0, back: 0, right: 0}};
+      return;
+    }
+    Object.assign(fbTracker, createLeKiwiFeedbackTracker());
+    lastLiveFeedback = {live: false, stale: false, bodyVel: {x_mps: 0, y_mps: 0, theta_degps: 0}, wheelVelRaw: {left: 0, back: 0, right: 0}};
+  }
   function renderUsbState() {
     const connected = Boolean(baseStatus?.connected);
-    usbControls.hidden = driveTarget !== "usb" && testScope !== "chassis";
+    const armOnly = testScope === "arm";
+    usbControls.hidden = armOnly || (driveTarget !== "usb" && testScope !== "chassis");
+    updateSimSourceBadge();
     usbConnectBtn.hidden = connected;
     usbModeBtn.hidden = !connected || !baseStatus.needs_velocity_mode;
     usbReleaseBtn.hidden = !connected;
@@ -594,6 +683,12 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
         wheelStatusEls[w].textContent = `${modeText} · ${vText} · ${tText} · ${velText}${faultText}`;
       }
     }
+    const disabledKey = `${Boolean(usbBusy)}:${Boolean(connected)}`;
+    if (disabledKey !== lastTypedDisabledKey) {
+      lastTypedDisabledKey = disabledKey;
+      if (typeof syncTypedInputWidgets === "function") syncTypedInputWidgets(root);
+    }
+    armTeleop?.sync?.();
   }
 
   function refreshFromForm() {
@@ -645,6 +740,8 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
 
   for (const input of root.querySelectorAll("input, select")) {
     if ([armPresetSelect, chassisPresetSelect, importBuildFile, speedSelect].includes(input)) continue;
+    if (input.getAttribute?.("data-studio-slider-for")) continue;
+    if (input.closest?.(".arm-teleop")) continue;
     input.addEventListener("input", refreshFromForm);
     input.addEventListener("change", refreshFromForm);
   }
@@ -658,6 +755,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   resetPoseBtn.onclick = () => {
     simState = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
     simVel = {x_mps: 0, y_mps: 0, theta_degps: 0};
+    resetFeedbackTracker({keepAnchor: true});
     drawSim();
   };
   function surfaceBaseAlert(base) {
@@ -704,14 +802,65 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     });
     return stopInFlightPromise;
   }
+  const hasOpenDialog = () => Boolean(typeof document !== "undefined" && document.querySelector?.("dialog[open]"));
+  function emergencyStopAll(reason, disarmMsg = "Arm keyboard stopped.", {onlyIfActive = false} = {}) {
+    const wasArmActive = Boolean(armTeleop?.isHardwareArmed?.() || armTeleop?.isHardwareBusy?.());
+    const wasBaseConnected = Boolean(baseStatus?.connected);
+    const wasBaseDriving = Boolean(driveActive || driveInFlight || baseStatus?.driving);
+    const wasLocalMotion = Boolean(keys.size || wheelJog || padState.x || padState.y || padState.theta);
+    clearAllMotionInputs();
+    armTeleop?.clearInputs?.();
+    armTeleop?.disarmHardware?.(disarmMsg);
+    if (!onlyIfActive || wasArmActive || wasBaseDriving) {
+      onStopAll?.();
+    }
+    if (!onlyIfActive || wasBaseConnected || wasBaseDriving) {
+      return sendStop(reason);
+    }
+    return wasLocalMotion ? Promise.resolve() : Promise.resolve();
+  }
+  function validateBuildFormInputs() {
+    const formInputs = root.querySelectorAll?.("input") ?? [];
+    for (const inp of formInputs) {
+      if (inp.getAttribute?.("data-studio-slider-for") || inp.closest?.(".arm-teleop")) continue;
+      if (!inp.getAttribute?.("data-input-type")) continue;
+      if (inp.validity?.badInput) {
+        const msg = "Fix invalid numeric entries before saving the LeKiwi build.";
+        statusLine.textContent = msg;
+        showStudioError?.(msg);
+        return false;
+      }
+      const optional = inp.getAttribute?.("data-optional") === "true";
+      if (!optional && !String(inp.value ?? "").trim()) {
+        const label = inp.getAttribute?.("aria-label") || inp.id || "field";
+        const msg = `Enter a value for ${label} before saving the LeKiwi build.`;
+        statusLine.textContent = msg;
+        showStudioError?.(msg);
+        return false;
+      }
+      if (typeof validateTypedInput === "function") {
+        const res = validateTypedInput(inp);
+        if (!res.valid) {
+          const msg = res.message || "Fix invalid build fields before saving.";
+          statusLine.textContent = msg;
+          showStudioError?.(msg);
+          return false;
+        }
+      }
+    }
+    return true;
+  }
   stopAllBtn.onclick = async () => {
     clearAllMotionInputs();
+    armTeleop?.clearInputs?.();
+    armTeleop?.disarmHardware?.("Arm keyboard stopped.");
     await onStopAll?.();
     await sendStop("ui_stop");
   };
   targetSimBtn.onclick = () => {
     clearAllMotionInputs();
     driveTarget = "sim";
+    resetFeedbackTracker();
     targetSimBtn.setAttribute("aria-pressed", "true");
     targetUsbBtn.setAttribute("aria-pressed", "false");
     usbControls.hidden = testScope !== "chassis";
@@ -721,9 +870,10 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   targetUsbBtn.onclick = () => {
     clearAllMotionInputs();
     driveTarget = "usb";
+    resetFeedbackTracker();
     targetSimBtn.setAttribute("aria-pressed", "false");
     targetUsbBtn.setAttribute("aria-pressed", "true");
-    usbControls.hidden = false;
+    usbControls.hidden = testScope === "arm";
     renderUsbState();
   };
   function setScope(nextScope) {
@@ -734,14 +884,31 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     }
     if (nextScope !== testScope) {
       clearAllMotionInputs();
+      resetFeedbackTracker();
+      if (nextScope === "chassis") {
+        armTeleop?.clearInputs?.();
+        armTeleop?.disarmHardware?.("Switched to Chassis only · USB arm control disarmed.");
+      }
       sendStop(nextScope === "arm" ? "scope_arm_only" : "scope_change");
     }
     testScope = nextScope;
+    const armOnly = testScope === "arm";
+    const chassisOnly = testScope === "chassis";
     if (root.dataset) root.dataset.scope = testScope;
-    armCard.hidden = testScope === "chassis";
-    chassisCard.hidden = testScope === "arm";
-    driveCard.hidden = testScope === "arm";
-    usbControls.hidden = driveTarget !== "usb" && testScope !== "chassis";
+    armCard.hidden = chassisOnly;
+    chassisCard.hidden = armOnly;
+    driveCard.hidden = false;
+    driveHeading.textContent = armOnly ? "3D arm simulator & keyboard control" : "3D omni simulator & base drive";
+    targetSimBtn.hidden = armOnly;
+    targetUsbBtn.hidden = armOnly;
+    speedSelect.hidden = armOnly;
+    keyboardToggle.hidden = armOnly;
+    resetPoseBtn.hidden = armOnly;
+    motorSetupDetails.hidden = armOnly;
+    driveSide.hidden = armOnly;
+    wheelBench.hidden = armOnly;
+    armTeleopHost.hidden = chassisOnly;
+    usbControls.hidden = armOnly || (driveTarget !== "usb" && !chassisOnly);
     const picker = get("lekiwi-scope-picker");
     for (const btn of picker?.querySelectorAll?.("button[data-lekiwi-scope]") ?? []) {
       btn.setAttribute("aria-pressed", String(btn.dataset?.lekiwiScope === testScope || btn.getAttribute?.("data-lekiwi-scope") === testScope));
@@ -764,6 +931,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   }
 
   saveBuildBtn.onclick = async () => {
+    if (!validateBuildFormInputs()) return;
     build = readForm();
     renderValidation();
     try {
@@ -782,6 +950,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     }
   };
   exportBuildBtn.onclick = () => {
+    if (!validateBuildFormInputs()) return;
     build = readForm();
     renderValidation();
     const slug = (build.name || "lekiwi-build").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "lekiwi-build";
@@ -843,7 +1012,10 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     }
   }
   usbConnectBtn.onclick = () => usbAction(async () => {
+    if (!validateBuildFormInputs()) return;
     clearAllMotionInputs();
+    resetFeedbackTracker();
+    lastShownPollErr = "";
     baseStatusRev++;
     const res = await api("lekiwi-build-save", {build: readForm(), require_valid: true});
     build = res.build;
@@ -878,6 +1050,8 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   });
   usbDisconnectBtn.onclick = () => usbAction(async () => {
     clearAllMotionInputs();
+    resetFeedbackTracker();
+    lastShownPollErr = "";
     baseStatusRev++;
     const res = await api("lekiwi-base-disconnect");
     baseStatus = res.base;
@@ -976,18 +1150,22 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   window.addEventListener("keydown", event => {
     if (!visible) return;
     if (event.code === "Escape") {
-      clearAllMotionInputs();
-      sendStop("escape");
+      if (hasOpenDialog() && !driveActive && !armTeleop?.isHardwareArmed?.() && !armTeleop?.hasActiveInput?.() && !keys.size && !wheelJog) return;
+      emergencyStopAll("escape", "Arm keyboard stopped.", {onlyIfActive: true});
       return;
     }
-    if (testScope === "arm" || !keyboardEnabled || isTypingTarget(event.target)) return;
-    if (["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(event.code)) {
+    if (testScope === "arm" || !keyboardEnabled || isTypingTarget(event.target) || hasOpenDialog()) return;
+    if (event.code === "Space") {
+      const btnLike = ["BUTTON", "SUMMARY", "A"].includes(event.target?.tagName);
+      const activeMotion = driveActive || keys.size > 0 || Boolean(wheelJog) || Boolean(padState.x || padState.y || padState.theta) || Boolean(armTeleop?.isHardwareArmed?.());
+      if (btnLike && !activeMotion) return;
       event.preventDefault();
-      if (event.code === "Space") {
-        clearWheelJog();
-        stopLatched = true;
-        sendStop("space_stop");
-      }
+      stopLatched = true;
+      emergencyStopAll("space_stop", "Arm keyboard stopped.", {onlyIfActive: true});
+      return;
+    }
+    if (["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
+      event.preventDefault();
       keys.add(event.code);
     }
   });
@@ -1002,13 +1180,11 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   window.addEventListener("pointerup", releaseGlobalJog);
   window.addEventListener("pointercancel", releaseGlobalJog);
   window.addEventListener("blur", () => {
-    clearAllMotionInputs();
-    sendStop("window_blur");
+    emergencyStopAll("window_blur", "Window lost focus · USB arm control disarmed.", {onlyIfActive: true});
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      clearAllMotionInputs();
-      sendStop("tab_hidden");
+      emergencyStopAll("tab_hidden", "Tab hidden · USB arm control disarmed.", {onlyIfActive: true});
     }
   });
 
@@ -1023,7 +1199,14 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
 
   function drawSim() {
     if (!viewer) return;
-    viewer.scene([{label: "A", pose: getArmPose?.() ?? {}}]);
+    const armConnected = Boolean(isArmConnected?.());
+    const livePose = armConnected ? (getArmPose?.() ?? {}) : (armTeleop?.getSimPose?.() ?? getArmPose?.() ?? {});
+    const motor = armTeleop?.getActiveHighlight?.() ?? undefined;
+    viewer.scene([{label: "A", pose: livePose, ...(motor ? {motor} : {})}]);
+    if (testScope === "arm") {
+      viewer.base({visible: false});
+      return;
+    }
     viewer.base({
       visible: true,
       showArm: testScope !== "chassis",
@@ -1047,21 +1230,38 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   }
 
   function pollBaseInBackground(now) {
-    if (isArmMoving?.()) return;
-    if (baseStatus?.connected && !usbBusy && !driveInFlight && !pollInFlight && !stopInFlight && now - lastUsbPollMs >= 1000) {
+    if (isArmMoving?.() || armTeleop?.isHardwareArmed?.() || armTeleop?.hasActiveInput?.()) return;
+    const watchdogMs = Number.isFinite(savedBuild.connection?.watchdog_ms) ? savedBuild.connection.watchdog_ms : 500;
+    const pollIntervalMs = driveActive
+      ? Math.max(400, Math.min(1000, watchdogMs - 150))
+      : ((driveTarget === "usb" && testScope !== "arm" && visible) ? 200 : 1000);
+    if (driveActive && (watchdogMs < 350 || now - lastUsbSendMs > 50)) return;
+    if (baseStatus?.connected && !usbBusy && !driveInFlight && !pollInFlight && !stopInFlight && now - lastUsbPollMs >= pollIntervalMs) {
       lastUsbPollMs = now;
       pollInFlight = true;
       const rev = baseStatusRev;
       api("lekiwi-base-poll").then(r => {
         if (rev !== baseStatusRev) return;
+        lastShownPollErr = "";
         if (r?.base) {
           baseStatus = r.base;
           driveActive = Boolean(r.base.driving);
         }
         surfaceBaseAlert(r?.base);
         renderUsbState();
+        if (visible && driveTarget === "usb") drawSim();
         onBaseStatusChanged?.(baseStatus);
-      }).catch(() => {}).finally(() => {
+      }).catch(err => {
+        if (rev !== baseStatusRev) return;
+        driveActive = false;
+        const msg = String(err?.message ?? "Base poll failed");
+        usbStatusLine.textContent = `Base poll error · ${msg}`;
+        if (msg !== lastShownPollErr) {
+          lastShownPollErr = msg;
+          showStudioError?.(`LeKiwi base · ${msg}`);
+        }
+        updateSimSourceBadge();
+      }).finally(() => {
         pollInFlight = false;
       });
     }
@@ -1070,11 +1270,20 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     if (!visible) { rafId = 0; return; }
     const dt = lastFrameMs ? Math.min(0.1, (now - lastFrameMs) / 1000) : 0;
     lastFrameMs = now;
+    if (hasOpenDialog()) {
+      if (driveActive || keys.size || wheelJog || padState.x || padState.y || padState.theta || armTeleop?.isHardwareArmed?.() || armTeleop?.hasActiveInput?.()) {
+        emergencyStopAll("dialog_open", "Dialog opened · USB arm control disarmed.", {onlyIfActive: true});
+      }
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
     if (testScope === "arm") {
+      armTeleop?.tick?.(now, dt);
       pollBaseInBackground(now);
       rafId = requestAnimationFrame(tick);
       return;
     }
+    if (testScope !== "chassis") armTeleop?.tick?.(now, dt);
     const gp = currentGamepad();
     const cmd = mixer.compute({keys: keyboardEnabled ? keys : new Set(), gamepad: gp, speedTier, pad: padState});
     if (gp) {
@@ -1089,7 +1298,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     if (cmd.stopRequested) {
       clearAllMotionInputs();
     }
-    const blocked = cmd.stopRequested || stopLatched || Boolean(isArmMoving?.());
+    const blocked = cmd.stopRequested || stopLatched || Boolean(isArmMoving?.()) || Boolean(armTeleop?.isHardwareBusy?.());
     const activeJog = !blocked && wheelJog ? wheelJog : null;
     const activeVel = blocked || activeJog
       ? {x_mps: 0, y_mps: 0, theta_degps: 0}
@@ -1112,7 +1321,8 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     if (driveTarget === "sim") {
       if (activeJog) {
         const idx = LEKIWI_WHEEL_ORDER.indexOf(activeJog.wheel);
-        const radps = (wheelRaw[activeJog.wheel] / (4096 / 360)) * (Math.PI / 180);
+        const dirSign = activeSpec.chassis.wheel_directions[activeJog.wheel] === -1 ? -1 : 1;
+        const radps = ((wheelRaw[activeJog.wheel] * dirSign) / (4096 / 360)) * (Math.PI / 180);
         simState.wheelAngles[idx] += radps * dt;
       } else {
         const c = Math.cos(simState.yaw), s = Math.sin(simState.yaw);
@@ -1121,40 +1331,57 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
         simState.yaw += activeVel.theta_degps * (Math.PI / 180) * dt;
         const order = ["left", "back", "right"];
         for (let i = 0; i < 3; i++) {
-          const radps = (wheelRaw[order[i]] / (4096 / 360)) * (Math.PI / 180);
+          const dirSign = activeSpec.chassis.wheel_directions[order[i]] === -1 ? -1 : 1;
+          const radps = ((wheelRaw[order[i]] * dirSign) / (4096 / 360)) * (Math.PI / 180);
           simState.wheelAngles[i] += radps * dt;
         }
       }
       drawSim();
-    } else if (baseStatus?.connected && !usbBusy) {
-      const wantMotion = Boolean(activeJog || cmd.active);
-      const canSendDrive = wantMotion && !blocked && !baseStatus.needs_velocity_mode && !baseStatus.voltage_unsafe;
-      if (!canSendDrive && (driveActive || !lastUsbZeroSent)) {
-        sendStop(cmd.stopRequested ? cmd.source : blocked ? "interlock" : "idle");
-      } else if (canSendDrive && !driveInFlight && !pollInFlight && !stopInFlight && now - lastUsbSendMs >= 100) {
-        lastUsbSendMs = now;
-        lastUsbZeroSent = false;
-        driveActive = true;
-        driveInFlight = true;
-        const req = activeJog
-          ? api("lekiwi-base-jog-wheel", {wheel: activeJog.wheel, speed_raw: jogSignedRaw})
-          : api("lekiwi-base-drive", activeVel);
-        req.then(r => {
-          if (r?.stale || !r?.driving) driveActive = false;
-        }).catch(err => {
-          driveActive = false;
-          usbStatusLine.textContent = err.message;
-        }).finally(() => {
-          driveInFlight = false;
-        });
+    } else {
+      const fb = stepLeKiwiFeedbackSim(simState, fbTracker, baseStatus, savedBuild.chassis, dt, now, savedBuild.connection.watchdog_ms);
+      lastLiveFeedback = fb;
+      updateSimSourceBadge();
+      if (baseStatus?.connected && !usbBusy) {
+        const wantMotion = Boolean(activeJog || cmd.active);
+        const canSendDrive = wantMotion && !blocked && !baseStatus.needs_velocity_mode && !baseStatus.voltage_unsafe;
+        if (!canSendDrive && (driveActive || !lastUsbZeroSent)) {
+          sendStop(cmd.stopRequested ? cmd.source : blocked ? "interlock" : "idle");
+        } else if (canSendDrive && !driveInFlight && !pollInFlight && !stopInFlight && now - lastUsbSendMs >= 100) {
+          lastUsbSendMs = now;
+          lastUsbZeroSent = false;
+          driveActive = true;
+          driveInFlight = true;
+          const req = activeJog
+            ? api("lekiwi-base-jog-wheel", {wheel: activeJog.wheel, speed_raw: jogSignedRaw})
+            : api("lekiwi-base-drive", activeVel);
+          req.then(r => {
+            if (r?.stale || !r?.driving) driveActive = false;
+          }).catch(err => {
+            driveActive = false;
+            usbStatusLine.textContent = err.message;
+          }).finally(() => {
+            driveInFlight = false;
+          });
+        }
+        drawSim();
+      } else if (activeJog) {
+        drawSim();
       }
-      if (activeJog) drawSim();
     }
     pollBaseInBackground(now);
 
-    readout.textContent = activeJog
-      ? `Wheel bench test (${activeJog.wheel} ID ${build.chassis.wheel_ids[activeJog.wheel]})\nLeft ${wheelRaw.left} · Back ${wheelRaw.back} · Right ${wheelRaw.right} ticks/s`
-      : `x ${activeVel.x_mps.toFixed(2)} m/s · y ${activeVel.y_mps.toFixed(2)} m/s · turn ${activeVel.theta_degps.toFixed(0)} deg/s (${cmd.source})\nLeft ${wheelRaw.left} · Back ${wheelRaw.back} · Right ${wheelRaw.right} ticks/s`;
+    if (driveTarget === "usb" && baseStatus?.connected) {
+      const fb = lastLiveFeedback;
+      const measuredLine = `Live USB feedback · x ${fb.bodyVel.x_mps.toFixed(2)} m/s · y ${fb.bodyVel.y_mps.toFixed(2)} m/s · turn ${fb.bodyVel.theta_degps.toFixed(0)} deg/s${fb.stale ? " (stale)" : ""}\nMeasured: Left ${fb.wheelVelRaw.left} · Back ${fb.wheelVelRaw.back} · Right ${fb.wheelVelRaw.right} ticks/s`;
+      const cmdLine = (activeJog || cmd.active)
+        ? `\nCmd: Left ${wheelRaw.left} · Back ${wheelRaw.back} · Right ${wheelRaw.right} ticks/s`
+        : "";
+      readout.textContent = measuredLine + cmdLine;
+    } else {
+      readout.textContent = activeJog
+        ? `Wheel bench test (${activeJog.wheel} ID ${build.chassis.wheel_ids[activeJog.wheel]})\nLeft ${wheelRaw.left} · Back ${wheelRaw.back} · Right ${wheelRaw.right} ticks/s`
+        : `x ${activeVel.x_mps.toFixed(2)} m/s · y ${activeVel.y_mps.toFixed(2)} m/s · turn ${activeVel.theta_degps.toFixed(0)} deg/s (${cmd.source})\nLeft ${wheelRaw.left} · Back ${wheelRaw.back} · Right ${wheelRaw.right} ticks/s`;
+    }
     rafId = requestAnimationFrame(tick);
   }
 
@@ -1173,8 +1400,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     } else {
       cancelAnimationFrame(rafId);
       rafId = 0;
-      clearAllMotionInputs();
-      sendStop("panel_hidden");
+      emergencyStopAll("panel_hidden", "LeKiwi workspace hidden · USB arm control disarmed.", {onlyIfActive: true});
     }
   }
 
@@ -1203,7 +1429,18 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     getScope: () => testScope,
     setScope,
     isBaseConnected: () => Boolean(baseStatus?.connected),
-    setBaseStatus(next) { baseStatusRev++; baseStatus = next ?? null; surfaceBaseAlert(baseStatus); renderUsbState(); onBaseStatusChanged?.(baseStatus); },
+    isBaseDriving: () => Boolean(driveActive || driveInFlight || baseStatus?.driving),
+    isArmJogging: () => Boolean(armTeleop?.isHardwareBusy?.()),
+    disarmArmTeleop: reason => { armTeleop?.clearInputs?.(); armTeleop?.disarmHardware?.(reason); },
+    refreshArmPose() { armTeleop?.sync?.(); if (visible) drawSim(); },
+    setBaseStatus(next) {
+      baseStatusRev++;
+      baseStatus = next ?? null;
+      if (!baseStatus?.connected) resetFeedbackTracker();
+      surfaceBaseAlert(baseStatus);
+      renderUsbState();
+      onBaseStatusChanged?.(baseStatus);
+    },
     sync() {
       const shouldShow = activeMode === "lekiwi" && !get("setup").hidden;
       setVisible(shouldShow);

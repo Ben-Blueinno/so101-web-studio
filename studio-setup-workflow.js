@@ -45,7 +45,13 @@ function createStudioSetupWorkflow() {
   function visit(stage, label = selected, focus = true) {
     if (locked() || !arms.has(label) || (label === "B" && activeMode !== "dual")) return;
     const previous = arm();
-    if (label !== selected || previous.session.stage !== stage) previous.card.invalidateReviewed();
+    if (label !== selected || previous.session.stage !== stage) {
+      previous.card.invalidateReviewed();
+      if (typeof programArmTeleop !== "undefined" && programArmTeleop) {
+        programArmTeleop.clearInputs?.();
+        programArmTeleop.disarmHardware?.("Active arm or stage changed · USB arm control disarmed.");
+      }
+    }
     selected = label;
     arm().session.stage = stage;
     sync();
