@@ -1906,6 +1906,29 @@ test("wrapStsEncoderDelta, BrowserBase sample_seq, and stepLeKiwiFeedbackSim han
   assert.equal(rStale.bodyVel.x_mps, 0);
   assert.equal(rStale.wheelVelRaw.left, 0);
 
+  // 4b. Audit Finding #7: stalled wheel (dTicks = 0) rolls back phantom integratedTicks instead of keeping drift
+  const simStall = {x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]};
+  const tStall = ctx.createLeKiwiFeedbackTracker();
+  ctx.stepLeKiwiFeedbackSim(simStall, tStall, {
+    connected: true, sample_seq: 1, last_sample_at: 1000,
+    wheels: {left: {position_raw: 100, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 100, velocity_raw: 1000}},
+  }, chassis, 0.1, 1000, 500); // dead-reckons +100 ticks
+  assert.ok(simStall.wheelAngles[2] > 0);
+  ctx.stepLeKiwiFeedbackSim(simStall, tStall, {
+    connected: true, sample_seq: 2, last_sample_at: 1200,
+    wheels: {left: {position_raw: 100, velocity_raw: 0}, back: {position_raw: 100, velocity_raw: 0}, right: {position_raw: 100, velocity_raw: 0}},
+  }, chassis, 0.0, 1200, 500); // encoder stayed at 100 -> rolls back to 0!
+  assert.ok(Math.abs(simStall.wheelAngles[2]) < 1e-6, `expected rollback to 0, got ${simStall.wheelAngles[2]}`);
+
+  // 4c. Audit Finding #9: stale baseStatus.last_sample_at is immediately flagged stale even on a fresh tracker
+  const tOld = ctx.createLeKiwiFeedbackTracker();
+  const rOld = ctx.stepLeKiwiFeedbackSim({x: 0, y: 0, yaw: 0, wheelAngles: [0, 0, 0]}, tOld, {
+    connected: true, sample_seq: 9, last_sample_at: 100,
+    wheels: {left: {position_raw: 0, velocity_raw: 500}, back: {position_raw: 0, velocity_raw: 0}, right: {position_raw: 0, velocity_raw: -500}},
+  }, chassis, 0.1, 5000, 500);
+  assert.equal(rOld.stale, true);
+  assert.equal(rOld.wheelVelRaw.left, 0);
+
   // 5. Disconnected resets tracker
   const rOff = ctx.stepLeKiwiFeedbackSim(simState, tracker, {connected: false}, chassis, 0.1, 5100, 500);
   assert.equal(rOff.live, false);

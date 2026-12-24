@@ -191,6 +191,9 @@ const setupViews = {hardware:"connect", calibration:"calibrate", settings:"prepa
 function selectView(view) {
   const stage = setupViews[view];
   if (setupWorkflow?.locked() && !(view === "deployment" && !get("setup").hidden)) return;
+  programArmTeleop?.clearInputs?.();
+  programArmTeleop?.disarmHardware?.("View changed · USB arm control disarmed.");
+  lekiwiUI?.disarmArmTeleop?.("View changed · USB arm control disarmed.");
   closeStudioDropdown();
   const target = stage ? "setup" : view;
   for (const tab of tabs) {
@@ -1611,6 +1614,9 @@ async function chooseMode(id) {
     if (!proceed) return;
   }
   activeMode = id;
+  programArmTeleop?.clearInputs?.();
+  programArmTeleop?.disarmHardware?.("Mode changed · USB arm control disarmed.");
+  lekiwiUI?.disarmArmTeleop?.("Mode changed · USB arm control disarmed.");
   selectStudioValue(modeSelector, id);
   const dual = id === "dual";
   openCode(dual ? dualStarter : hostedPython.example, dual ? "two-followers" : "one-follower");
@@ -1696,12 +1702,18 @@ async function boot() {
           updateControls();
         }
       },
-      onStopAll: () => api("stop", {reason: "lekiwi_stop"}).catch(() => {}),
-      isArmMoving: () => Boolean(moving || setupMotion || returningToRest || calibrating || actionPending || currentStep || armSnapshots.A?.moving || programArmTeleop?.isHardwareBusy?.() || lekiwiUI?.isArmJogging?.()),
+      onStopAll: () => handleStopMotion(),
+      isArmMoving: () => Boolean(moving || setupMotion || returningToRest || calibrating || actionPending || currentStep || programArmTeleop?.isHardwareBusy?.() || lekiwiUI?.isArmJogging?.()),
       isArmConnected: () => Boolean(armSnapshots.A),
       getArmPose: () => armSnapshots.A?.model_pose ?? {},
       getArmSnapshot: () => armSnapshots.A ?? null,
       onArmSnapshot: arms => { if (arms) acceptArms(arms); },
+      onArmJogged: label => {
+        resetPreview(false);
+        armCards.get(label)?.invalidateReviewed?.();
+        armCards.get(label)?.invalidateOpenPose?.();
+      },
+      onRefreshArm: () => api("telemetry").then(t => { if (t?.arms) acceptArms(t.arms); surfaceWatchAlerts(t?.alerts, t?.arms); }).catch(() => {}),
     });
   }
   const programArmHost = get("arm-teleop-panel");
@@ -1723,6 +1735,12 @@ async function boot() {
         }
       },
       onArmSnapshot: arms => { if (arms) acceptArms(arms); },
+      onArmJogged: label => {
+        resetPreview(false);
+        armCards.get(label)?.invalidateReviewed?.();
+        armCards.get(label)?.invalidateOpenPose?.();
+      },
+      onRefreshArm: () => api("telemetry").then(t => { if (t?.arms) acceptArms(t.arms); surfaceWatchAlerts(t?.alerts, t?.arms); }).catch(() => {}),
       onStopAll: () => handleStopMotion(),
       isVisible: () => activeMode !== "lekiwi" && !get("setup").hidden && !get("setup-program").hidden && !get("viewer-panel").hidden,
       defaultKeyboardEnabled: false,

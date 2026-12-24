@@ -1747,6 +1747,9 @@ const hostedArm = (() => {
         if (!Number.isFinite(deltaUnits) || deltaUnits === 0 || Math.abs(deltaUnits) > 3.0 + 1e-9) {
           throw new Error("Keyboard arm step must be a non-zero number within ±3° / ±3%.");
         }
+        if (motionRequest?.stopRequested || data.intent_stop_revision !== stopRevision) {
+          throw new Error("Keyboard arm movement stopped.");
+        }
         const actual = await readArmConfig(arm.bus);
         arm.bench.checkCalibration(actual.calibration);
         if (SERIAL_JOINTS.some(j => actual.motors[j].active_cap === 0 || actual.motors[j].power_on_cap === 0)) {
@@ -1761,7 +1764,11 @@ const hostedArm = (() => {
         const sign = arm.directions[joint] === -1 ? -1 : 1;
         const scale = arm.scale(joint);
         const signedUnits = deltaUnits * sign;
-        const maxRawStep = Math.max(1, Math.floor((3.0 + 1e-9) / scale));
+        const maxRawStep = Math.floor((3.0 + 1e-9) / scale);
+        if (maxRawStep < 1) {
+          return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "STEP_TOO_COARSE",
+            reason: `${JOINTS[joint]} calibration is too coarse for bounded ≤3 unit keyboard steps.`});
+        }
         const rawMag = Math.max(1, Math.min(Math.round(Math.abs(signedUnits) / scale), maxRawStep));
         const rawStep = Math.sign(signedUnits) * rawMag;
         const {range_min, range_max} = arm.calibration[joint];
@@ -1771,19 +1778,19 @@ const hostedArm = (() => {
         let rawTarget;
         if (rawStep > 0) {
           if (arm.current[joint] >= safeMax) {
-            return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true,
+            return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "SAFE_LIMIT_CLAMPED",
               reason: `${JOINTS[joint]} reached its safe calibrated upper limit.`});
           }
           rawTarget = Math.min(safeMax, arm.current[joint] + rawStep);
         } else {
           if (arm.current[joint] <= safeMin) {
-            return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true,
+            return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "SAFE_LIMIT_CLAMPED",
               reason: `${JOINTS[joint]} reached its safe calibrated lower limit.`});
           }
           rawTarget = Math.max(safeMin, arm.current[joint] + rawStep);
         }
         if (rawTarget === arm.current[joint]) {
-          return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true,
+          return detached({arm: arm.snapshot(), arms: snapshots(), clamped: true, boundary_code: "SAFE_LIMIT_CLAMPED",
             reason: `${JOINTS[joint]} reached its safe calibrated limit.`});
         }
         const clamped = rawTarget !== arm.current[joint] + rawStep;
@@ -1801,10 +1808,19 @@ const hostedArm = (() => {
         arm.stopped = false;
         const identity = arm.bench.configIdentity(actual);
         const droopBands = typeof DROOP_BAND_DEG !== "undefined" ? DROOP_BAND_DEG : undefined;
-        const reading = await arm.moveTo(joint, rawTarget, expected, {
-          continuous: true, jog: true, hold_ms: 0, tolerance: 0.5,
-          bench_config: identity, droop_bands: droopBands,
-        });
+        let reading;
+        try {
+          reading = await arm.moveTo(joint, rawTarget, expected, {
+            continuous: true, jog: true, hold_ms: 0, tolerance: 0.5,
+            bench_config: identity, droop_bands: droopBands,
+          });
+        } catch (err) {
+          if (err && err.code !== "JOINT_OUT_OF_RANGE" && !err.range_fault &&
+              /^(?:Unproved bench step|[a-z_]+: movement corridor outside raw calibration)/.test(String(err.message ?? ""))) {
+            err.soft_boundary = true;
+          }
+          throw err;
+        }
         arm.initial = {...arm.current};
         return detached({arm: arm.snapshot(), arms: snapshots(), reading, clamped});
       }

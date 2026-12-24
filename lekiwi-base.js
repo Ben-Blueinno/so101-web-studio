@@ -183,15 +183,18 @@ function stepLeKiwiFeedbackSim(simState, tracker, baseStatus, chassis, dt, now, 
 
     if (tracker.prevPos !== null) {
       const dTicks = {};
+      let hasValidDelta = false;
       let hasMoved = false;
+      let hasIntegrated = false;
       for (const w of order) {
-        const d = (tracker.prevPos[w] !== null && posRaw[w] !== null)
-          ? wrapStsEncoderDelta(posRaw[w], tracker.prevPos[w])
-          : 0;
+        const pairValid = tracker.prevPos[w] !== null && posRaw[w] !== null;
+        const d = pairValid ? wrapStsEncoderDelta(posRaw[w], tracker.prevPos[w]) : 0;
         dTicks[w] = d;
+        if (pairValid) hasValidDelta = true;
         if (d !== 0) hasMoved = true;
+        if (pairValid && Math.abs(tracker.integratedTicks[w] ?? 0) > 1e-9) hasIntegrated = true;
       }
-      if (hasMoved) {
+      if (hasValidDelta && (hasMoved || hasIntegrated)) {
         const residual = {};
         for (let i = 0; i < 3; i++) {
           const w = order[i];
@@ -213,7 +216,9 @@ function stepLeKiwiFeedbackSim(simState, tracker, baseStatus, chassis, dt, now, 
     tracker.wheelVelRaw = velRaw;
     tracker.wheelRadps = wheelRadps;
     tracker.lastSeqKey = seqKey;
-    tracker.lastReceivedAt = Number.isFinite(now) ? now : 0;
+    tracker.lastReceivedAt = (Number.isFinite(baseStatus.last_sample_at) && baseStatus.last_sample_at > 0)
+      ? baseStatus.last_sample_at
+      : (Number.isFinite(now) ? now : 0);
   }
 
   const freshMs = Math.max(1200, (Number.isFinite(watchdogMs) ? watchdogMs : 500) * 2.5);

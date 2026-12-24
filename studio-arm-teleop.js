@@ -138,6 +138,8 @@ function createStudioArmTeleopUI({
   isHardwareBlocked = () => false,
   onArmPoseChanged,
   onArmSnapshot,
+  onArmJogged,
+  onRefreshArm,
   onStopAll,
   isVisible = () => true,
   defaultKeyboardEnabled = true,
@@ -146,7 +148,8 @@ function createStudioArmTeleopUI({
 
   let simPose = defaultArmSimPose();
   let target = "sim"; // "sim" | "usb"
-  let hwConfirmed = false;
+  let hwConfirmedLabel = null;
+  let wasVisible = Boolean(isVisible());
   let speedTier = "medium";
   let keyboardEnabled = Boolean(defaultKeyboardEnabled);
   let padJoint = null; // {joint, dir} | null
@@ -283,9 +286,13 @@ function createStudioArmTeleopUI({
     }
   }
 
+  function isArmedForCurrent() {
+    return target === "usb" && hwConfirmedLabel !== null && hwConfirmedLabel === getArmLabel();
+  }
+
   function disarmHardware(reason = "") {
-    const wasArmed = target === "usb" || hwConfirmed;
-    hwConfirmed = false;
+    const wasArmed = target === "usb" || hwConfirmedLabel !== null;
+    hwConfirmedLabel = null;
     target = "sim";
     blockedMove = null;
     targetSimBtn.setAttribute("aria-pressed", "true");
@@ -298,7 +305,7 @@ function createStudioArmTeleopUI({
     if (!snap) return {ok: false, reason: "Connect Arm " + getArmLabel() + " by USB first."};
     if (!snap.holding || snap.hold_unverified) return {ok: false, reason: "Verify holding torque in Prepare before enabling USB keyboard arm control."};
     if (snap.bench?.model_match !== "confirmed") return {ok: false, reason: "Confirm the model match in Reach open pose before enabling USB keyboard arm control."};
-    if (snap.armed_watches?.length) return {ok: false, reason: "Active droop watches are armed. Press Stop before keyboard arm control."};
+    if (snap.watch_alert?.message) return {ok: false, reason: "Clear the watch alert and press Stop before enabling USB keyboard arm control."};
     if (isHardwareBlocked?.()) return {ok: false, reason: "Stop active arm or base motion before enabling USB keyboard arm control."};
     return {ok: true, reason: ""};
   }
@@ -330,23 +337,48 @@ function createStudioArmTeleopUI({
   }
 
   function sync() {
+    const vis = Boolean(isVisible());
+    if (wasVisible && !vis) {
+      wasVisible = false;
+      const hadActive = hwConfirmedLabel !== null || keys.size > 0 || Boolean(padJoint) || jogInFlight;
+      if (hadActive) {
+        clearInputs();
+        if (hwConfirmedLabel !== null) {
+          hwConfirmedLabel = null;
+          target = "sim";
+          setStatus("Arm view changed · USB arm control disarmed.");
+          onStopAll?.();
+        }
+      }
+    } else {
+      wasVisible = vis;
+    }
+    const curLabel = getArmLabel();
+    if (hwConfirmedLabel !== null && curLabel !== hwConfirmedLabel) {
+      clearInputs();
+      hwConfirmedLabel = null;
+      target = "sim";
+      setStatus(`Switched to Arm ${curLabel} · USB arm control disarmed.`);
+      onStopAll?.();
+    }
     const snap = getArmSnapshot?.();
     const elig = hardwareEligible(snap);
-    if (target === "usb" && hwConfirmed && !elig.ok && !jogInFlight) {
-      hwConfirmed = false;
+    if (target === "usb" && hwConfirmedLabel !== null && !elig.ok && !jogInFlight) {
+      hwConfirmedLabel = null;
       target = "sim";
       clearInputs();
       setStatus(elig.reason);
     }
+    const armed = isArmedForCurrent();
     targetSimBtn.setAttribute("aria-pressed", String(target === "sim"));
-    targetUsbBtn.setAttribute("aria-pressed", String(target === "usb" && hwConfirmed));
+    targetUsbBtn.setAttribute("aria-pressed", String(armed));
     resetBtn.disabled = target === "usb" || Boolean(snap);
     const tier = ARM_TELEOP_SPEED_TIERS[speedTier] ?? ARM_TELEOP_SPEED_TIERS.medium;
-    const usbDisabled = !elig.ok && target !== "usb";
-    targetUsbBtn.disabled = Boolean(usbDisabled && !hwConfirmed);
-    if (target === "usb" && hwConfirmed) {
+    const usbDisabled = !elig.ok && !armed;
+    targetUsbBtn.disabled = Boolean(usbDisabled);
+    if (armed) {
       if (!blockedMove && !jogInFlight) {
-        setStatus(`Hardware arm USB armed (Arm ${getArmLabel()}) · bounded ≤${tier.hwStep.toFixed(1)}°/${tier.hwStep.toFixed(1)}% steps · tabletop guard active.`);
+        setStatus(`Hardware arm USB armed (Arm ${curLabel}) · bounded ≤${tier.hwStep.toFixed(1)}°/${tier.hwStep.toFixed(1)}% steps · tabletop guard active.`);
       }
     } else if (!lastStatusMsg || lastStatusMsg.startsWith("Offline 3D arm") || lastStatusMsg.startsWith("Hardware arm USB armed")) {
       setStatus(keyboardEnabled
@@ -409,6 +441,11 @@ function createStudioArmTeleopUI({
       sync();
       return;
     }
+    if (!isVisible() || document.hidden || hasOpenDialog() || getArmLabel() !== label) {
+      setStatus("View or arm changed during confirmation · USB arm control not enabled.");
+      sync();
+      return;
+    }
     const after = hardwareEligible();
     if (!after.ok) {
       setStatus(after.reason);
@@ -416,18 +453,34 @@ function createStudioArmTeleopUI({
       sync();
       return;
     }
-    hwConfirmed = true;
+    hwConfirmedLabel = label;
     target = "usb";
     stopLatched = false;
     blockedMove = null;
     sync();
   };
 
+  const isButtonLikeTarget = node => {
+    const tag = node?.tagName;
+    return tag === "BUTTON" || tag === "SUMMARY" || tag === "A";
+  };
   const onKeyDown = event => {
     if (!isVisible()) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const armed = isArmedForCurrent();
+    if (event.code === "Escape") {
+      if (armed || keys.size || padJoint || jogInFlight) {
+        if (!hasOpenDialog()) event.preventDefault?.();
+        clearInputs();
+        disarmHardware("Arm keyboard stopped.");
+        onStopAll?.();
+      }
+      return;
+    }
     if (isTypingTarget(event.target) || hasOpenDialog()) return;
-    if (event.code === "Escape" || event.code === "Space") {
+    if (event.code === "Space") {
+      const shouldStop = armed || jogInFlight || (!isButtonLikeTarget(event.target) && (keys.size > 0 || Boolean(padJoint)));
+      if (!shouldStop) return;
       event.preventDefault?.();
       clearInputs();
       disarmHardware("Arm keyboard stopped.");
@@ -456,18 +509,18 @@ function createStudioArmTeleopUI({
     }
   };
   const onBlur = () => {
-    if (!keys.size && !padJoint && !hwConfirmed) return;
+    if (!keys.size && !padJoint && hwConfirmedLabel === null) return;
     clearInputs();
-    if (hwConfirmed) {
+    if (hwConfirmedLabel !== null) {
       disarmHardware("Window lost focus · USB arm control disarmed.");
       onStopAll?.();
     }
   };
   const onVisibility = () => {
     if (!document.hidden) return;
-    if (!keys.size && !padJoint && !hwConfirmed) return;
+    if (!keys.size && !padJoint && hwConfirmedLabel === null) return;
     clearInputs();
-    if (hwConfirmed) {
+    if (hwConfirmedLabel !== null) {
       disarmHardware("Tab hidden · USB arm control disarmed.");
       onStopAll?.();
     }
@@ -483,7 +536,38 @@ function createStudioArmTeleopUI({
   document.addEventListener?.("visibilitychange", onVisibility);
 
   function tick(_now, dt) {
-    if (!isVisible()) return false;
+    const vis = Boolean(isVisible());
+    if (wasVisible && !vis) {
+      wasVisible = false;
+      const hadArmed = hwConfirmedLabel !== null;
+      clearInputs();
+      if (hadArmed) {
+        disarmHardware("Arm view changed · USB arm control disarmed.");
+        onStopAll?.();
+      }
+      return false;
+    }
+    wasVisible = vis;
+    if (!vis) return false;
+
+    if (hwConfirmedLabel !== null && getArmLabel() !== hwConfirmedLabel) {
+      clearInputs();
+      disarmHardware("Active arm changed · USB arm control disarmed.");
+      onStopAll?.();
+      return false;
+    }
+    if (hasOpenDialog()) {
+      if (keys.size || padJoint || hwConfirmedLabel !== null) {
+        const hadArmed = hwConfirmedLabel !== null;
+        clearInputs();
+        if (hadArmed) {
+          disarmHardware("Dialog opened · USB arm control disarmed.");
+          onStopAll?.();
+        }
+      }
+      return false;
+    }
+
     const cmd = computeArmTeleopCommand({
       keys: keyboardEnabled ? keys : new Set(),
       padJoint,
@@ -506,7 +590,7 @@ function createStudioArmTeleopUI({
     }
     if (stopLatched) return false;
 
-    if (target === "sim" || !hwConfirmed) {
+    if (!isArmedForCurrent()) {
       const stepped = stepArmSimPose(simPose, cmd, dt);
       simPose = stepped.pose;
       activeHighlight = stepped.activeJoints.length ? {joints: stepped.activeJoints, mode: "simulation"} : null;
@@ -515,7 +599,7 @@ function createStudioArmTeleopUI({
       return true;
     }
 
-    if (cmd.multiKeyBlocked) {
+    if (cmd.multiKeyBlocked || (!padJoint && keys.size > 1)) {
       setStatus("Hold one arm joint key at a time on USB hardware.");
       return false;
     }
@@ -529,14 +613,16 @@ function createStudioArmTeleopUI({
       return false;
     }
     const snap = getArmSnapshot?.();
-    if (!snap || !snap.holding || snap.hold_unverified || snap.bench?.model_match !== "confirmed") {
-      disarmHardware("Arm hold or model match lost · USB arm control disarmed.");
+    if (!snap || !snap.holding || snap.hold_unverified || snap.bench?.model_match !== "confirmed" || snap.watch_alert?.message) {
+      disarmHardware("Arm hold, model match, or watch state changed · USB arm control disarmed.");
       return false;
     }
 
     jogInFlight = true;
     activeHighlight = {joints: [move.joint], mode: "physical"};
     const label = getArmLabel();
+    const spec = ARM_TELEOP_JOINTS.find(s => s.joint === move.joint);
+    const unit = spec?.unit ?? "";
     api?.("arm-jog", {
       label,
       joint: move.joint,
@@ -545,16 +631,17 @@ function createStudioArmTeleopUI({
     }).then(res => {
       if (res?.arms) onArmSnapshot?.(res.arms);
       else if (res?.arm) onArmSnapshot?.({[res.arm.label ?? label]: res.arm});
+      if (res?.reading || !res?.clamped) onArmJogged?.(label);
       if (res?.clamped) {
         blockedMove = {joint: move.joint, dir: move.dir};
         setStatus(res.reason || `${move.joint} reached its safe calibrated limit.`);
       } else {
-        setStatus(`Jogged ${move.joint} (${move.hwStepUnits > 0 ? "+" : ""}${move.hwStepUnits.toFixed(1)}).`);
+        setStatus(`Jogged ${spec?.label ?? move.joint} (${move.hwStepUnits > 0 ? "+" : ""}${move.hwStepUnits.toFixed(1)}${unit}).`);
       }
       renderValues();
     }).catch(err => {
       const msg = String(err?.message ?? err);
-      const isSoftBoundary = /Unproved bench step|outside raw calibration|calibrated limit|safe calibrated/i.test(msg);
+      const isSoftBoundary = err?.soft_boundary === true && err?.code !== "JOINT_OUT_OF_RANGE" && !err?.range_fault;
       if (isSoftBoundary) {
         blockedMove = {joint: move.joint, dir: move.dir};
         setStatus(`Blocked · ${msg}`);
@@ -562,6 +649,7 @@ function createStudioArmTeleopUI({
         clearInputs();
         disarmHardware(`USB arm control disarmed · ${msg}`);
         showStudioError?.(`Arm ${label} · ${msg}`);
+        onRefreshArm?.();
       }
     }).finally(() => {
       jogInFlight = false;
@@ -586,7 +674,7 @@ function createStudioArmTeleopUI({
   return {
     getSimPose: () => ({...simPose}),
     getActiveHighlight: () => (activeHighlight ? {joints: [...activeHighlight.joints], mode: activeHighlight.mode} : null),
-    isHardwareArmed: () => target === "usb" && hwConfirmed,
+    isHardwareArmed: isArmedForCurrent,
     isHardwareBusy: () => jogInFlight,
     hasActiveInput: () => keys.size > 0 || Boolean(padJoint) || jogInFlight,
     disarmHardware,

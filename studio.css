@@ -732,3 +732,6 @@ input[data-validity="invalid"] { border-color: #d95d5d; box-shadow: 0 0 0 1px rg
 @media (max-width: 820px) {
   .lekiwi-drive-layout, .lekiwi-fields-3, .lekiwi-wheel-row, .lekiwi-provision-row, .arm-teleop-grid { grid-template-columns: minmax(0, 1fr); }
 }
+@media (max-width: 520px) {
+  .lekiwi-fields-2, .verification-criteria { grid-template-columns: minmax(0, 1fr); }
+}

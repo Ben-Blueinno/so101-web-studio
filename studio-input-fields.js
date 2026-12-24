@@ -16,9 +16,9 @@ const STUDIO_INPUT_TYPES = Object.freeze({
     hint: "Percent (0–100%)",
   }),
   "percent-int": Object.freeze({
-    htmlType: "number", inputmode: "numeric", unit: "%",
-    min: 10, max: 100, step: "1", stepDelta: 5,
-    integer: true, slider: true, hint: "Integer percent (10–100%)",
+    htmlType: "number", inputmode: "decimal", unit: "%",
+    min: 10, max: 100, step: "any", stepDelta: 5,
+    integer: false, slider: true, hint: "Percent (10–100%)",
   }),
   gain: Object.freeze({
     htmlType: "number", inputmode: "numeric", unit: "",
@@ -31,9 +31,9 @@ const STUDIO_INPUT_TYPES = Object.freeze({
     integer: true, stepper: true, hint: "Overheat threshold (35–80 °C)",
   }),
   "distance-mm": Object.freeze({
-    htmlType: "number", inputmode: "numeric", unit: "mm",
-    min: 15, max: 400, step: "1", stepDelta: 5,
-    integer: true, stepper: true, hint: "Millimeters",
+    htmlType: "number", inputmode: "decimal", unit: "mm",
+    min: 15, max: 400, step: "any", stepDelta: 5,
+    integer: false, stepper: true, hint: "Millimeters",
   }),
   "velocity-raw": Object.freeze({
     htmlType: "number", inputmode: "numeric", unit: "ticks/s",
@@ -42,13 +42,13 @@ const STUDIO_INPUT_TYPES = Object.freeze({
   }),
   "speed-linear": Object.freeze({
     htmlType: "number", inputmode: "decimal", unit: "m/s",
-    min: 0.05, max: 1.0, step: "0.01", stepDelta: 0.05,
+    min: 0.05, max: 1.0, step: "any", stepDelta: 0.05,
     slider: true, hint: "Linear speed (0.05–1.0 m/s)",
   }),
   "speed-angular": Object.freeze({
-    htmlType: "number", inputmode: "numeric", unit: "deg/s",
-    min: 10, max: 240, step: "1", stepDelta: 5,
-    integer: true, slider: true, hint: "Rotation speed (10–240 deg/s)",
+    htmlType: "number", inputmode: "decimal", unit: "deg/s",
+    min: 10, max: 240, step: "any", stepDelta: 5,
+    integer: false, slider: true, hint: "Rotation speed (10–240 deg/s)",
   }),
   "servo-id": Object.freeze({
     htmlType: "number", inputmode: "numeric", unit: "ID",
@@ -62,7 +62,7 @@ const STUDIO_INPUT_TYPES = Object.freeze({
   }),
   "ratio-01": Object.freeze({
     htmlType: "number", inputmode: "decimal", unit: "",
-    min: 0.02, max: 0.40, step: "0.01", stepDelta: 0.01,
+    min: 0.02, max: 0.40, step: "any", stepDelta: 0.01,
     slider: true, hint: "Normalized deadzone (0.02–0.40)",
   }),
   "angle-or-pct": Object.freeze({
@@ -188,6 +188,7 @@ function validateTypedInput(input) {
   };
 
   if (!trimmed) {
+    if (input.validity?.badInput) return applyState("invalid", "Enter a valid number.");
     if (optional) return applyState("empty", "");
     return applyState("empty", spec.hint ? `${spec.hint} is required.` : "Value is required.");
   }
@@ -196,6 +197,7 @@ function validateTypedInput(input) {
   const unitSuffix = unit && unit !== "ratio" && unit !== "ID" ? ` ${unit}` : "";
 
   if (spec.htmlType === "number") {
+    if (input.validity?.badInput) return applyState("invalid", "Enter a valid number.");
     const num = Number(trimmed);
     if (!Number.isFinite(num)) return applyState("invalid", "Enter a valid number.");
     const isInteger = studioInputAttr(input, "data-integer") === "true" || Boolean(spec.integer);
@@ -215,7 +217,8 @@ function validateTypedInput(input) {
 
   const pattern = studioInputAttr(input, "pattern") ?? spec.pattern;
   if (pattern) {
-    const re = new RegExp(pattern);
+    const anchored = pattern.startsWith("^") && pattern.endsWith("$") ? pattern : `^(?:${pattern})$`;
+    const re = new RegExp(anchored);
     if (!re.test(trimmed)) {
       return applyState("invalid", spec.hint ? `Expected: ${spec.hint}.` : "Invalid format.");
     }
@@ -400,7 +403,7 @@ function enhanceStudioInputFields(root) {
       studioInputSetAttr(slider, "data-studio-slider-for", input.id || studioInputAttr(input, "data-field") || typeName);
       studioInputSetAttr(slider, "min", min);
       studioInputSetAttr(slider, "max", max);
-      studioInputSetAttr(slider, "step", stepDelta);
+      studioInputSetAttr(slider, "step", spec.integer ? 1 : stepDelta);
       const baseLabel = studioInputAttr(input, "aria-label") || input.id || typeName;
       studioInputSetAttr(slider, "aria-label", `${baseLabel} slider`);
       const onSlide = () => {

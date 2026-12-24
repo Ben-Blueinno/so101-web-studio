@@ -544,7 +544,7 @@ run_route(robot)</code></pre>
     <div class="rail"><h2 data-field="calibration-files-title">Arm calibration files</h2><button type="button" class="icon-action card-help" data-help-view="calibration-files" aria-label="Help with calibration files" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
     <p>Use a calibration file from this same arm.</p>
     <div class="actions calibration-file-toolbar">
-      <input type="text" data-field="cal-name" data-input-type="identifier" pattern="[A-Za-z0-9_-]{1,60}" aria-label="Calibration file name" title="Calibration file name" maxlength="60" placeholder="follower-a" autocomplete="off" spellcheck="false">
+      <input type="text" data-field="cal-name" data-input-type="identifier" pattern="^[A-Za-z0-9_-]{1,60}$" aria-label="Calibration file name" title="Calibration file name" maxlength="60" placeholder="follower-a" autocomplete="off" spellcheck="false">
       <button data-field="cal-save" type="button" class="icon-action primary" aria-label="Save calibration in browser"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
       <button data-field="cal-files" type="button" class="dropdown-trigger file-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="cal-file-menu" data-studio-menu><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-folder"/></svg><span>Files</span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-chevron"/></svg></button>
     </div>
@@ -578,7 +578,7 @@ run_route(robot)</code></pre>
     <p data-field="settings-scope" class="status" role="status"></p>
     <label for="profile-id">LeRobot ID</label>
     <div class="actions profile-toolbar">
-      <input type="text" data-field="profile-id" data-input-type="identifier" data-optional="true" pattern="[A-Za-z0-9_-]{1,60}" placeholder="LeRobot ID" autocomplete="off" spellcheck="false">
+      <input type="text" data-field="profile-id" data-input-type="identifier" data-optional="true" pattern="^[A-Za-z0-9_-]{1,60}$" placeholder="LeRobot ID" autocomplete="off" spellcheck="false">
       <button data-field="profile-save" type="button" class="icon-action primary" aria-label="Save profile"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
       <button data-field="profile-actions" type="button" class="icon-action" aria-label="Profile actions" aria-haspopup="menu" aria-expanded="false" aria-controls="profile-menu" data-studio-menu><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-more"/></svg></button>
     </div>

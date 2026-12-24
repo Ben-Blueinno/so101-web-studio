@@ -145,6 +145,11 @@ test("validateTypedInput validates numeric bounds, integer rules, patterns, and 
   assert.equal(idInput.getAttribute("aria-invalid"), "true");
   idInput.value = "300";
   assert.equal(ctx.validateTypedInput(idInput).valid, false);
+  // Audit Finding #12: badInput ("abc" in number field) MUST be invalid even when value is ""
+  idInput.value = "";
+  idInput.validity = {badInput: true};
+  assert.equal(ctx.validateTypedInput(idInput).valid, false);
+  delete idInput.validity;
 
   const ratio = makeDomNode("input");
   ctx.applyInputFieldSpec(ratio, "gear-ratio");
@@ -154,6 +159,22 @@ test("validateTypedInput validates numeric bounds, integer rules, patterns, and 
   assert.equal(ctx.validateTypedInput(ratio).valid, false);
   ratio.value = "abc";
   assert.equal(ctx.validateTypedInput(ratio).valid, false);
+
+  // Audit Finding #11: unanchored pattern attribute must still reject partial matches
+  const unanchored = makeDomNode("input");
+  ctx.applyInputFieldSpec(unanchored, "identifier", {pattern: "[A-Za-z0-9_-]{1,60}"});
+  unanchored.value = "bad name!";
+  assert.equal(ctx.validateTypedInput(unanchored).valid, false);
+  unanchored.value = "foo/bar";
+  assert.equal(ctx.validateTypedInput(unanchored).valid, false);
+  unanchored.value = "follower-a_1";
+  assert.equal(ctx.validateTypedInput(unanchored).valid, true);
+
+  // Audit Finding #12: decimal cap allowed (matches lekiwi-build.js & 0.1% STS3215 cap registers)
+  const capPct = makeDomNode("input");
+  ctx.applyInputFieldSpec(capPct, "percent-int");
+  capPct.value = "52.5";
+  assert.equal(ctx.validateTypedInput(capPct).valid, true);
 
   const opt = makeDomNode("input");
   ctx.applyInputFieldSpec(opt, "identifier", {optional: true});
@@ -229,11 +250,11 @@ test("enhanceStudioInputFields wraps non-table inputs with unit, stepper, slider
   steppers.children[1].dispatch("click");
   assert.equal(volt.value, "16");
 
-  // Gear ratio keystroke filtering on number input
+  // Keystroke filtering on voltage (unsigned number) blocks "e"; percent-int allows decimals now
   const eEvt = volt.dispatch("keydown", {key: "e"});
   assert.equal(eEvt.defaultPrevented, true);
   const dotEvt = cap.dispatch("keydown", {key: "."});
-  assert.equal(dotEvt.defaultPrevented, true);
+  assert.equal(dotEvt.defaultPrevented, false);
 
   // Gear ratio chip updates value & aria-pressed
   const ratioWrap = ratio.parentNode.parentNode;

@@ -66,6 +66,7 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError, getHe
       const m = measured?.motors[joint];
       hardware.get(joint).textContent = m ? `${m.p}/${m.i}/${m.d} · ${m.power_on_cap / 10}/${m.active_cap / 10}%` : "Not read";
     }
+    if (typeof syncTypedInputWidgets === "function") syncTypedInputWidgets(typeof document !== "undefined" ? document : undefined);
   }
   function collect() {
     if (!draft) throw new Error("Read this arm or import its configuration first. No default tuning is assumed.");

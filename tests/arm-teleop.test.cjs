@@ -281,9 +281,23 @@ test("pages-arm arm-jog enforces guards, direction sign, safe clamping, tabletop
   // 5. Tabletop clearance rejection aborts BEFORE writing register 42 and preserves holding=true
   const hTbl = createArmHarness({matched: true, holding: true, blockTabletop: true});
   const armTbl = await hTbl.connect({hold: true});
-  await assert.rejects(hTbl.ctx.api.request("arm-jog", {label: "A", joint: "shoulder_lift", delta_units: 1.0, confirmed: true}), /Unproved bench step/i);
+  await assert.rejects(hTbl.ctx.api.request("arm-jog", {label: "A", joint: "shoulder_lift", delta_units: 1.0, confirmed: true}), err => {
+    assert.match(err.message, /Unproved bench step/i);
+    assert.equal(err.soft_boundary, true);
+    return true;
+  });
   assert.equal(hTbl.writes.filter(w => w.reg === 42).length, 0);
   assert.equal(armTbl.holding, true);
+
+  // 5b. ServoRangeError (measured position outside calibrated limits) must NEVER be flagged soft_boundary
+  const hOor = createArmHarness({matched: true, holding: true});
+  await hOor.connect({hold: true});
+  hOor.pos.shoulder_pan = 50; // outside calibrated range
+  await assert.rejects(hOor.ctx.api.request("arm-jog", {label: "A", joint: "shoulder_pan", delta_units: 1.0, confirmed: true}), err => {
+    assert.equal(err.code, "JOINT_OUT_OF_RANGE");
+    assert.notEqual(err.soft_boundary, true);
+    return true;
+  });
 
   // 6. Armed droop-band watch on shoulder_lift is preserved while jogging shoulder_pan
   const hWatch = createArmHarness({matched: true, holding: true});
@@ -353,6 +367,11 @@ test("createStudioArmTeleopUI enforces typing suppression, dialog suppression, c
   let confirmCalls = 0;
   let stopCalls = 0;
   let jogError = null;
+  let jogErrObj = null;
+  let activeLabel = "A";
+  let visible = true;
+  let joggedLabels = [];
+  let refreshCalls = 0;
   const errors = [];
   const jogCalls = [];
   let snap = {label: "A", holding: true, hold_unverified: false, bench: {model_match: "confirmed"}, pose: Object.fromEntries(joints.map(j => [j + ".pos", 0])), model_pose: {}};
@@ -363,18 +382,21 @@ test("createStudioArmTeleopUI enforces typing suppression, dialog suppression, c
     api: async (action, data) => {
       if (action === "arm-jog") {
         jogCalls.push(data);
+        if (jogErrObj) throw jogErrObj;
         if (jogError) throw new Error(jogError);
-        return {arm: snap, arms: {A: snap}, clamped: false};
+        return {arm: snap, arms: {[activeLabel]: snap}, reading: {joint: data.joint}, clamped: false};
       }
       return {};
     },
     confirmAction: async () => { confirmCalls++; return confirmed; },
     showStudioError: m => errors.push(m),
-    getArmLabel: () => "A",
+    getArmLabel: () => activeLabel,
     getArmSnapshot: () => snap,
     isHardwareBlocked: () => false,
+    onArmJogged: l => joggedLabels.push(l),
+    onRefreshArm: () => { refreshCalls++; },
     onStopAll: () => { stopCalls++; },
-    isVisible: () => true,
+    isVisible: () => visible,
     defaultKeyboardEnabled: true,
   });
 
@@ -401,35 +423,59 @@ test("createStudioArmTeleopUI enforces typing suppression, dialog suppression, c
   assert.equal(confirmCalls, 1);
   assert.equal(ui.isHardwareArmed(), false);
 
-  // 4. Confirmed USB arming works, soft boundary keeps armed, Escape disarms & stops
+  // 4. Confirmed USB arming works, soft_boundary keeps armed, onArmJogged fires on move
   confirmed = true;
   await q("test-arm-target-usb").onclick();
   assert.equal(confirmCalls, 2);
   assert.equal(ui.isHardwareArmed(), true);
 
-  jogError = "Unproved bench step (shoulder_lift): tabletop clearance";
+  jogErrObj = Object.assign(new Error("Unproved bench step (shoulder_lift): tabletop clearance"), {soft_boundary: true});
   fireKey("keydown", {code: "KeyI", target: {tagName: "BODY"}});
   ui.tick(200, 0.05);
   await flush();
   assert.equal(jogCalls.length, 1);
-  assert.equal(ui.isHardwareArmed(), true); // soft boundary keeps armed so user can move back
+  assert.equal(ui.isHardwareArmed(), true); // structured soft_boundary keeps armed
   assert.match(q("test-arm-status").textContent, /Blocked/i);
 
-  // Pressing opposite direction (KeyK) is allowed immediately
-  jogError = null;
+  // Opposite direction (KeyK) succeeds and calls onArmJogged
+  jogErrObj = null;
   fireKey("keyup", {code: "KeyI"});
   fireKey("keydown", {code: "KeyK", target: {tagName: "BODY"}});
   ui.tick(300, 0.05);
   await flush();
   assert.equal(jogCalls.length, 2);
   assert.equal(jogCalls[1].delta_units, -2.0);
+  assert.deepEqual(joggedLabels, ["A"]);
 
-  // Hard fault disarms & surfaces error
-  jogError = "Servo 2 reported status 0x20";
+  // Regression Finding #2: ServoRangeError (even matching "calibrated limits" prose) MUST disarm & refresh
+  jogErrObj = Object.assign(new Error("Shoulder lift measured position is outside its calibrated limits"), {code: "JOINT_OUT_OF_RANGE"});
   ui.tick(400, 0.05);
   await flush();
   assert.equal(ui.isHardwareArmed(), false);
   assert.equal(errors.length, 1);
+  assert.equal(refreshCalls, 1);
+  jogErrObj = null;
+
+  // Regression Finding #1a: switching active arm A -> B while armed MUST immediately disarm & stop
+  await q("test-arm-target-usb").onclick();
+  assert.equal(ui.isHardwareArmed(), true);
+  const stopsBeforeSwitch = stopCalls;
+  activeLabel = "B";
+  ui.sync();
+  assert.equal(ui.isHardwareArmed(), false);
+  assert.equal(stopCalls, stopsBeforeSwitch + 1);
+  activeLabel = "A";
+
+  // Regression Finding #1b: leaving view (isVisible true -> false) disarms & stops
+  await q("test-arm-target-usb").onclick();
+  assert.equal(ui.isHardwareArmed(), true);
+  const stopsBeforeHide = stopCalls;
+  visible = false;
+  ui.tick(500, 0.05);
+  assert.equal(ui.isHardwareArmed(), false);
+  assert.equal(stopCalls, stopsBeforeHide + 1);
+  visible = true;
+  ui.sync();
 
   // Blur while armed disarms and stops
   await q("test-arm-target-usb").onclick();
@@ -438,4 +484,25 @@ test("createStudioArmTeleopUI enforces typing suppression, dialog suppression, c
   for (const fn of winListeners.get("blur") ?? []) fn();
   assert.equal(ui.isHardwareArmed(), false);
   assert.equal(stopCalls, stopsBefore + 1);
+
+  // Regression Finding #3: modal dialog opening while armed disarms & stops
+  await q("test-arm-target-usb").onclick();
+  assert.equal(ui.isHardwareArmed(), true);
+  const stopsBeforeDialog = stopCalls;
+  dialogOpen = true;
+  ui.tick(600, 0.05);
+  assert.equal(ui.isHardwareArmed(), false);
+  assert.equal(stopCalls, stopsBeforeDialog + 1);
+  dialogOpen = false;
+
+  // Regression Low: 3 simultaneous keys (J+L+I) cancel nothing and block USB hardware jog
+  await q("test-arm-target-usb").onclick();
+  const jogsBefore3Key = jogCalls.length;
+  fireKey("keydown", {code: "KeyJ", target: {tagName: "BODY"}});
+  fireKey("keydown", {code: "KeyL", target: {tagName: "BODY"}});
+  fireKey("keydown", {code: "KeyI", target: {tagName: "BODY"}});
+  ui.tick(700, 0.05);
+  await flush();
+  assert.equal(jogCalls.length, jogsBefore3Key);
+  assert.match(q("test-arm-status").textContent, /one arm joint key at a time/i);
 });

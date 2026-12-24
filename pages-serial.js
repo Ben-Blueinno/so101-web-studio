@@ -1414,7 +1414,7 @@ class BrowserFollower {
                 tolerance: criteria.tolerance === undefined ? Math.max(1, Math.floor(0.5 / scale)) : Math.floor(toleranceUnits / scale + 1e-9),
                 pathMargin: Math.max(1, Math.floor(5 / scale)), lastProgress: start, bandedBaseDrive: undefined, bandedDriveRising: false};
       });
-      if (isJog && axes.some(axis => Math.abs(axis.target - axis.before) * axis.scale > 3.05)) {
+      if (isJog && axes.some(axis => Math.abs(axis.target - axis.before) * axis.scale > 3.0 + 1e-9)) {
         throw new Error("Keyboard arm step exceeds safe 3° / 3% ceiling.");
       }
       const timeout = Math.max(10000, ...axes.map(axis => axis.bestError * axis.scale * 200 + 8000));
