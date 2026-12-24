@@ -43,7 +43,15 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     row.append(heading);
     const limits = [0, 1].map(index => {
       const cell = document.createElement("td"), input = document.createElement("input");
-      input.type = "number"; input.step = "any";
+      const isGripper = joint === "gripper";
+      if (typeof applyInputFieldSpec === "function") {
+        applyInputFieldSpec(input, isGripper ? "percent" : "angle", isGripper ? {min: 0, max: 100, step: "any"} : {step: "any"});
+      } else {
+        input.type = "number"; input.step = "any";
+        input.setAttribute("data-input-type", isGripper ? "percent" : "angle");
+        input.setAttribute("inputmode", "decimal");
+        if (isGripper) { input.min = "0"; input.max = "100"; }
+      }
       input.setAttribute("aria-label", `Arm ${label} ${JOINTS[joint]} ${index ? "upper" : "lower"} test limit`);
       input.oninput = invalidate;
       cell.append(input); row.append(cell); return input;
@@ -74,6 +82,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
       }
     }
     dirty = false;
+    if (typeof syncTypedInputWidgets === "function") syncTypedInputWidgets(typeof document !== "undefined" ? document : undefined);
   }
   function render(pose, joint) {
     alignmentOwnsFrame = false;
@@ -332,6 +341,7 @@ function createArmVerificationUI({label, get, api, setBusy, setOpenPoseBusy = se
     for (const field of fields) get("verification-" + field).disabled = locked || !connected || !hasSettings;
     get("verification-run").disabled = locked || !ready || !modelMatched || !token;
     for (const target of ["connect", "calibration", "tuning", "hold", "rest"]) get("verification-link-" + target).disabled = locked;
+    if (typeof syncTypedInputWidgets === "function") syncTypedInputWidgets(typeof document !== "undefined" ? document : undefined);
     onChange();
   }
   function syncAlignment() {

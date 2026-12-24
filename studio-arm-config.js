@@ -32,10 +32,17 @@ function createArmTuningUI({label, get, api, onSettings, setBusy, onError, getHe
     for (const field of fields) {
       const cell = document.createElement("td"), input = document.createElement("input");
       const cap = field.endsWith("cap");
-      input.type = "number";
-      input.min = "0";
-      input.max = cap ? "100" : "254";
-      input.step = cap ? "0.1" : "1";
+      if (typeof applyInputFieldSpec === "function") {
+        applyInputFieldSpec(input, cap ? "percent" : "gain", {min: 0, max: cap ? 100 : 254, step: cap ? "0.1" : "1"});
+      } else {
+        input.type = "number";
+        input.min = "0";
+        input.max = cap ? "100" : "254";
+        input.step = cap ? "0.1" : "1";
+        input.setAttribute("data-input-type", cap ? "percent" : "gain");
+        input.setAttribute("inputmode", cap ? "decimal" : "numeric");
+        if (cap) input.setAttribute("data-unit", "%");
+      }
       input.placeholder = "—";
       input.setAttribute("aria-label", `Arm ${label} ${JOINTS[joint]} ${field.replaceAll("_", " ")}${cap ? " percent" : ""}`);
       input.oninput = () => { dirty = true; status.textContent = "Edited draft · save in browser or review before applying to hardware."; };

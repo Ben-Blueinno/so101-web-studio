@@ -6,9 +6,9 @@
 <link rel="stylesheet" href="vendor/codemirror.css">
 <link rel="stylesheet" href="vendor/codemirror-theme.css">
 <link rel="stylesheet" href="vendor/codemirror-hint.css">
-<link rel="stylesheet" href="studio.css?v=2026.12.23-first-use-lekiwi-r7">
-<link rel="stylesheet" href="studio-editor.css?v=2026.12.23-first-use-lekiwi-r7">
-<link rel="stylesheet" href="codebook.css?v=2026.12.23-first-use-lekiwi-r7">
+<link rel="stylesheet" href="studio.css?v=2026.12.24-first-use-lekiwi-r8">
+<link rel="stylesheet" href="studio-editor.css?v=2026.12.24-first-use-lekiwi-r8">
+<link rel="stylesheet" href="codebook.css?v=2026.12.24-first-use-lekiwi-r8">
 <svg class="studio-glyphs" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" width="0" height="0">
   <symbol id="glyph-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.2 9a2.8 2.8 0 0 1 5.6 0c0 2-2.8 2.1-2.8 4.2"/><circle cx="12" cy="16.4" r="0.9" fill="currentColor" stroke="none"/></symbol>
   <symbol id="glyph-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
@@ -136,7 +136,7 @@
     <div class="rail"><h2><label for="code">Python editor</label></h2><button type="button" class="icon-action card-help" data-help-view="program" aria-label="Help with Python editor" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
     <div class="editor-toolbar">
       <div class="editor-file-tools">
-        <input id="program-name" aria-label="Program name" title="Program name" placeholder="Program name" maxlength="60" value="my-route" autocomplete="off" spellcheck="false">
+        <input id="program-name" type="text" data-input-type="name" aria-label="Program name" title="Program name" placeholder="Program name" maxlength="60" value="my-route" autocomplete="off" spellcheck="false">
         <button id="program-save" type="button" class="icon-action" aria-label="Save in browser"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-save"/></svg></button>
         <button id="program-files" type="button" class="dropdown-trigger file-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="program-menu" data-studio-menu><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-folder"/></svg><span>Files</span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><use href="#glyph-chevron"/></svg></button>
       </div>
@@ -175,6 +175,7 @@
       <p id="live-pose-status" class="status" role="status" hidden></p>
       <p id="active-motor" role="status" hidden></p>
       <p id="preview-status" class="status" role="status"></p>
+      <div id="arm-teleop-panel" class="arm-teleop-panel"></div>
     </div>
   </section>
   <section id="codebook-panel" class="panel" aria-labelledby="codebook-title" hidden>
@@ -434,7 +435,7 @@ run_route(robot)</code></pre>
       <li data-field="verification-step-prepare">2 · Open pose</li>
       <li data-field="verification-step-test">3 · Test</li>
     </ol>
-    <label class="verification-name">Arm name <input data-field="verification-name" maxlength="80" placeholder="e.g. Right bench arm" autocomplete="off"></label>
+    <label class="verification-name">Arm name <input type="text" data-field="verification-name" data-input-type="name" maxlength="80" placeholder="e.g. Right bench arm" autocomplete="off"></label>
     <div class="actions verification-main-actions">
       <button type="button" class="primary labeled-action" data-field="verification-next">Connect USB</button>
       <button type="button" data-field="reach-open-pose" title="Preview and reach the captured calibration midpoint" disabled>Reach open pose</button>
@@ -459,11 +460,11 @@ run_route(robot)</code></pre>
     <details class="verification-advanced"><summary>Test options</summary>
     <div class="table-scroll"><table class="verification-limits"><thead><tr><th scope="col">Test joint</th><th scope="col">Lower ° / %</th><th scope="col">Upper ° / %</th></tr></thead><tbody data-field="verification-body"></tbody></table></div>
     <details><summary>Movement and verification criteria</summary><div class="verification-criteria">
-      <label>Small check ° / %<input type="number" data-field="verification-amplitude" min="0.1" max="10" step="any" value="3"></label>
-      <label>Allowed error ° / %<input type="number" data-field="verification-tolerance" min="0.1" max="5" step="any" value="0.5"></label>
-      <label>Continuous hold ms<input type="number" data-field="verification-hold_ms" min="500" max="5000" step="1" value="500"></label>
-      <label>Maximum step ° / %<input type="number" data-field="verification-step_size" min="0.1" max="5" step="any" value="3"></label>
-      <label>Endpoint inset ° / %<input type="number" data-field="verification-endpoint_inset" min="0" max="10" step="any" value="0.5"></label>
+      <label>Small check ° / %<input type="number" data-field="verification-amplitude" data-input-type="angle-or-pct" data-step="0.5" min="0.1" max="10" step="any" value="3"></label>
+      <label>Allowed error ° / %<input type="number" data-field="verification-tolerance" data-input-type="angle-or-pct" data-step="0.1" min="0.1" max="5" step="any" value="0.5"></label>
+      <label>Continuous hold ms<input type="number" data-field="verification-hold_ms" data-input-type="duration-ms" data-step="100" data-slider="true" min="500" max="5000" step="1" value="500"></label>
+      <label>Maximum step ° / %<input type="number" data-field="verification-step_size" data-input-type="angle-or-pct" data-step="0.5" min="0.1" max="5" step="any" value="3"></label>
+      <label>Endpoint inset ° / %<input type="number" data-field="verification-endpoint_inset" data-input-type="angle-or-pct" data-step="0.1" min="0" max="10" step="any" value="0.5"></label>
     </div></details>
     <div class="actions verification-secondary">
       <button type="button" class="icon-action" data-field="verification-read" title="Reload saved test options" aria-label="Read saved setup"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-eye"/></svg></button>
@@ -499,7 +500,7 @@ run_route(robot)</code></pre>
     <p class="bench-limit"><strong>Preview only.</strong> Model alignment is unverified. This estimate does not change movement or collision checks.</p>
     <details class="bench-instructions"><summary>Contact-point guide</summary><p>With the arm securely mounted, gently touch the same fixed gripper point shown in green at three spots at least 50 mm apart. Keep the jaw opening unchanged. Do not force a joint. The marker’s model correspondence is approximate. The purple triangle is the estimate; the dark tabletop is the existing guard plane. The arm illustration may show its last measured pose.</p></details>
     <p data-field="bench-profile-required">Name this arm before capturing. Support and disconnect it, then set its LeRobot ID in the arm profile. <button type="button" data-field="bench-profile">Open arm profile</button></p>
-    <div data-field="bench-capture-controls"><p>Touch the same green-marked fixed gripper point at three spots at least 50 mm apart. Keep the jaw opening unchanged.</p><label>Mount and table <input data-field="bench-mount" maxlength="80" placeholder="e.g. lab table, clamp 1"></label>
+    <div data-field="bench-capture-controls"><p>Touch the same green-marked fixed gripper point at three spots at least 50 mm apart. Keep the jaw opening unchanged.</p><label>Mount and table <input type="text" data-field="bench-mount" data-input-type="name" maxlength="80" placeholder="e.g. lab table, clamp 1"></label>
     <label class="bench-confirm"><input type="checkbox" data-field="bench-confirm"> The marked point is touching the tabletop; the arm is supported and still.</label></div>
     <canvas data-field="bench-viewer" class="bench-viewer" width="640" height="400" tabindex="0" aria-label="Estimated bench preview and fixed gripper marker. Drag or use arrow keys to orbit."></canvas>
     <ol class="bench-points">
@@ -543,7 +544,7 @@ run_route(robot)</code></pre>
     <div class="rail"><h2 data-field="calibration-files-title">Arm calibration files</h2><button type="button" class="icon-action card-help" data-help-view="calibration-files" aria-label="Help with calibration files" aria-haspopup="dialog"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-help"/></svg></button></div>
     <p>Use a calibration file from this same arm.</p>
     <div class="actions calibration-file-toolbar">
-      <input data-field="cal-name" aria-label="Calibration file name" title="Calibration file name" maxlength="60" placeholder="follower-a" autocomplete="off" spellcheck="false">
+      <input type="text" data-field="cal-name" data-input-type="identifier" pattern="[A-Za-z0-9_-]{1,60}" aria-label="Calibration file name" title="Calibration file name" maxlength="60" placeholder="follower-a" autocomplete="off" spellcheck="false">
       <button data-field="cal-save" type="button" class="icon-action primary" aria-label="Save calibration in browser"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
       <button data-field="cal-files" type="button" class="dropdown-trigger file-trigger" aria-haspopup="menu" aria-expanded="false" aria-controls="cal-file-menu" data-studio-menu><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-folder"/></svg><span>Files</span><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-chevron"/></svg></button>
     </div>
@@ -577,7 +578,7 @@ run_route(robot)</code></pre>
     <p data-field="settings-scope" class="status" role="status"></p>
     <label for="profile-id">LeRobot ID</label>
     <div class="actions profile-toolbar">
-      <input data-field="profile-id" placeholder="LeRobot ID" autocomplete="off" spellcheck="false">
+      <input type="text" data-field="profile-id" data-input-type="identifier" data-optional="true" pattern="[A-Za-z0-9_-]{1,60}" placeholder="LeRobot ID" autocomplete="off" spellcheck="false">
       <button data-field="profile-save" type="button" class="icon-action primary" aria-label="Save profile"><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-save"/></svg></button>
       <button data-field="profile-actions" type="button" class="icon-action" aria-label="Profile actions" aria-haspopup="menu" aria-expanded="false" aria-controls="profile-menu" data-studio-menu><svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><use href="#glyph-more"/></svg></button>
     </div>
@@ -649,7 +650,7 @@ run_route(robot)</code></pre>
   <div data-mode="dual"><ol><li>Use Right · A or Left · B, then open Saved calibration files in Calibrate. Each follower has its own file editor.</li><li>Import JSON or create a new file, name it, and save. Changing A’s draft preserves B’s draft.</li><li>Files → Saved calibrations opens that group’s chooser. Select a copy and use the eye icon to open it.</li><li>Use for arm A or B assigns it to that arm. Calibration actions → Restore saved calibration writes it to the named arm.</li><li>Archive selected file asks for confirmation. Remove its assignment before archiving a file in use.</li></ol></div>
 </template>
 <template id="help-preview">
-  <div data-mode="single"><ol><li>Play the starter in Guide or run Python in Program to see A move.</li><li>Drag the model or use arrow keys to orbit. Reset view restores the camera.</li><li>Yellow highlights show simulated motors; blue highlights show physical movement with live feedback.</li><li>After simulation, a connected arm’s preview returns to its live measured pose.</li></ol></div>
+  <div data-mode="single"><ol><li>Play the starter in Guide or run Python in Program to see A move.</li><li>Drag the model or use arrow keys to orbit. Reset view restores the camera.</li><li>Yellow highlights show simulated motors; blue highlights show physical movement with live feedback.</li><li>Use <strong>SO-101 arm keyboard control</strong> below the preview to move joints offline or (after enabling USB arm control with holding torque and model match) in bounded ≤3°/≤3% steps. Keys: J/L pan, K/I shoulder lift, U/O elbow flex, H/Y wrist flex, N/M wrist roll, [/] gripper. Space/Esc stops.</li><li>After simulation, a connected arm’s preview returns to its live measured pose.</li></ol></div>
   <div data-mode="dual"><ol><li>A · Right and B · Left share one viewer and face forward. Drag or use arrow keys to orbit; Reset view restores the shared camera.</li><li>Use A. and B. targets in one Python call to move both arms together.</li><li>Watch each arm’s own motor highlights. They clear when the route finishes.</li><li>After simulation, connected arms return to their live measured poses in the preview.</li></ol></div>
 </template>
 <template id="help-codebook">
@@ -670,7 +671,9 @@ run_route(robot)</code></pre>
     <li>Configure the LeKiwi 3-wheel omni chassis (default 12 V STS3215 in velocity mode, IDs 7, 8, 9, 50 mm wheel radius, 125 mm base radius). Use IDs 1, 2, 3 only on an isolated standalone base bus.</li>
     <li>Use <strong>Dual direct USB</strong> to isolate 7.4 V arm power (USB #1) from 12 V chassis power (USB #2) with no Raspberry Pi. <strong>Single shared USB</strong> hard-blocks mixed voltages and wheel IDs 1–6.</li>
     <li>Test offline in the 3D simulator using a Web Gamepad (such as a PS2-to-USB adapter), WASD/QE keys, or the hold-to-drive buttons. Space, Escape, or B/Start stops immediately.</li>
-    <li>Use the <strong>Arm + Chassis / Chassis only / Arm only</strong> toggle to test separately: <strong>Chassis only</strong> hides Arm A setup, allows standalone chassis USB (even on a matched-voltage single-USB build), and provides a capped <strong>Per-wheel bench test</strong> to check each servo ID and direction; <strong>Arm only</strong> parks base drive so you can run SO-101 Setup/Test with the configured motor profile.</li>
+    <li>Use <strong>SO-101 arm keyboard control</strong> (J/L pan, K/I shoulder lift, U/O elbow flex, H/Y wrist flex, N/M wrist roll, [/] gripper) offline in 3D or in bounded ≤3°/≤3% USB steps once holding torque and model match are verified.</li>
+    <li>When <strong>Hardware base USB</strong> is selected and connected, the 3D omni simulator follows live encoder and velocity feedback polled from the wheel motors (and Arm A’s live pose when connected).</li>
+    <li>Use the <strong>Arm + Chassis / Chassis only / Arm only</strong> toggle to test separately: <strong>Chassis only</strong> hides Arm A setup, allows standalone chassis USB (even on a matched-voltage single-USB build), and provides a capped <strong>Per-wheel bench test</strong> to check each servo ID and direction; <strong>Arm only</strong> parks base drive so you can run SO-101 Setup/Test with the configured motor profile and keyboard arm control.</li>
     <li>Optional: open <strong>New wheel motor setup</strong> when using brand-new wheel motors that ship at factory ID 1 in position mode. Plug in <strong>only one</strong> motor at a time to scan the bus, assign IDs 7/8/9, switch to velocity mode (1), verify readback, and relock EEPROM before daisy-chaining all three.</li>
     <li>On hardware base USB, Studio checks rail voltages and requires confirmation before unlocking EEPROM to set Operating Mode 1 (velocity). A 500 ms watchdog stops the wheels if commands pause, and arm/base movement cannot overlap.</li>
   </ol>
@@ -730,39 +733,41 @@ run_route(robot)</code></pre>
   <p id="studio-watch-message">Holding within gravity-droop band · Press Stop to freeze and clear watches.</p>
   <button type="button" id="stop-watch-hold" class="stop">Stop hold</button>
 </div>
-<script src="so101-tabletop-model.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="so101-route-settings.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="so101-viewer.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="bench-geometry.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="bench-map.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="bench-planner.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="bench-runtime.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="pages-compiler.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="pages-serial.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="arm-config.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="motor-health.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="lekiwi-build.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="lekiwi-base.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="arm-verification.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="open-pose.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="pages-arm.js?v=2026.12.23-first-use-lekiwi-r7"></script>
+<script src="so101-tabletop-model.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="so101-route-settings.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="so101-viewer.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="bench-geometry.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="bench-map.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="bench-planner.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="bench-runtime.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="pages-compiler.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="pages-serial.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="arm-config.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="motor-health.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="lekiwi-build.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="lekiwi-base.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="arm-verification.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="midpoint-reference.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="open-pose.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="pages-arm.js?v=2026.12.24-first-use-lekiwi-r8"></script>
 <script src="vendor/codemirror.js"></script>
 <script src="vendor/codemirror-python.js"></script>
 <script src="vendor/codemirror-hint.js"></script>
-<script src="python-editor.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="codebook.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-dropdowns.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-arm-config.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="manual-pose-guide.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-midpoint-reference.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-range-fault.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-open-pose.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-torque-release.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-arm-verification.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="setup-workflow.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-bench-map.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-setup-workflow.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio-lekiwi.js?v=2026.12.23-first-use-lekiwi-r7"></script>
-<script src="studio.js?v=2026.12.23-first-use-lekiwi-r7"></script>
+<script src="python-editor.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="codebook.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-dropdowns.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-input-fields.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-arm-config.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="manual-pose-guide.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-midpoint-reference.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-range-fault.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-open-pose.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-torque-release.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-arm-verification.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="setup-workflow.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-bench-map.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-setup-workflow.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-arm-teleop.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio-lekiwi.js?v=2026.12.24-first-use-lekiwi-r8"></script>
+<script src="studio.js?v=2026.12.24-first-use-lekiwi-r8"></script>
 </html>

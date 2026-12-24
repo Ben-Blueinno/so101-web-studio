@@ -684,6 +684,51 @@ body.setup-moving main { padding-bottom:calc(30dvh + 5rem); }
 .lekiwi-provision-list { display: grid; gap: .4rem; margin: .5rem 0; }
 .lekiwi-provision-row { display: grid; grid-template-columns: minmax(140px, 1fr) minmax(0, 1.8fr) auto; gap: .5rem .75rem; align-items: center; padding: .42rem .6rem; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); font-size: .85rem; }
 .lekiwi-provision-done { color: #a7f0cf; }
+
+/* Data-specified input fields */
+.studio-typed-field-wrap { display: inline-grid; gap: 4px; width: 100%; min-width: 0; vertical-align: middle; }
+.studio-typed-control { display: flex; align-items: stretch; gap: 4px; min-width: 0; }
+.studio-typed-control > input { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
+.studio-input-unit { display: inline-flex; align-items: center; padding: 0 7px; border: 1px solid var(--edge); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: .78rem; font-weight: 600; white-space: nowrap; flex: none; }
+.studio-input-steppers { display: inline-flex; gap: 3px; flex: none; }
+.studio-stepper-btn { min-height: 36px; min-width: 34px; padding: 0 8px; border-radius: 8px; font-size: 1rem; line-height: 1; background: var(--surface); }
+.studio-input-slider { width: 100%; min-height: 22px; padding: 0; border: 0; background: transparent; accent-color: var(--action); cursor: pointer; }
+.studio-input-slider:disabled { opacity: .45; cursor: default; }
+.studio-ratio-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.studio-ratio-chip { min-height: 28px; padding: 2px 8px; border-radius: 999px; font-size: .76rem; font-weight: 600; background: var(--surface); }
+input[data-validity="invalid"] { border-color: #d95d5d; box-shadow: 0 0 0 1px rgb(217 93 93 / .35); }
+.editor-file-tools .studio-typed-field-wrap { width: auto; }
+.calibration-file-toolbar .studio-typed-field-wrap { flex: 1 1 160px; min-width: 0; }
+.profile-toolbar .studio-typed-field-wrap { flex: 1 1 auto; min-width: 0; }
+.verification-criteria .studio-typed-control > input { min-width: 3.8rem; }
+.lekiwi-field .studio-typed-control > input { min-height: 40px; }
+
+/* Live simulator source badge */
+.lekiwi-sim-source { margin: 0; justify-self: start; font-weight: 650; border: 1px solid var(--edge); }
+.lekiwi-sim-source[data-source="usb"] { border-color: #4aa37d; background: #193127; color: #a7f0cf; }
+.lekiwi-sim-source[data-source="waiting"] { border-color: #d29a3b; background: #362916; color: #ffd996; }
+.lekiwi-sim-source[data-source="sim"] { border-color: var(--accent); background: var(--selection); color: var(--accent); }
+@media (prefers-color-scheme: light) {
+  .lekiwi-sim-source[data-source="usb"] { border-color: #2f7d5b; background: #e3f5ec; color: #16593b; }
+  .lekiwi-sim-source[data-source="waiting"] { border-color: #a67013; background: #fff3db; color: #734b05; }
+}
+
+/* Arm keyboard control */
+.arm-teleop-panel { margin-top: .75rem; }
+.arm-teleop { padding: .75rem .85rem; border: 1px solid var(--edge); border-radius: 12px; background: var(--surface); display: grid; gap: .6rem; }
+.arm-teleop-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 10px; }
+.arm-teleop-header h4 { margin: 0; font-size: .95rem; }
+.arm-teleop-header .actions { margin-top: 0; gap: 6px; }
+.arm-teleop-header button, .arm-teleop-header select { min-height: 36px; padding: 4px 10px; font-size: .84rem; }
+.arm-teleop-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem .65rem; }
+.arm-teleop-row { display: grid; grid-template-columns: minmax(90px, 1fr) auto auto; gap: .4rem; align-items: center; padding: .35rem .55rem; border: 1px solid var(--edge); border-radius: 10px; background: var(--panel); font-size: .84rem; }
+.arm-teleop-name { font-weight: 600; }
+.arm-teleop-val { font-variant-numeric: tabular-nums; color: var(--muted); min-width: 3.6rem; text-align: right; }
+.arm-teleop-btns { display: inline-flex; gap: 4px; }
+.arm-teleop-btn { min-height: 34px; min-width: 48px; padding: 3px 8px; font-size: .8rem; touch-action: none; user-select: none; }
+.arm-teleop-status { margin: 0; font-size: .82rem; }
+.lekiwi-workspace[data-scope="arm"] .lekiwi-drive-layout { grid-template-columns: minmax(0, 1fr); }
+.lekiwi-workspace[data-scope="arm"] .lekiwi-drive-layout canvas { max-height: 380px; }
 @media (max-width: 820px) {
-  .lekiwi-drive-layout, .lekiwi-fields-3, .lekiwi-wheel-row, .lekiwi-provision-row { grid-template-columns: minmax(0, 1fr); }
+  .lekiwi-drive-layout, .lekiwi-fields-3, .lekiwi-wheel-row, .lekiwi-provision-row, .arm-teleop-grid { grid-template-columns: minmax(0, 1fr); }
 }
