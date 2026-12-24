@@ -217,8 +217,8 @@ function validateTypedInput(input) {
 
   const pattern = studioInputAttr(input, "pattern") ?? spec.pattern;
   if (pattern) {
-    const anchored = pattern.startsWith("^") && pattern.endsWith("$") ? pattern : `^(?:${pattern})$`;
-    const re = new RegExp(anchored);
+    const body = pattern.startsWith("^") && pattern.endsWith("$") ? pattern.slice(1, -1) : pattern;
+    const re = new RegExp(`^(?:${body})$`);
     if (!re.test(trimmed)) {
       return applyState("invalid", spec.hint ? `Expected: ${spec.hint}.` : "Invalid format.");
     }

@@ -305,7 +305,7 @@ function createStudioArmTeleopUI({
     if (!snap) return {ok: false, reason: "Connect Arm " + getArmLabel() + " by USB first."};
     if (!snap.holding || snap.hold_unverified) return {ok: false, reason: "Verify holding torque in Prepare before enabling USB keyboard arm control."};
     if (snap.bench?.model_match !== "confirmed") return {ok: false, reason: "Confirm the model match in Reach open pose before enabling USB keyboard arm control."};
-    if (snap.watch_alert?.message) return {ok: false, reason: "Clear the watch alert and press Stop before enabling USB keyboard arm control."};
+    if (snap.watch_alert?.message) return {ok: false, reason: "Support the arm and release torque to clear the watch alert before enabling USB keyboard arm control."};
     if (isHardwareBlocked?.()) return {ok: false, reason: "Stop active arm or base motion before enabling USB keyboard arm control."};
     return {ok: true, reason: ""};
   }

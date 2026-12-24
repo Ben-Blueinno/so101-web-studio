@@ -2027,3 +2027,97 @@ test("studio-lekiwi drives 3D simulator from live hardware USB feedback when Har
   assert.ok(lastViewerBase.x > 0, `expected live feedback to move sim x > 0, got ${lastViewerBase.x}`);
   assert.match(queryId("lekiwi-readout").textContent, /Live USB feedback · x 0\.25 m\/s/);
 });
+
+test("re-audit regressions: idle blur/hidden/panel_hidden never fire global stop, and usbConnect blocks blank/invalid build inputs", async () => {
+  const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+  class FakeElement {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.id = ""; this.className = ""; this.hidden = false; this.disabled = false; this.value = "";
+      this._text = null; this.children = []; this.options = []; this.attributes = {}; this._dataset = {}; this.listeners = new Map();
+    }
+    get dataset() { return this._dataset; }
+    get textContent() { return this._text !== null ? this._text : this.children.map(c => typeof c === "string" ? c : c.textContent).join(""); }
+    set textContent(v) { this._text = String(v ?? ""); this.children = []; }
+    setAttribute(k, v) { const s = String(v); this.attributes[k] = s; if (k === "id") this.id = s; }
+    getAttribute(k) { return this.attributes[k] ?? null; }
+    removeAttribute(k) { delete this.attributes[k]; }
+    append(...nodes) { this._text = null; this.children.push(...nodes); }
+    replaceChildren(...nodes) { this._text = null; this.children = [...nodes]; }
+    add(opt) { this.options.push(opt); this.children.push(opt); if (this.options.length === 1 && !this.value) this.value = opt.value; }
+    addEventListener(t, fn) { if (!this.listeners.has(t)) this.listeners.set(t, []); this.listeners.get(t).push(fn); }
+    dispatch(t, event = {}) { for (const fn of this.listeners.get(t) ?? []) fn({target: this, preventDefault() {}, ...event}); if (typeof this["on" + t] === "function") this["on" + t]({target: this, preventDefault() {}, ...event}); }
+    click() { this.onclick?.({target: this, preventDefault() {}}); }
+    closest() { return null; }
+    querySelectorAll(sel) {
+      const tags = new Set(sel.split(",").map(s => s.trim().toUpperCase())), out = [];
+      const walk = n => { if (!n || typeof n === "string") return; if (tags.has(n.tagName)) out.push(n); for (const c of n.children ?? []) walk(c); };
+      for (const c of this.children) walk(c); return out;
+    }
+  }
+  const byId = new Map();
+  const findById = (n, id) => { if (!n || typeof n === "string") return null; if (n.id === id) return n; for (const c of n.children ?? []) { const f = findById(c, id); if (f) return f; } return null; };
+  const rootEl = new FakeElement("section"); rootEl.id = "lekiwi-workspace"; rootEl.hidden = true;
+  const setupEl = new FakeElement("section"); setupEl.id = "setup"; setupEl.hidden = false;
+  byId.set("lekiwi-workspace", rootEl); byId.set("setup", setupEl);
+  const queryId = id => byId.get(id) ?? findById(rootEl, id);
+  const winListeners = new Map(), docListeners = new Map(), calls = [], errors = [];
+  let stopAllCalls = 0;
+  const docObj = {hidden: false, createElement: tag => new FakeElement(tag), addEventListener: (t, fn) => docListeners.set(t, fn)};
+  const uiCtx = vm.createContext({
+    JOINTS: Object.fromEntries(joints.map(j => [j, j])), activeMode: "single", SO101_MODEL: {},
+    Option: function(t, v) { const o = new FakeElement("option"); o.textContent = t; o.value = v; return o; },
+    document: docObj,
+    window: {addEventListener: (t, fn) => { if (!winListeners.has(t)) winListeners.set(t, []); winListeners.get(t).push(fn); }},
+    navigator: {getGamepads: () => []},
+    requestAnimationFrame: () => 1, cancelAnimationFrame() {},
+    createViewer: () => ({scene() {}, base() {}}), downloadArmJSON() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-input-fields.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-build.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "lekiwi-base.js"), "utf8"), uiCtx);
+  vm.runInContext(fs.readFileSync(path.join(root, "studio-lekiwi.js"), "utf8"), uiCtx);
+  const initialBuild = uiCtx.defaultLeKiwiBuild();
+  const ui = uiCtx.createStudioLeKiwiUI({
+    api: async (action, data) => {
+      calls.push({action, data});
+      if (action === "lekiwi-build-get") return {build: JSON.parse(JSON.stringify(initialBuild))};
+      if (action === "lekiwi-base-status") return {base: null};
+      return {};
+    },
+    get: queryId, confirmAction: async () => true, showStudioError: m => errors.push(m),
+    onStopAll: () => { stopAllCalls++; },
+  });
+  await flush();
+  ui.sync();
+  const stopsBefore = calls.filter(c => c.action === "lekiwi-base-stop").length;
+
+  // High regression #1: blur and hidden in single mode MUST NOT call onStopAll or lekiwi-base-stop
+  for (const fn of winListeners.get("blur") ?? []) fn();
+  docObj.hidden = true;
+  docListeners.get("visibilitychange")?.();
+  docObj.hidden = false;
+  await flush();
+  assert.equal(stopAllCalls, 0);
+  assert.equal(calls.filter(c => c.action === "lekiwi-base-stop").length, stopsBefore);
+
+  // Switch to lekiwi visible then hide with no hardware connected -> still no global stop
+  uiCtx.activeMode = "lekiwi";
+  ui.sync();
+  uiCtx.activeMode = "single";
+  ui.sync();
+  await flush();
+  assert.equal(stopAllCalls, 0);
+  assert.equal(calls.filter(c => c.action === "lekiwi-base-stop").length, stopsBefore);
+
+  // Medium #2: usbConnectBtn blocks blank voltage field BEFORE lekiwi-build-save / lekiwi-base-connect
+  uiCtx.activeMode = "lekiwi";
+  ui.sync();
+  const maxV = queryId("lekiwi-arm-max-v");
+  maxV.value = "";
+  queryId("lekiwi-base-connect").click();
+  await flush();
+  assert.equal(calls.filter(c => c.action === "lekiwi-build-save").length, 0);
+  assert.equal(calls.filter(c => c.action === "lekiwi-base-connect").length, 0);
+  assert.ok(errors.some(e => /Enter a value for/i.test(e)));
+});

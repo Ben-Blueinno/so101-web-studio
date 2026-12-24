@@ -170,10 +170,11 @@ function stepLeKiwiFeedbackSim(simState, tracker, baseStatus, chassis, dt, now, 
       back: Number.isFinite(wheels.back?.velocity_raw) ? wheels.back.velocity_raw : 0,
       right: Number.isFinite(wheels.right?.velocity_raw) ? wheels.right.velocity_raw : 0,
     };
+    const validPos = raw => (Number.isInteger(raw) && raw >= 0 && raw <= 4095 ? raw : null);
     const posRaw = {
-      left: Number.isInteger(wheels.left?.position_raw) ? wheels.left.position_raw : null,
-      back: Number.isInteger(wheels.back?.position_raw) ? wheels.back.position_raw : null,
-      right: Number.isInteger(wheels.right?.position_raw) ? wheels.right.position_raw : null,
+      left: validPos(wheels.left?.position_raw),
+      back: validPos(wheels.back?.position_raw),
+      right: validPos(wheels.right?.position_raw),
     };
     const bodyVel = baseStatus.body_vel && Number.isFinite(baseStatus.body_vel.x_mps) &&
       Number.isFinite(baseStatus.body_vel.y_mps) && Number.isFinite(baseStatus.body_vel.theta_degps)

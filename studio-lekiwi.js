@@ -803,12 +803,52 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     return stopInFlightPromise;
   }
   const hasOpenDialog = () => Boolean(typeof document !== "undefined" && document.querySelector?.("dialog[open]"));
-  function emergencyStopAll(reason, disarmMsg = "Arm keyboard stopped.") {
+  function emergencyStopAll(reason, disarmMsg = "Arm keyboard stopped.", {onlyIfActive = false} = {}) {
+    const wasArmActive = Boolean(armTeleop?.isHardwareArmed?.() || armTeleop?.isHardwareBusy?.());
+    const wasBaseConnected = Boolean(baseStatus?.connected);
+    const wasBaseDriving = Boolean(driveActive || driveInFlight || baseStatus?.driving);
+    const wasLocalMotion = Boolean(keys.size || wheelJog || padState.x || padState.y || padState.theta);
     clearAllMotionInputs();
     armTeleop?.clearInputs?.();
     armTeleop?.disarmHardware?.(disarmMsg);
-    onStopAll?.();
-    return sendStop(reason);
+    if (!onlyIfActive || wasArmActive || wasBaseDriving) {
+      onStopAll?.();
+    }
+    if (!onlyIfActive || wasBaseConnected || wasBaseDriving) {
+      return sendStop(reason);
+    }
+    return wasLocalMotion ? Promise.resolve() : Promise.resolve();
+  }
+  function validateBuildFormInputs() {
+    const formInputs = root.querySelectorAll?.("input") ?? [];
+    for (const inp of formInputs) {
+      if (inp.getAttribute?.("data-studio-slider-for") || inp.closest?.(".arm-teleop")) continue;
+      if (!inp.getAttribute?.("data-input-type")) continue;
+      if (inp.validity?.badInput) {
+        const msg = "Fix invalid numeric entries before saving the LeKiwi build.";
+        statusLine.textContent = msg;
+        showStudioError?.(msg);
+        return false;
+      }
+      const optional = inp.getAttribute?.("data-optional") === "true";
+      if (!optional && !String(inp.value ?? "").trim()) {
+        const label = inp.getAttribute?.("aria-label") || inp.id || "field";
+        const msg = `Enter a value for ${label} before saving the LeKiwi build.`;
+        statusLine.textContent = msg;
+        showStudioError?.(msg);
+        return false;
+      }
+      if (typeof validateTypedInput === "function") {
+        const res = validateTypedInput(inp);
+        if (!res.valid) {
+          const msg = res.message || "Fix invalid build fields before saving.";
+          statusLine.textContent = msg;
+          showStudioError?.(msg);
+          return false;
+        }
+      }
+    }
+    return true;
   }
   stopAllBtn.onclick = async () => {
     clearAllMotionInputs();
@@ -891,34 +931,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   }
 
   saveBuildBtn.onclick = async () => {
-    const formInputs = root.querySelectorAll?.("input") ?? [];
-    for (const inp of formInputs) {
-      if (inp.getAttribute?.("data-studio-slider-for") || inp.closest?.(".arm-teleop")) continue;
-      if (!inp.getAttribute?.("data-input-type")) continue;
-      if (inp.validity?.badInput) {
-        const msg = "Fix invalid numeric entries before saving the LeKiwi build.";
-        statusLine.textContent = msg;
-        showStudioError?.(msg);
-        return;
-      }
-      const optional = inp.getAttribute?.("data-optional") === "true";
-      if (!optional && !String(inp.value ?? "").trim()) {
-        const label = inp.getAttribute?.("aria-label") || inp.id || "field";
-        const msg = `Enter a value for ${label} before saving the LeKiwi build.`;
-        statusLine.textContent = msg;
-        showStudioError?.(msg);
-        return;
-      }
-      if (typeof validateTypedInput === "function") {
-        const res = validateTypedInput(inp);
-        if (!res.valid) {
-          const msg = res.message || "Fix invalid build fields before saving.";
-          statusLine.textContent = msg;
-          showStudioError?.(msg);
-          return;
-        }
-      }
-    }
+    if (!validateBuildFormInputs()) return;
     build = readForm();
     renderValidation();
     try {
@@ -937,6 +950,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     }
   };
   exportBuildBtn.onclick = () => {
+    if (!validateBuildFormInputs()) return;
     build = readForm();
     renderValidation();
     const slug = (build.name || "lekiwi-build").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "lekiwi-build";
@@ -998,6 +1012,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     }
   }
   usbConnectBtn.onclick = () => usbAction(async () => {
+    if (!validateBuildFormInputs()) return;
     clearAllMotionInputs();
     resetFeedbackTracker();
     lastShownPollErr = "";
@@ -1136,7 +1151,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     if (!visible) return;
     if (event.code === "Escape") {
       if (hasOpenDialog() && !driveActive && !armTeleop?.isHardwareArmed?.() && !armTeleop?.hasActiveInput?.() && !keys.size && !wheelJog) return;
-      emergencyStopAll("escape");
+      emergencyStopAll("escape", "Arm keyboard stopped.", {onlyIfActive: true});
       return;
     }
     if (testScope === "arm" || !keyboardEnabled || isTypingTarget(event.target) || hasOpenDialog()) return;
@@ -1146,7 +1161,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
       if (btnLike && !activeMotion) return;
       event.preventDefault();
       stopLatched = true;
-      emergencyStopAll("space_stop");
+      emergencyStopAll("space_stop", "Arm keyboard stopped.", {onlyIfActive: true});
       return;
     }
     if (["KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
@@ -1165,11 +1180,11 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
   window.addEventListener("pointerup", releaseGlobalJog);
   window.addEventListener("pointercancel", releaseGlobalJog);
   window.addEventListener("blur", () => {
-    emergencyStopAll("window_blur", "Window lost focus · USB arm control disarmed.");
+    emergencyStopAll("window_blur", "Window lost focus · USB arm control disarmed.", {onlyIfActive: true});
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      emergencyStopAll("tab_hidden", "Tab hidden · USB arm control disarmed.");
+      emergencyStopAll("tab_hidden", "Tab hidden · USB arm control disarmed.", {onlyIfActive: true});
     }
   });
 
@@ -1220,7 +1235,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     const pollIntervalMs = driveActive
       ? Math.max(400, Math.min(1000, watchdogMs - 150))
       : ((driveTarget === "usb" && testScope !== "arm" && visible) ? 200 : 1000);
-    if (driveActive && (watchdogMs < 350 || now - lastUsbSendMs < 80)) return;
+    if (driveActive && (watchdogMs < 350 || now - lastUsbSendMs > 50)) return;
     if (baseStatus?.connected && !usbBusy && !driveInFlight && !pollInFlight && !stopInFlight && now - lastUsbPollMs >= pollIntervalMs) {
       lastUsbPollMs = now;
       pollInFlight = true;
@@ -1256,8 +1271,8 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     const dt = lastFrameMs ? Math.min(0.1, (now - lastFrameMs) / 1000) : 0;
     lastFrameMs = now;
     if (hasOpenDialog()) {
-      if (driveActive || keys.size || wheelJog || padState.x || padState.y || padState.theta || armTeleop?.isHardwareArmed?.()) {
-        emergencyStopAll("dialog_open", "Dialog opened · USB arm control disarmed.");
+      if (driveActive || keys.size || wheelJog || padState.x || padState.y || padState.theta || armTeleop?.isHardwareArmed?.() || armTeleop?.hasActiveInput?.()) {
+        emergencyStopAll("dialog_open", "Dialog opened · USB arm control disarmed.", {onlyIfActive: true});
       }
       rafId = requestAnimationFrame(tick);
       return;
@@ -1385,7 +1400,7 @@ function createStudioLeKiwiUI({api, get, confirmAction, showStudioError, onBuild
     } else {
       cancelAnimationFrame(rafId);
       rafId = 0;
-      emergencyStopAll("panel_hidden", "LeKiwi workspace hidden · USB arm control disarmed.");
+      emergencyStopAll("panel_hidden", "LeKiwi workspace hidden · USB arm control disarmed.", {onlyIfActive: true});
     }
   }
 
